@@ -13,6 +13,7 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ['@napi-rs/canvas', 'pdfjs-dist'],
   outputFileTracingIncludes: {
     '/api/operations/coupang-registration/extension': ['./tools/browser-extensions/funtastic-coupang-registration/**/*'],
+    '/api/purchasing/china-shipments/*/import-documents': ['./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs'],
     '/api/operations/coupang-registration/quality-label': ['./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs'],
   },
   turbopack: {

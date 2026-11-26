@@ -98,6 +98,20 @@ export async function POST(request: Request, context: Context) {
   try {
     const loaded = await load(context)
     if (loaded.response) return loaded.response
+    if (request.headers.get('content-type')?.startsWith('multipart/form-data')) {
+      const form = await request.formData().catch(() => null)
+      const file = form?.get('forwardingInvoice')
+      if (!(file instanceof File) || file.size === 0 || file.size > 4 * 1024 * 1024) {
+        return NextResponse.json({ error: '4MB 이하의 포워딩 청구서 PDF를 선택해주세요.' }, { status: 400 })
+      }
+      try {
+        const { readNamhwaForwardingInvoice } = await import('@/lib/purchasing/namhwa-forwarding-invoice')
+        const invoice = await readNamhwaForwardingInvoice(new Uint8Array(await file.arrayBuffer()))
+        return NextResponse.json({ invoice }, { headers: { 'Cache-Control': 'private, no-store' } })
+      } catch (error) {
+        return NextResponse.json({ error: error instanceof Error ? error.message : '청구서를 읽지 못했습니다.' }, { status: 422 })
+      }
+    }
     const body = await request.json().catch(() => null)
     if (body?.intent === 'confirm-cost') {
       const cost = costSchema.safeParse(body)

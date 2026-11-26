@@ -68,7 +68,7 @@ export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'docume
       if (saved) setSettings((current) => ({ ...current, ...Object.fromEntries(Object.entries(saved).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) }))
       setItems(Object.fromEntries(next.items.map((item) => {
         const override = saved?.items[item.id]
-        const price = override ? override.unitPriceCny : item.unitPriceCny
+        const price = mode !== 'cost' && override ? override.unitPriceCny : item.unitPriceCny
         return [item.id, { englishName: override?.englishName ?? item.englishName, hsCode: override?.hsCode ?? item.hsCode, unitPriceCny: price == null ? '' : String(price) }]
       })))
       setBoxes(Object.fromEntries(next.boxes.map((box) => {
@@ -85,7 +85,7 @@ export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'docume
     } finally {
       if (!signal?.aborted) setBusy(false)
     }
-  }, [url, onDirtyChange])
+  }, [url, onDirtyChange, mode])
 
   useEffect(() => {
     const controller = new AbortController()

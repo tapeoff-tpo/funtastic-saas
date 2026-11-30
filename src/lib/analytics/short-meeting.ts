@@ -16,6 +16,8 @@ export interface ShortMeetingRow {
   optionName: string
   todayOutbound: number
   currentStock: number
+  /** False when no matching domestic inventory record exists. */
+  inventoryKnown?: boolean
   stockAfterOutbound: number
   averageDailyOutbound: number
   monthOutbound: number
@@ -50,6 +52,7 @@ type ShortMeetingQueryRow = {
   optionName: string | null
   todayOutbound: string | number | null
   currentStock: string | number | null
+  inventoryKnown?: boolean
   location: string | null
 }
 
@@ -109,6 +112,7 @@ export async function buildShortMeetingSnapshot(userId: string, meetingDate: str
       ti.option_name AS "optionName",
       ti.today_outbound::text AS "todayOutbound",
       COALESCE(inv.current_stock, 0)::text AS "currentStock",
+      (inv.sku IS NOT NULL) AS "inventoryKnown",
       COALESCE(inv.location, p.warehouse_location, '-') AS location
     FROM today_items ti
     LEFT JOIN inventory_summary inv ON inv.sku = ti.sku
@@ -201,35 +205,46 @@ function formatMeetingDate(meetingDate: string): string {
     .format(new Date(`${meetingDate}T12:00:00+09:00`))
 }
 
-export type ShortMeetingDayTotalRow = {
-  sku: string
-  productName: string
-  optionName: string
-  firstQuantity: number
-  secondQuantity: number
-  totalQuantity: number
-}
+export type ShortMeetingRoundQuantities = { firstQuantity: number | null; secondQuantity: number | null }
 
-/** Sum incremental first/second order quantities without mixing their stock snapshots. */
+/** Forecast from current stock and both order files; never write to inventory. */
 export async function buildShortMeetingDayTotal(userId: string, meetingDate: string): Promise<{
-  rows: ShortMeetingDayTotalRow[]
+  rows: ShortMeetingRow[]
+  quantities: Record<string, ShortMeetingRoundQuantities>
   firstAvailable: boolean
   secondAvailable: boolean
+  sheetStatus: ShortMeetingData['sheetStatus']
+  calculatedAt: string | null
 }> {
   const uploads = await getShortMeetingRoundUploads(userId, meetingDate)
-  const totals = new Map<string, ShortMeetingDayTotalRow>()
+  const firstAvailable = Boolean(uploads.first)
+  const secondAvailable = Boolean(uploads.second)
+  const totals = new Map<string, { item: ShortMeetingUploadItem; firstQuantity: number; secondQuantity: number }>()
   for (const [round, upload] of [[1, uploads.first], [2, uploads.second]] as const) {
     for (const item of upload?.items ?? []) {
-      const existing = totals.get(item.sku) ?? { sku: item.sku, productName: item.productName, optionName: item.optionName, firstQuantity: 0, secondQuantity: 0, totalQuantity: 0 }
+      const existing = totals.get(item.sku) ?? { item: { ...item, quantity: 0 }, firstQuantity: 0, secondQuantity: 0 }
       if (round === 1) existing.firstQuantity += item.quantity
       else existing.secondQuantity += item.quantity
-      existing.totalQuantity = existing.firstQuantity + existing.secondQuantity
-      if (!existing.productName && item.productName) existing.productName = item.productName
-      if (!existing.optionName && item.optionName) existing.optionName = item.optionName
+      existing.item.quantity = existing.firstQuantity + existing.secondQuantity
+      if (!Number.isSafeInteger(existing.firstQuantity) || !Number.isSafeInteger(existing.secondQuantity) || !Number.isSafeInteger(existing.item.quantity)) {
+        throw new Error('숏미팅 출고수량 합계가 허용 범위를 초과했습니다.')
+      }
+      if (!existing.item.productName && item.productName) existing.item.productName = item.productName
+      if (!existing.item.optionName && item.optionName) existing.item.optionName = item.optionName
       totals.set(item.sku, existing)
     }
   }
-  return { rows: Array.from(totals.values()).sort((a, b) => a.sku.localeCompare(b.sku, 'ko-KR', { numeric: true })), firstAvailable: Boolean(uploads.first), secondAvailable: Boolean(uploads.second) }
+  const quantities = Object.fromEntries(Array.from(totals, ([sku, total]) => [sku, {
+    firstQuantity: firstAvailable ? total.firstQuantity : null,
+    secondQuantity: secondAvailable ? total.secondQuantity : null,
+  }]))
+  if (totals.size === 0) {
+    return { rows: [], quantities, firstAvailable, secondAvailable, sheetStatus: 'unavailable', calculatedAt: null }
+  }
+  // This is a read-only projection; rows remain provisional until both files exist.
+  const snapshot = await buildShortMeetingSnapshot(userId, meetingDate, Array.from(totals.values(), (total) => total.item))
+  const rows = snapshot.rows.map((row) => row.inventoryKnown === false ? { ...row, stockStatus: 'normal' as const } : row)
+  return { rows, quantities, firstAvailable, secondAvailable, sheetStatus: snapshot.sheetStatus, calculatedAt: snapshot.capturedAt }
 }
 
 type MeetingPurchase = {
@@ -326,6 +341,7 @@ function toShortMeetingRow(row: ShortMeetingQueryRow, data: {
     optionName: row.optionName || '단품',
     todayOutbound,
     currentStock,
+    inventoryKnown: row.inventoryKnown ?? true,
     stockAfterOutbound,
     averageDailyOutbound,
     monthOutbound: data.monthOutbound,

@@ -1,58 +1,30 @@
 'use client'
 
-import { useMemo, useState } from 'react'
-import { ArrowDown, ArrowUp, ArrowUpDown, Search } from 'lucide-react'
+import type { ShortMeetingRow } from '@/lib/analytics/short-meeting'
+import { ShortMeetingTable, type ShortMeetingTotalDetails } from './short-meeting-table'
 
-export type ShortMeetingDayTotalData = {
-  rows: Array<{ sku: string; productName: string; optionName: string; firstQuantity: number; secondQuantity: number; totalQuantity: number }>
-  firstAvailable: boolean
-  secondAvailable: boolean
+export type ShortMeetingDayTotalData = ShortMeetingTotalDetails & {
+  rows: ShortMeetingRow[]
+  sheetStatus: 'available' | 'unavailable'
+  calculatedAt: string | null
 }
 
-type SortKey = 'sku' | 'productName' | 'firstQuantity' | 'secondQuantity' | 'totalQuantity'
-const collator = new Intl.Collator('ko-KR', { numeric: true, sensitivity: 'base' })
-
-export function ShortMeetingDayTotal({ data }: { data: ShortMeetingDayTotalData }) {
-  const [search, setSearch] = useState('')
-  const [sort, setSort] = useState<{ key: SortKey; direction: 'ascending' | 'descending' } | null>(null)
+export function ShortMeetingDayTotal({ data, meetingDate, isToday }: { data: ShortMeetingDayTotalData; meetingDate: string; isToday: boolean }) {
   const complete = data.firstAvailable && data.secondAvailable
-  const filtered = useMemo(() => {
-    const term = search.trim().toLocaleLowerCase()
-    const result = data.rows.filter((row) => !term || [row.sku, row.productName, row.optionName].some((value) => value.toLocaleLowerCase().includes(term)))
-    if (!sort) return result
-    return result.sort((a, b) => {
-      const left = sort.key === 'productName' ? `${a.productName} ${a.optionName}` : a[sort.key]
-      const right = sort.key === 'productName' ? `${b.productName} ${b.optionName}` : b[sort.key]
-      const result = typeof left === 'number' && typeof right === 'number' ? left - right : collator.compare(String(left), String(right))
-      return sort.direction === 'ascending' ? result : -result
-    })
-  }, [data.rows, search, sort])
-
-  function heading(key: SortKey, label: string, right = false) {
-    const direction = sort?.key === key ? sort.direction : undefined
-    const Icon = direction === 'ascending' ? ArrowUp : direction === 'descending' ? ArrowDown : ArrowUpDown
-    return <th scope="col" aria-sort={direction} className={`min-w-0 px-1 py-2 font-medium ${right ? 'text-right' : 'text-left'}`}>
-      <button type="button" className={`inline-flex w-full min-w-0 items-start gap-0.5 ${right ? 'justify-end text-right' : 'text-left'}`} onClick={() => setSort((previous) => ({ key, direction: previous?.key === key && previous.direction === 'ascending' ? 'descending' : 'ascending' }))}><span className="min-w-0 [overflow-wrap:anywhere]">{label}</span><Icon className="mt-0.5 size-3 shrink-0" aria-hidden="true" /></button>
-    </th>
-  }
+  const time = data.calculatedAt ? new Date(data.calculatedAt) : null
+  const timeLabel = time && !Number.isNaN(time.valueOf())
+    ? new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(time)
+    : null
 
   return (
-    <section className="rounded-lg border bg-card">
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">
-        <div><h2 className="font-semibold">당일 합계</h2><p className="mt-1 text-xs text-muted-foreground">1차 주문과 2차 추가 주문을 상품별로 합산합니다.</p></div>
-        <label className="flex items-center gap-2 rounded-md border bg-background px-3 py-2 text-sm"><Search className="size-4 text-muted-foreground" aria-hidden="true" /><span className="sr-only">당일 합계 검색</span><input className="w-48 bg-transparent outline-none" placeholder="품목코드, 상품명, 옵션 검색" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
-      </div>
-      {!complete && <p role="status" className="border-b bg-amber-50 px-4 py-3 text-sm text-amber-900">{!data.firstAvailable && !data.secondAvailable ? '1차와 2차 주문서가 미반영되어 당일 합계가 미완성입니다.' : `${data.firstAvailable ? '2차' : '1차'} 주문서가 미반영되어 당일 합계가 미완성입니다.`}</p>}
-      <div className="w-full min-w-0">
-        <table className="w-full table-fixed text-xs sm:text-sm">
-          <colgroup><col className="w-[19%]" /><col className="w-[33%]" /><col className="w-[16%]" /><col className="w-[16%]" /><col className="w-[16%]" /></colgroup>
-          <thead className="bg-muted/50 text-muted-foreground"><tr>{heading('sku', '품목코드')}{heading('productName', '상품명 / 옵션')}{heading('firstQuantity', '1차', true)}{heading('secondQuantity', '2차 추가', true)}{heading('totalQuantity', '당일 합계', true)}</tr></thead>
-          <tbody>{filtered.length === 0 ? <tr><td colSpan={5} className="px-3 py-10 text-center text-muted-foreground">{data.rows.length ? '검색 조건에 맞는 상품이 없습니다.' : '반영된 1차 또는 2차 주문서가 없습니다.'}</td></tr> : filtered.map((row) => <tr className="border-t" key={row.sku}>
-            <td data-no-translate className="px-1 py-2 font-mono text-xs [overflow-wrap:anywhere]">{row.sku}</td><td className="px-1 py-2 [overflow-wrap:anywhere]"><div data-no-translate>{row.productName}</div><div data-no-translate className="text-xs text-muted-foreground">{row.optionName}</div></td>
-            <td className="px-1 py-2 text-right tabular-nums [overflow-wrap:anywhere]">{data.firstAvailable ? row.firstQuantity.toLocaleString('ko-KR') : '-'}</td><td className="px-1 py-2 text-right tabular-nums [overflow-wrap:anywhere]">{data.secondAvailable ? row.secondQuantity.toLocaleString('ko-KR') : '-'}</td><td className="px-1 py-2 text-right font-medium tabular-nums [overflow-wrap:anywhere]">{complete ? row.totalQuantity.toLocaleString('ko-KR') : '-'}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>
-    </section>
+    <div className="space-y-3">
+      <p className="rounded-md border bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
+        기준일: {meetingDate}{timeLabel && <> · 조회 시각: {timeLabel}</>} · 국내 재고는 조회 시점의 가용재고입니다.{!isToday && ' 과거 시점의 실제 재고가 아닌 현재 조회 시점 기준 예상입니다.'} 예상 출고 후 재고 = 현재 가용재고 − 1차·2차 당일 출고수량입니다. 실제 재고를 차감하지 않으며, 출고가 이미 현재고에 반영된 경우 중복 차감될 수 있습니다.
+        {' '}재고 위험 필터에는 예상 재고 소진·7일 이내 위험, 품절리스트 등록 상품과 재고 또는 평균 확인이 필요한 상품이 포함됩니다.
+      </p>
+      {!complete && <p role="status" className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{!data.firstAvailable && !data.secondAvailable ? '1차와 2차 주문서가 미반영되어 당일 합계와 예상 재고를 확인할 수 없습니다.' : `${data.firstAvailable ? '2차' : '1차'} 주문서가 미반영되어 당일 합계와 예상 재고를 확인할 수 없습니다.`} 재고 위험 필터는 두 차수 반영 후 사용할 수 있습니다.</p>}
+      {data.sheetStatus === 'unavailable' && data.rows.length > 0 && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">품절 구글시트를 불러오지 못해 품절 여부를 확인할 수 없습니다.</p>}
+      <ShortMeetingTable rows={data.rows} sheetStatus={data.sheetStatus} totalDetails={{ quantities: data.quantities, firstAvailable: data.firstAvailable, secondAvailable: data.secondAvailable }} />
+    </div>
   )
 }

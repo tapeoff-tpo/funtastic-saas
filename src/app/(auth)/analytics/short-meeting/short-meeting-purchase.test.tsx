@@ -10,7 +10,7 @@ const rows: ShortMeetingPurchaseRow[] = [
 
 describe('ShortMeetingPurchase', () => {
   it('sorts both ways, keeps unknown recommendations last, and searches products', () => {
-    render(<ShortMeetingPurchase rows={rows} />)
+    render(<ShortMeetingPurchase rows={rows} meetingDate="2026-11-30" />)
     const table = screen.getByRole('table')
     const order = () => within(table).getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell')[0].textContent)
     const header = within(table).getByRole('button', { name: '추천 발주수량' })
@@ -24,7 +24,7 @@ describe('ShortMeetingPurchase', () => {
   })
 
   it('sorts in the expanded view and fixes the heading row', async () => {
-    render(<ShortMeetingPurchase rows={rows} />)
+    render(<ShortMeetingPurchase rows={rows} meetingDate="2026-11-30" />)
     fireEvent.click(screen.getByRole('button', { name: '크게 보기' }))
     const dialog = await screen.findByRole('dialog')
     const table = within(dialog).getByRole('table')

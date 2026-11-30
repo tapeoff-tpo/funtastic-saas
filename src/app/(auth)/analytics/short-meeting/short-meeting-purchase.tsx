@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
-import { ArrowDown, ArrowUp, ArrowUpDown, Maximize2, Search, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, Download, Maximize2, Search, X } from 'lucide-react'
 
 export type ShortMeetingPurchaseRow = {
   sku: string
@@ -29,8 +29,10 @@ const columns: { key: SortKey; label: string; numeric?: boolean }[] = [
 ]
 const collator = new Intl.Collator('ko-KR', { numeric: true, sensitivity: 'base' })
 
-export function ShortMeetingPurchase({ rows }: { rows: ShortMeetingPurchaseRow[] }) {
+export function ShortMeetingPurchase({ rows, meetingDate }: { rows: ShortMeetingPurchaseRow[]; meetingDate: string }) {
   const [search, setSearch] = useState('')
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState(false)
   const [sort, setSort] = useState<{ key: SortKey; direction: Direction } | null>(null)
   const filtered = useMemo(() => {
     const term = search.trim().toLocaleLowerCase()
@@ -49,6 +51,19 @@ export function ShortMeetingPurchase({ rows }: { rows: ShortMeetingPurchaseRow[]
   function changeSort(key: SortKey) {
     setSort((previous) => ({ key, direction: previous?.key === key && previous.direction === 'ascending' ? 'descending' : 'ascending' }))
   }
+  async function downloadExcel() {
+    setExportError(false)
+    setExporting(true)
+    try {
+      const { downloadShortMeetingPurchaseWorkbook } = await import('./short-meeting-purchase-export')
+      downloadShortMeetingPurchaseWorkbook(filtered, meetingDate)
+    } catch {
+      setExportError(true)
+    } finally {
+      setExporting(false)
+    }
+  }
+  const downloadButton = <button type="button" onClick={downloadExcel} disabled={exporting} className="inline-flex items-center gap-1.5 rounded-md border bg-background px-3 py-2 text-sm hover:bg-muted disabled:opacity-50"><Download aria-hidden="true" className="size-4" />{exporting ? '엑셀 준비 중' : '엑셀 다운로드'}</button>
   const searchBox = <label className="flex items-center gap-2 rounded-md border bg-background px-3 py-2 text-sm"><Search className="size-4 text-muted-foreground" /><span className="sr-only">상품 검색</span><input className="w-48 bg-transparent outline-none" placeholder="품목코드, 상품명, 옵션 검색" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
 
   function table(expanded = false) {
@@ -67,12 +82,13 @@ export function ShortMeetingPurchase({ rows }: { rows: ShortMeetingPurchaseRow[]
   }
 
   return <Dialog.Root><section className="overflow-hidden rounded-lg border bg-card">
-    <div className="flex flex-wrap items-center justify-between gap-3 border-b p-4"><div><h2 className="text-base font-semibold">발주 필요 상품</h2><p className="text-sm text-muted-foreground">발주 추천과 재고 확인이 필요한 상품 및 함께 발주할 연관 옵션을 표시합니다.</p></div><div className="flex flex-wrap items-center gap-3"><Dialog.Trigger render={(props) => <button {...props} type="button" className="inline-flex items-center gap-1.5 rounded-md border bg-background px-3 py-2 text-sm hover:bg-muted"><Maximize2 aria-hidden="true" className="size-4" />크게 보기</button>} />{searchBox}</div></div>
-    <p className="px-4 py-2 text-xs text-muted-foreground">{filtered.length.toLocaleString('ko-KR')}개 상품 표시 · 열 제목을 눌러 정렬</p>
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b p-4"><div><h2 className="text-base font-semibold">발주 필요 상품</h2><p className="text-sm text-muted-foreground">발주 추천과 재고 확인이 필요한 상품 및 함께 발주할 연관 옵션을 표시합니다.</p></div><div className="flex flex-wrap items-center gap-3">{downloadButton}<Dialog.Trigger render={(props) => <button {...props} type="button" className="inline-flex items-center gap-1.5 rounded-md border bg-background px-3 py-2 text-sm hover:bg-muted"><Maximize2 aria-hidden="true" className="size-4" />크게 보기</button>} />{searchBox}</div></div>
+    <p className="px-4 py-2 text-xs text-muted-foreground">{filtered.length.toLocaleString('ko-KR')}개 상품 표시 · 열 제목을 눌러 정렬 · 엑셀에는 현재 검색·정렬된 목록이 담깁니다.</p>
+    {exportError && <p role="alert" className="mx-4 mb-2 text-sm text-red-700">엑셀 파일을 만들지 못했습니다. 다시 시도해 주세요.</p>}
     <div className="px-3 pb-3 xl:hidden"><div className="mb-3 flex gap-2"><label className="grid flex-1 gap-1 text-xs">정렬 기준<select value={sort?.key ?? ''} onChange={(event) => setSort(event.target.value ? { key: event.target.value as SortKey, direction: sort?.direction ?? 'ascending' } : null)} className="rounded-md border bg-background px-2 py-2 text-sm"><option value="">기본순</option>{columns.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}</select></label><button type="button" disabled={!sort} onClick={() => setSort((previous) => previous ? { ...previous, direction: previous.direction === 'ascending' ? 'descending' : 'ascending' } : null)} className="self-end rounded-md border px-3 py-2 text-sm disabled:opacity-50" aria-label="정렬 방향">{sort?.direction === 'descending' ? '내림차순' : '오름차순'}</button></div>
       {filtered.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">{rows.length ? '검색 조건에 맞는 상품이 없습니다.' : '발주가 필요한 상품이 없습니다.'}</p> : <div className="space-y-3">{filtered.map((row) => <article key={row.sku} className="rounded-md border p-3"><div data-no-translate className="break-words text-sm font-semibold">{row.productName}</div><div data-no-translate className="break-words text-xs text-muted-foreground">{row.optionName} · {row.sku}{row.relatedOption && ' · 연관 옵션'}</div><dl className="mt-3 grid grid-cols-2 gap-2 text-sm">{columns.slice(2).map(({ key, label }) => <div key={key}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="break-words tabular-nums">{key === 'reason' ? row.reason : formatQuantity(row[key] as number | null)}</dd></div>)}</dl></article>)}</div>}
     </div><div className="hidden xl:block">{table()}</div>
-  </section><Dialog.Portal><Dialog.Backdrop className="fixed inset-0 z-[100] bg-black/40" /><Dialog.Popup className="fixed inset-0 z-[101] flex h-[100dvh] w-screen flex-col bg-background text-foreground shadow-xl focus:outline-none"><div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3"><div><Dialog.Title className="text-xl font-semibold">발주 필요 상품 · 크게 보기</Dialog.Title><Dialog.Description className="mt-1 text-sm text-muted-foreground">열 제목을 눌러 오름차순 또는 내림차순으로 정렬할 수 있습니다.</Dialog.Description></div><Dialog.Close render={(props) => <button {...props} type="button" className="inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-muted"><X aria-hidden="true" className="size-4" />닫기</button>} /></div><div className="border-b px-4 py-3">{searchBox}</div><div className="min-h-0 flex-1 overflow-auto">{table(true)}</div></Dialog.Popup></Dialog.Portal></Dialog.Root>
+  </section><Dialog.Portal><Dialog.Backdrop className="fixed inset-0 z-[100] bg-black/40" /><Dialog.Popup className="fixed inset-0 z-[101] flex h-[100dvh] w-screen flex-col bg-background text-foreground shadow-xl focus:outline-none"><div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3"><div><Dialog.Title className="text-xl font-semibold">발주 필요 상품 · 크게 보기</Dialog.Title><Dialog.Description className="mt-1 text-sm text-muted-foreground">열 제목을 눌러 정렬할 수 있으며, 엑셀에는 현재 검색·정렬된 목록이 담깁니다.</Dialog.Description></div><div className="flex items-center gap-2">{downloadButton}<Dialog.Close render={(props) => <button {...props} type="button" className="inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-muted"><X aria-hidden="true" className="size-4" />닫기</button>} /></div></div>{exportError && <p role="alert" className="px-4 pt-2 text-sm text-red-700">엑셀 파일을 만들지 못했습니다. 다시 시도해 주세요.</p>}<div className="border-b px-4 py-3">{searchBox}</div><div className="min-h-0 flex-1 overflow-auto">{table(true)}</div></Dialog.Popup></Dialog.Portal></Dialog.Root>
 }
 
 function formatQuantity(value: number | null): string {

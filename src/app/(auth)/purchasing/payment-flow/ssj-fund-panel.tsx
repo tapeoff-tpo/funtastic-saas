@@ -61,22 +61,19 @@ export function SsjFundPanel({ data, rate, canOpen, rawRankings }: {
   canOpen: boolean
   rawRankings: { months: SsjFundData['rankings']; updatedAt: string } | null
 }) {
-  const [asOf, setAsOf] = useState(data.asOf)
   const [month, setMonth] = useState('')
   const rankings = rawRankings?.months.length ? rawRankings.months : data.rankings
   const ranked = rankings.find((entry) => entry.month === month) ?? rankings[0]
   const applied = calculateAppliedPurchaseExchangeRateKrw(rate.rate)
-  const due = data.pending.filter((row) => !row.bulk || (row.due !== null && row.due <= asOf))
-  const sum = (items: SsjFundData['pending']) => items.some((row) => row.amountCents === null)
-    ? null : items.reduce((total, row) => total + (row.amountCents ?? 0), 0)
-  const dueAmount = sum(due)
-  const remittance = asOf >= data.asOf && dueAmount !== null && data.balanceCents !== null && data.debtCents !== null
-    ? data.debtCents + Math.max(0, dueAmount - data.balanceCents) : null
+  const unpaid = data.pending.some((row) => row.amountCents === null)
+    ? null : data.pending.reduce((total, row) => total + (row.amountCents ?? 0), 0)
+  const remittance = unpaid !== null && data.balanceCents !== null && data.debtCents !== null
+    ? data.debtCents + Math.max(0, unpaid - data.balanceCents) : null
   const cards = [
-    { label: '발주 미결제 잔액', value: sum(data.pending), detail: '대량결제대기 포함' },
+    { label: '발주 미결제 잔액', value: unpaid, detail: '대량결제대기 포함' },
     { label: '현재 계정 잔액', value: data.balanceCents, detail: '1688 계정 기준' },
     { label: '선충전금', value: data.debtCents, detail: 'SSJ 미상환금' },
-    { label: '송금 필요 금액', value: remittance, detail: 'SSJ 상환액 + 기준일까지 결제 부족분' },
+    { label: '송금 필요 금액', value: remittance, detail: 'SSJ 상환액 + 전체 미결제 부족분' },
   ]
   const bulk = data.pending.filter((row) => row.bulk)
   return (
@@ -100,12 +97,7 @@ export function SsjFundPanel({ data, rate, canOpen, rawRankings }: {
       </div>
       {data.unknownDebits > 0 && <p role="status" className="text-sm">원가 확인이 필요한 구매 차감 {data.unknownDebits}건이 있어요.</p>}
       <section className="space-y-3 rounded-lg border p-4">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <h2 className="text-base font-medium">대량결제대기</h2>
-          <label className="text-sm">송금 계산 기준일
-            <input className={inputClass} type="date" required min={data.asOf} value={asOf} onChange={(event) => setAsOf(event.target.value)} />
-          </label>
-        </div>
+        <h2 className="text-base font-medium">대량결제대기</h2>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="text-muted-foreground"><tr><th>구입관리코드</th><th>상품</th><th>미결제금액</th><th>결제 예정일</th></tr></thead>

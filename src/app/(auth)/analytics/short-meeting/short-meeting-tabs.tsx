@@ -21,13 +21,15 @@ type SourcePage = {
 }
 type RequestState = { key: string; result?: SourcePage; error?: string; versionChanged?: boolean }
 
-export function ShortMeetingTabs({ rows, sheetStatus, rawAvailable, uploadFileName, uploadVersion, meetingDate }: {
+export function ShortMeetingTabs({ rows, sheetStatus, rawAvailable, uploadFileName, uploadVersion, uploadId, meetingDate, meetingRound }: {
   rows: ShortMeetingRow[]
   sheetStatus: 'available' | 'unavailable'
   rawAvailable: boolean
   uploadFileName: string | null
   uploadVersion: string | null
+  uploadId: string | null
   meetingDate: string
+  meetingRound: '1' | '2' | 'legacy'
 }) {
   const [tab, setTab] = useState<Tab>('products')
   const [originalOpened, setOriginalOpened] = useState(false)
@@ -50,18 +52,18 @@ export function ShortMeetingTabs({ rows, sheetStatus, rawAvailable, uploadFileNa
         <button id={`${id}-original`} type="button" role="tab" aria-selected={tab === 'original'} aria-controls={`${id}-original-panel`} tabIndex={tab === 'original' ? 0 : -1} onClick={() => activateTab('original')} onKeyDown={(event) => changeTab(event, 'products')} className={`border-b-2 px-4 py-3 text-sm font-medium ${tab === 'original' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'}`}>주문서 원본</button>
       </div>
       <div id={`${id}-products-panel`} role="tabpanel" aria-labelledby={`${id}-products`} hidden={tab !== 'products'}><ShortMeetingTable rows={rows} sheetStatus={sheetStatus} /></div>
-      <div id={`${id}-original-panel`} role="tabpanel" aria-labelledby={`${id}-original`} hidden={tab !== 'original'}>{originalOpened && <OriginalOrderTable key={`${meetingDate}:${uploadVersion ?? ''}`} rawAvailable={rawAvailable} uploadFileName={uploadFileName} uploadVersion={uploadVersion} meetingDate={meetingDate} />}</div>
+      <div id={`${id}-original-panel`} role="tabpanel" aria-labelledby={`${id}-original`} hidden={tab !== 'original'}>{originalOpened && <OriginalOrderTable key={`${meetingDate}:${meetingRound}:${uploadId ?? ''}:${uploadVersion ?? ''}`} rawAvailable={rawAvailable} uploadFileName={uploadFileName} uploadVersion={uploadVersion} uploadId={uploadId} meetingDate={meetingDate} meetingRound={meetingRound} />}</div>
     </div>
   )
 }
 
-function OriginalOrderTable({ rawAvailable, uploadFileName, uploadVersion, meetingDate }: { rawAvailable: boolean; uploadFileName: string | null; uploadVersion: string | null; meetingDate: string }) {
+function OriginalOrderTable({ rawAvailable, uploadFileName, uploadVersion, uploadId, meetingDate, meetingRound }: { rawAvailable: boolean; uploadFileName: string | null; uploadVersion: string | null; uploadId: string | null; meetingDate: string; meetingRound: '1' | '2' | 'legacy' }) {
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState<{ column: number | 'row'; direction: Direction } | null>(null)
   const [page, setPage] = useState(1)
   const [retry, setRetry] = useState(0)
   const [requestState, setRequestState] = useState<RequestState | null>(null)
-  const query = JSON.stringify({ date: meetingDate, sort: sort?.column ?? 'row', direction: sort?.direction ?? 'ascending', search, page })
+  const query = JSON.stringify({ date: meetingDate, round: meetingRound, ...(meetingRound === 'legacy' && uploadId ? { uploadId } : {}), sort: sort?.column ?? 'row', direction: sort?.direction ?? 'ascending', search, page })
   const requestKey = `${query}:${uploadVersion ?? ''}:${retry}`
   const current = requestState?.key === requestKey ? requestState : null
   const result = current?.result ?? null
@@ -114,7 +116,7 @@ function OriginalOrderTable({ rawAvailable, uploadFileName, uploadVersion, meeti
         {rawAvailable && <label className="flex items-center gap-2 rounded-md border bg-background px-3 py-2 text-sm"><Search className="size-4 text-muted-foreground" /><span className="sr-only">원본 검색</span><input className="w-56 bg-transparent outline-none" placeholder="상품코드, 상품명, 주문번호 검색" maxLength={200} value={search} onChange={(event) => { setSearch(event.target.value); setPage(1) }} /></label>}
       </div>
       {unavailable ? (
-        <p className="px-4 py-12 text-center text-sm text-muted-foreground">{uploadFileName ? '이전에 반영된 주문서의 원본 행이 저장되어 있지 않습니다. 원본을 보려면 주문서를 다시 업로드해 주세요.' : '이 기준일에 반영된 주문서가 없습니다. 주문서를 업로드해 주세요.'}</p>
+        <p className="px-4 py-12 text-center text-sm text-muted-foreground">{uploadFileName ? '이전에 반영된 주문서의 원본 행이 저장되어 있지 않습니다. 원본을 보려면 원하는 차수에 주문서를 다시 업로드해 주세요.' : meetingRound === 'legacy' ? '이 기준일에 이전 기록이 없습니다.' : '이 기준일에 반영된 주문서가 없습니다. 선택한 차수의 주문서를 업로드해 주세요.'}</p>
       ) : current?.versionChanged ? <div role="alert" className="px-4 py-10 text-center text-sm text-amber-700">주문서가 새로 반영되어 화면을 새로고침해야 합니다. <button type="button" onClick={() => window.location.reload()} className="underline">새로고침</button></div>
         : loading ? <p role="status" className="px-4 py-12 text-center text-sm text-muted-foreground">주문서 원본을 불러오는 중입니다.</p>
         : current?.error ? <div role="alert" className="px-4 py-10 text-center text-sm text-red-700">{current.error} <button type="button" onClick={() => setRetry((value) => value + 1)} className="underline">다시 시도</button></div>

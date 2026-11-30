@@ -18,7 +18,7 @@ type UploadResult = {
   preview?: Array<{ sku: string; productName: string; optionName: string; quantity: number }>
 }
 
-export function ShortMeetingUpload({ defaultDate }: { defaultDate: string }) {
+export function ShortMeetingUpload({ defaultDate, defaultRound }: { defaultDate: string; defaultRound: '1' | '2' }) {
   const router = useRouter()
   const input = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File | null>(null)
@@ -40,6 +40,7 @@ export function ShortMeetingUpload({ defaultDate }: { defaultDate: string }) {
       const formData = new FormData()
       formData.append('file', file)
       formData.append('meetingDate', meetingDate)
+      formData.append('round', defaultRound)
       formData.append('action', action)
       if (filePassword) formData.append('filePassword', filePassword)
       const response = await fetch('/api/analytics/short-meeting/upload', { method: 'POST', body: formData })
@@ -55,12 +56,12 @@ export function ShortMeetingUpload({ defaultDate }: { defaultDate: string }) {
       if (action === 'preview') {
         setPreview(result)
       } else {
-        setMessage(`${meetingDate} 주문서를 숏미팅에 반영했습니다.`)
+        setMessage(`${meetingDate} ${defaultRound}차 주문서를 숏미팅에 반영했습니다.`)
         setPreview(null)
         setFile(null)
         setFilePassword('')
         if (input.current) input.current.value = ''
-        router.push(`/analytics/short-meeting?date=${meetingDate}`)
+        router.push(`/analytics/short-meeting?date=${encodeURIComponent(meetingDate)}&round=${defaultRound}`)
         router.refresh()
       }
     } catch (caught) {
@@ -73,7 +74,7 @@ export function ShortMeetingUpload({ defaultDate }: { defaultDate: string }) {
   return (
     <section aria-labelledby="short-meeting-upload-title" className="space-y-3 rounded-lg border bg-card p-4">
       <div>
-        <h2 id="short-meeting-upload-title" className="flex items-center gap-2 text-base font-semibold"><FileSpreadsheet className="size-4" />숏미팅 주문서 업로드</h2>
+        <h2 id="short-meeting-upload-title" className="flex items-center gap-2 text-base font-semibold"><FileSpreadsheet className="size-4" />{defaultRound}차 숏미팅 주문서 업로드</h2>
         <p className="mt-1 text-sm text-muted-foreground">주문서의 전체 행을 기준일의 숏미팅 대상으로 사용합니다. 미리보기에서 확인 후 반영해 주세요.</p>
       </div>
       <div className="flex flex-wrap items-end gap-3">
@@ -86,8 +87,8 @@ export function ShortMeetingUpload({ defaultDate }: { defaultDate: string }) {
       {message && <p role="status" className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{message}</p>}
       {preview && (
         <div className="space-y-3 rounded-md border bg-muted/20 p-3">
-          <p className="text-sm font-medium">{preview.fileName || file?.name} · {preview.meetingDate || meetingDate} · {preview.rowCount?.toLocaleString('ko-KR') ?? '-'}건 · {preview.productCount?.toLocaleString('ko-KR') ?? '-'}개 품목 · 출고수량 {preview.totalQuantity?.toLocaleString('ko-KR') ?? '-'}</p>
-          <p className="text-xs text-muted-foreground">같은 기준일에 다시 반영하면 기존 숏미팅 주문서가 새 파일로 바뀝니다.</p>
+          <p className="text-sm font-medium">{preview.fileName || file?.name} · {preview.meetingDate || meetingDate} · {defaultRound}차 · {preview.rowCount?.toLocaleString('ko-KR') ?? '-'}건 · {preview.productCount?.toLocaleString('ko-KR') ?? '-'}개 품목 · 출고수량 {preview.totalQuantity?.toLocaleString('ko-KR') ?? '-'}</p>
+          <p className="text-xs text-muted-foreground">같은 기준일의 {defaultRound}차에 다시 반영하면 해당 차수의 최신 파일이 표시됩니다. 다른 차수는 그대로 유지됩니다.</p>
           {Boolean(preview.warnings?.length) && <ul className="list-disc space-y-1 pl-5 text-sm text-amber-700">{preview.warnings?.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}</ul>}
           {Boolean(preview.preview?.length) && <div className="max-h-48 overflow-auto rounded-md border bg-background"><table className="w-full text-left text-sm"><thead className="bg-muted/50"><tr><th className="px-3 py-2 font-medium">품목코드</th><th className="px-3 py-2 font-medium">상품명 / 옵션</th><th className="px-3 py-2 text-right font-medium">출고수량</th></tr></thead><tbody>{preview.preview?.map((item) => <tr className="border-t" key={item.sku}><td className="whitespace-nowrap px-3 py-2 font-mono text-xs">{item.sku}</td><td className="px-3 py-2">{item.productName} / {item.optionName}</td><td className="px-3 py-2 text-right tabular-nums">{item.quantity.toLocaleString('ko-KR')}</td></tr>)}</tbody></table></div>}
           <Button type="button" disabled={Boolean(pending)} onClick={() => void submit('apply')}>{pending === 'apply' ? '반영 중...' : '숏미팅에 반영'}</Button>

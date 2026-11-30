@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/auth/server'
 import { assertMenuAccess } from '@/lib/auth/menu-access'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { getLatestShortMeetingUpload, isMeetingDate } from '@/lib/analytics/short-meeting-uploads'
+import { getLatestShortMeetingUpload, isMeetingDate, isUploadId } from '@/lib/analytics/short-meeting-uploads'
 import { queryShortMeetingRawData, RAW_PAGE_SIZE, RawPageTooLargeError, type RawDirection, type RawSort } from '@/lib/analytics/short-meeting-raw-query'
 
 export const runtime = 'nodejs'
@@ -29,16 +29,20 @@ export async function POST(request: NextRequest) {
   const directionText = params.direction ?? 'ascending'
   const sortValue = params.sort ?? null
   const search = params.search ?? ''
+  const round = params.round ?? 'legacy'
+  const uploadId = params.uploadId
   if (!isMeetingDate(date)) return response({ error: '올바른 기준일을 선택해 주세요.' }, 400)
   if (typeof page !== 'number' || !Number.isInteger(page) || page < 1 || page > 999999) return response({ error: '올바른 페이지를 선택해 주세요.' }, 400)
   if (directionText !== 'ascending' && directionText !== 'descending') return response({ error: '올바른 정렬 방향을 선택해 주세요.' }, 400)
   if (typeof search !== 'string' || search.length > 200) return response({ error: '검색어는 200자 이하여야 합니다.' }, 400)
+  if (round !== '1' && round !== '2' && round !== 'legacy') return response({ error: '올바른 숏미팅 차수를 선택해 주세요.' }, 400)
+  if (uploadId !== undefined && (round !== 'legacy' || typeof uploadId !== 'string' || !isUploadId(uploadId))) return response({ error: '올바른 미분류 주문서 기록을 선택해 주세요.' }, 400)
   if (sortValue !== null && sortValue !== 'row' && (typeof sortValue !== 'number' || !Number.isInteger(sortValue) || sortValue < 0 || sortValue > 9999)) return response({ error: '올바른 정렬 열을 선택해 주세요.' }, 400)
   const sort = sortValue as RawSort
 
   try {
     const userId = await getWorkspaceUserId(user.id)
-    const upload = await getLatestShortMeetingUpload(userId, date, { includeRaw: true })
+    const upload = await getLatestShortMeetingUpload(userId, date, { round: round === 'legacy' ? null : round === '1' ? 1 : 2, includeRaw: true, ...(typeof uploadId === 'string' ? { uploadId } : {}) })
     if (!upload?.rawData) return response({ rawAvailable: false, headers: [], rows: [], totalRows: 0,
       filteredRows: 0, page: 1, pageSize: RAW_PAGE_SIZE, totalPages: 1, appliedAt: upload?.appliedAt ?? null })
     if (typeof sort === 'number' && sort >= upload.rawData.headers.length) return response({ error: '올바른 정렬 열을 선택해 주세요.' }, 400)

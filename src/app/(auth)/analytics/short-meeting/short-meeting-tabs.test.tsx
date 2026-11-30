@@ -8,7 +8,7 @@ const rows = [
   { rowNumber: 3, cells: ['텀블러', '2', '0002'], excludedReason: '상품코드 없음' },
   { rowNumber: 4, cells: ['의자', '', '0099'], excludedReason: null },
 ]
-const props = { rows: [], sheetStatus: 'available' as const, rawAvailable: true, uploadFileName: '주문서.xlsx', uploadVersion: version, meetingDate: '2026-11-12' }
+const props = { rows: [], sheetStatus: 'available' as const, rawAvailable: true, uploadFileName: '주문서.xlsx', uploadVersion: version, uploadId: null, meetingDate: '2026-11-12', meetingRound: '2' as const }
 
 function response(data: Record<string, unknown>) {
   return { ok: true, json: async () => ({ rawAvailable: true, headers: ['상품명', '실 출고수량', '주문번호'], rows, totalRows: 3, filteredRows: 3, page: 1, pageSize: 100, totalPages: 1, appliedAt: version, ...data }) }
@@ -27,9 +27,19 @@ describe('ShortMeetingTabs', () => {
     expect(await screen.findByText('0001')).toBeInTheDocument()
     expect(screen.getByText('집계 제외')).toHaveAttribute('title', '상품코드 없음')
     expect(fetchMock.mock.calls[0][0]).toBe('/api/analytics/short-meeting/original')
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ date: '2026-11-12' })
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ date: '2026-11-12', round: '2' })
     fireEvent.keyDown(screen.getByRole('tab', { name: '주문서 원본' }), { key: 'ArrowLeft' })
     expect(screen.getByRole('tab', { name: '상품별 현황' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('loads the selected old snapshot rather than the newest legacy file', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(response({}))
+    vi.stubGlobal('fetch', fetchMock)
+    const uploadId = '01234567-89ab-cdef-0123-456789abcdef'
+    render(<ShortMeetingTabs {...props} meetingRound="legacy" uploadId={uploadId} />)
+    fireEvent.click(screen.getByRole('tab', { name: '주문서 원본' }))
+    await screen.findByText('0001')
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ date: '2026-11-12', round: 'legacy', uploadId })
   })
 
   it('requests ascending and descending column and row sorting', async () => {

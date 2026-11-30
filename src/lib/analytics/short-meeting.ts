@@ -5,7 +5,10 @@ import { getSkuOutgoingMetrics } from '@/lib/purchasing/items'
 import { getSaasChinaInventory } from '@/lib/purchasing/saas-china-outbound'
 import { PURCHASE_REQUEST_STATUS_LABELS, type PurchaseRequestStatus } from '@/lib/purchasing/purchase-request-status'
 import { getShortMeetingStockList } from './short-meeting-stock-list'
-import { getLatestShortMeetingUpload, todayInSeoul } from './short-meeting-uploads'
+import { getLatestShortMeetingUpload, getShortMeetingRoundUploads, todayInSeoul, type MeetingRound, type ShortMeetingSnapshot } from './short-meeting-uploads'
+import type { ShortMeetingUploadItem } from './short-meeting-upload-parser'
+
+export type { MeetingRound } from './short-meeting-uploads'
 
 export interface ShortMeetingRow {
   sku: string
@@ -29,7 +32,9 @@ export interface ShortMeetingData {
   rows: ShortMeetingRow[]
   sheetStatus: 'available' | 'unavailable'
   meetingDate: string
-  upload: { fileName: string; appliedAt: string; rowCount: number; rawAvailable: boolean } | null
+  snapshotStatus: 'captured' | 'live-legacy' | 'none'
+  snapshotAt: string | null
+  upload: { id: string; fileName: string; appliedAt: string; rowCount: number; rawAvailable: boolean } | null
   summary: {
     productCount: number
     todayOutbound: number
@@ -48,21 +53,41 @@ type ShortMeetingQueryRow = {
   location: string | null
 }
 
-export async function getShortMeetingData(userId: string, meetingDate = todayInSeoul()): Promise<ShortMeetingData> {
+export async function getShortMeetingData(userId: string, meetingDate = todayInSeoul(), round: MeetingRound = '1', legacyUploadId?: string): Promise<ShortMeetingData> {
+  // The combined view is built from the two separate order lists; it does not
+  // combine inventory or any other measurements captured at different times.
+  if (round === 'total') return emptyShortMeetingData(meetingDate)
+  const upload = await getLatestShortMeetingUpload(userId, meetingDate, {
+    round: round === 'legacy' ? null : Number(round) as 1 | 2,
+    ...(round === 'legacy' && legacyUploadId ? { uploadId: legacyUploadId } : {}),
+  })
+  if (!upload) return emptyShortMeetingData(meetingDate)
+  const snapshot = upload.snapshot ?? await buildShortMeetingSnapshot(userId, meetingDate, upload.items)
+  return {
+    ...snapshot,
+    meetingDate,
+    snapshotStatus: upload.snapshot ? 'captured' : 'live-legacy',
+    snapshotAt: upload.snapshot?.capturedAt ?? null,
+    upload: { id: upload.id, fileName: upload.fileName, appliedAt: upload.appliedAt, rowCount: upload.rowCount, rawAvailable: upload.rawAvailable ?? false },
+    dateLabel: formatMeetingDate(meetingDate),
+  }
+}
+
+/** Capture the values displayed for a single order file before it is saved. */
+export async function buildShortMeetingSnapshot(userId: string, meetingDate: string, items: ShortMeetingUploadItem[]): Promise<ShortMeetingSnapshot> {
   const stockListPromise = getShortMeetingStockList().catch((error) => {
     console.error('short meeting stock list error:', error)
     return null
   })
-  const upload = await getLatestShortMeetingUpload(userId, meetingDate)
-  if (!upload) {
+  if (items.length === 0) {
     const stockList = await stockListPromise
-    return { ...emptyShortMeetingData(meetingDate), sheetStatus: stockList ? 'available' : 'unavailable' }
+    return { rows: [], sheetStatus: stockList ? 'available' : 'unavailable', summary: emptySummary(), capturedAt: new Date().toISOString() }
   }
   const result = await db.execute<ShortMeetingQueryRow>(sql`
     WITH today_items AS (
       SELECT item.sku, item."productName" AS product_name, item."optionName" AS option_name,
              item.quantity AS today_outbound
-      FROM jsonb_to_recordset(${JSON.stringify(upload.items)}::jsonb)
+      FROM jsonb_to_recordset(${JSON.stringify(items)}::jsonb)
         AS item(sku text, "productName" text, "optionName" text, quantity numeric)
     ),
     inventory_summary AS (
@@ -101,7 +126,7 @@ export async function getShortMeetingData(userId: string, meetingDate = todayInS
   const skus = queryRows.map((row) => row.sku)
   if (skus.length === 0) {
     const stockList = await stockListPromise
-    return { ...emptyShortMeetingData(meetingDate), upload: { fileName: upload.fileName, appliedAt: upload.appliedAt, rowCount: upload.rowCount, rawAvailable: upload.rawAvailable ?? false }, sheetStatus: stockList ? 'available' : 'unavailable' }
+    return { rows: [], sheetStatus: stockList ? 'available' : 'unavailable', summary: emptySummary(), capturedAt: new Date().toISOString() }
   }
 
   const [outgoingBySku, chinaInventory, purchases, stockList] = await Promise.all([
@@ -142,20 +167,13 @@ export async function getShortMeetingData(userId: string, meetingDate = todayInS
   return {
     rows,
     sheetStatus: stockList ? 'available' : 'unavailable',
-    meetingDate,
-    upload: { fileName: upload.fileName, appliedAt: upload.appliedAt, rowCount: upload.rowCount, rawAvailable: upload.rawAvailable ?? false },
     summary: {
       productCount: rows.length,
       todayOutbound: rows.reduce((sum, row) => sum + row.todayOutbound, 0),
       outOfStockCount: rows.filter((row) => row.stockStatus === 'out').length,
       riskCount: rows.filter((row) => row.stockStatus === 'risk').length,
     },
-    dateLabel: new Intl.DateTimeFormat('ko-KR', {
-      timeZone: 'Asia/Seoul',
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-    }).format(new Date(`${meetingDate}T12:00:00+09:00`)),
+    capturedAt: new Date().toISOString(),
   }
 }
 
@@ -166,15 +184,52 @@ export function emptyShortMeetingData(meetingDate = todayInSeoul()): ShortMeetin
     rows: [],
     sheetStatus: 'unavailable',
     meetingDate,
+    snapshotStatus: 'none',
+    snapshotAt: null,
     upload: null,
-    summary: { productCount: 0, todayOutbound: 0, outOfStockCount: 0, riskCount: 0 },
-    dateLabel: new Intl.DateTimeFormat('ko-KR', {
-      timeZone: 'Asia/Seoul',
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-    }).format(new Date(`${meetingDate}T12:00:00+09:00`)),
+    summary: emptySummary(),
+    dateLabel: formatMeetingDate(meetingDate),
   }
+}
+
+function emptySummary(): ShortMeetingData['summary'] {
+  return { productCount: 0, todayOutbound: 0, outOfStockCount: 0, riskCount: 0 }
+}
+
+function formatMeetingDate(meetingDate: string): string {
+  return new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', year: 'numeric', month: 'long', day: 'numeric' })
+    .format(new Date(`${meetingDate}T12:00:00+09:00`))
+}
+
+export type ShortMeetingDayTotalRow = {
+  sku: string
+  productName: string
+  optionName: string
+  firstQuantity: number
+  secondQuantity: number
+  totalQuantity: number
+}
+
+/** Sum incremental first/second order quantities without mixing their stock snapshots. */
+export async function buildShortMeetingDayTotal(userId: string, meetingDate: string): Promise<{
+  rows: ShortMeetingDayTotalRow[]
+  firstAvailable: boolean
+  secondAvailable: boolean
+}> {
+  const uploads = await getShortMeetingRoundUploads(userId, meetingDate)
+  const totals = new Map<string, ShortMeetingDayTotalRow>()
+  for (const [round, upload] of [[1, uploads.first], [2, uploads.second]] as const) {
+    for (const item of upload?.items ?? []) {
+      const existing = totals.get(item.sku) ?? { sku: item.sku, productName: item.productName, optionName: item.optionName, firstQuantity: 0, secondQuantity: 0, totalQuantity: 0 }
+      if (round === 1) existing.firstQuantity += item.quantity
+      else existing.secondQuantity += item.quantity
+      existing.totalQuantity = existing.firstQuantity + existing.secondQuantity
+      if (!existing.productName && item.productName) existing.productName = item.productName
+      if (!existing.optionName && item.optionName) existing.optionName = item.optionName
+      totals.set(item.sku, existing)
+    }
+  }
+  return { rows: Array.from(totals.values()).sort((a, b) => a.sku.localeCompare(b.sku, 'ko-KR', { numeric: true })), firstAvailable: Boolean(uploads.first), secondAvailable: Boolean(uploads.second) }
 }
 
 type MeetingPurchase = {

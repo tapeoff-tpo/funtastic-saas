@@ -2,6 +2,7 @@
 import { db } from '@/lib/db'
 import {
   chinaWarehouseInventory,
+  chinaWarehouseInventoryMovements,
   inventory,
   products,
   purchaseBudgetComparisons,
@@ -16,7 +17,7 @@ import {
   type PurchasingSpecialBulkOutgoingAdjustment,
 } from './items'
 import { isDiscontinuedPurchasingStatus } from './purchase-delay'
-import { cleanupExpiredEcountPurchaseOrderRows } from './purchase-order-retention'
+import { cleanupExpiredEcountPurchaseOrderRows, getPurchaseOrderRetentionCutoffDate } from './purchase-order-retention'
 import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { buildPurchaseBudgetComparison } from './purchase-budget-comparison'
 import { ensurePurchaseBudgetComparisonSchema } from './purchase-budget-comparison-store'
@@ -680,13 +681,58 @@ export function calculatePurchaseRecommendationWithSpikeGuard(
   }
 }
 
-export async function generatePurchaseRecommendations(input: {
+type PurchaseRecommendationRunInput = {
   userId: string
   requestedByUserId: string
   targetStockMonths: number
   budgetKrw?: number | null
   now?: Date
-}) {
+  /** Present only for a read-only short-meeting forecast. */
+  previewOutbound?: ReadonlyMap<string, number>
+  previewUncertainSkus?: ReadonlySet<string>
+}
+
+export type ShortMeetingPurchaseRecommendation = {
+  sku: string
+  productName: string
+  optionName: string | null
+  recommendedQuantity: number
+  domesticAvailableStock: number
+  chinaAvailableStock: number
+  pipelineQuantity: number
+  availableStockWithPipeline: number
+  targetStockQuantity: number
+  averageMonthlyOutgoing: number
+  effectiveMonthlyOutgoing: number
+  relatedOption: boolean
+  inventoryUncertain: boolean
+  incompleteSet: boolean
+  rawData: Record<string, unknown>
+}
+
+export async function generatePurchaseRecommendations(input: Omit<PurchaseRecommendationRunInput, 'previewOutbound' | 'previewUncertainSkus'>) {
+  return runPurchaseRecommendations(input)
+}
+
+/** Evaluate the exact recommendation pipeline without deleting or saving operational records. */
+export async function previewShortMeetingPurchaseRecommendations(input: {
+  userId: string
+  targetStockMonths: number
+  outgoingBySku: ReadonlyMap<string, number>
+  uncertainSkus?: ReadonlySet<string>
+  now?: Date
+}): Promise<ShortMeetingPurchaseRecommendation[]> {
+  for (const quantity of input.outgoingBySku.values()) {
+    if (!Number.isSafeInteger(quantity) || quantity < 0) throw new Error('당일 출고수량이 올바르지 않습니다.')
+  }
+  const result = await runPurchaseRecommendations({
+    userId: input.userId, requestedByUserId: input.userId, targetStockMonths: input.targetStockMonths,
+    now: input.now, previewOutbound: input.outgoingBySku, previewUncertainSkus: input.uncertainSkus,
+  })
+  return 'previewRows' in result ? result.previewRows ?? [] : []
+}
+
+async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput) {
   const targetStockMonths = clampTargetMonths(input.targetStockMonths)
   const budgetKrw = input.budgetKrw == null
     ? null
@@ -704,7 +750,7 @@ export async function generatePurchaseRecommendations(input: {
   // Expired order rows must not inflate the in-progress pipeline quantity.
   const [exchangeRateReference] = await Promise.all([
     getLatestCnyKrwReferenceRate(),
-    cleanupExpiredEcountPurchaseOrderRows({ userId: input.userId, now }),
+    input.previewOutbound ? Promise.resolve() : cleanupExpiredEcountPurchaseOrderRows({ userId: input.userId, now }),
   ])
 
   const [[domesticInventoryRows, chinaInventoryRows], canonicalProductRows, newestInventoryRows] = await Promise.all([
@@ -787,6 +833,9 @@ export async function generatePurchaseRecommendations(input: {
     inventoryRows: [...inventoryBySku.values()],
     productRows: canonicalProductRows,
     outgoingMetricsBySku,
+  }).map((row) => {
+    const outgoing = input.previewOutbound?.get(row.sku) ?? 0
+    return outgoing ? { ...row, availableStock: row.availableStock - outgoing, domesticAvailableStock: row.domesticAvailableStock - outgoing } : row
   })
 
   if (inventoryRows.length === 0) {
@@ -915,13 +964,14 @@ export async function generatePurchaseRecommendations(input: {
             sql`${purchaseRequestItems.rawData}->>'pendingChinaInventorySnapshot' = 'true'`,
           ),
         )!,
+        input.previewOutbound ? excludeExpiredEcountRowsFromPreview(input.userId, now) : undefined,
       ))
 
     const autoReviewRows = activeRequestRows.filter(
       (row) => row.status === 'requested' && isAutoPurchaseRecommendation(row.rawData),
     )
     const eligibleRecommendationSkus = new Set(recommendationInventoryRows.map((row) => row.sku))
-    for (const row of autoReviewRows) {
+    for (const row of input.previewOutbound ? [] : autoReviewRows) {
       if (eligibleRecommendationSkus.has(row.sku)) continue
       await tx
         .update(purchaseRequestItems)
@@ -1025,6 +1075,42 @@ export async function generatePurchaseRecommendations(input: {
         ...item,
         allocatedQuantity: allocatedQuantityBySku.get(item.row.sku) ?? 0,
       }))
+
+    if (input.previewOutbound) {
+      const meetingSkus = new Set(input.previewOutbound.keys())
+      const meetingProducts = new Set(allRecommendationRows.filter((item) => meetingSkus.has(item.sku)).map((item) => item.row.productName.trim()))
+      const moqGroups = new Set(allRecommendationRows.filter((item) => meetingSkus.has(item.sku) && item.moqProductGroupName).map((item) => item.moqProductGroupName))
+      const includeFixedSet = Array.from(meetingSkus).some((sku) => CHAMBERT_FIXED_SET_SKUS.has(sku))
+      const uncertainProducts = new Set(allRecommendationRows.filter((item) => input.previewUncertainSkus?.has(item.sku)).map((item) => item.row.productName.trim()))
+      const uncertainMoqGroups = new Set(allRecommendationRows.filter((item) => input.previewUncertainSkus?.has(item.sku) && item.moqProductGroupName).map((item) => item.moqProductGroupName))
+      const uncertainFixedSet = Array.from(input.previewUncertainSkus ?? []).some((sku) => CHAMBERT_FIXED_SET_SKUS.has(sku))
+      const previewRows: ShortMeetingPurchaseRecommendation[] = allRecommendationRows
+        .filter((item) => (item.recommendedQuantity > 0 || item.fixedSetPurchase?.incomplete === true) && (
+          meetingSkus.has(item.sku)
+          || (item.moqProductGroupName !== null && moqGroups.has(item.moqProductGroupName))
+          || (item.siblingOptionBundleGroupName !== null && meetingProducts.has(item.siblingOptionBundleGroupName.trim()))
+          || (includeFixedSet && CHAMBERT_FIXED_SET_SKUS.has(item.sku))
+        ))
+        .map((item) => {
+          const domesticStockout = calculateDomesticStockout(item.row.domesticAvailableStock, item.effectiveMonthlyOutgoing, domesticInboundBySku.get(item.sku))
+          const rawData = buildAutoRecommendationRawData({ item: { ...item, allocatedQuantity: item.recommendedQuantity, domesticStockout }, targetStockMonths, budgetKrw: null, now })
+          return {
+            sku: item.sku, productName: item.row.productName, optionName: item.row.optionName,
+            recommendedQuantity: item.recommendedQuantity, domesticAvailableStock: item.row.domesticAvailableStock,
+            chinaAvailableStock: item.row.chinaAvailableStock, pipelineQuantity: item.pipelineQuantity,
+            availableStockWithPipeline: item.availableStockWithPipeline, targetStockQuantity: item.calculation.targetStockQuantity,
+            averageMonthlyOutgoing: item.averageMonthlyOutgoing, effectiveMonthlyOutgoing: item.effectiveMonthlyOutgoing,
+            relatedOption: !meetingSkus.has(item.sku),
+            inventoryUncertain: Boolean(input.previewUncertainSkus?.has(item.sku))
+              || uncertainProducts.has(item.row.productName.trim())
+              || (item.moqProductGroupName !== null && uncertainMoqGroups.has(item.moqProductGroupName))
+              || (uncertainFixedSet && CHAMBERT_FIXED_SET_SKUS.has(item.sku)),
+            incompleteSet: item.fixedSetPurchase?.incomplete === true,
+            rawData,
+          }
+        })
+      return { created: 0, skipped: 0, evaluated: inventoryRows.length, targetStockMonths, previewRows }
+    }
 
     let updated = 0
     for (const item of reviewRows) {
@@ -1156,6 +1242,27 @@ export async function generatePurchaseRecommendations(input: {
       created: newReviewRows.length,
     }
   })
+}
+
+/** Match the cleanup's candidates without deleting or changing those records. */
+function excludeExpiredEcountRowsFromPreview(userId: string, now: Date) {
+  const cutoff = getPurchaseOrderRetentionCutoffDate(now)
+  const retentionDate = sql`CASE WHEN ${purchaseRequestItems.status} = 'outbound_requested'
+    THEN COALESCE(${purchaseRequestItems.outboundExpectedDate}, ${purchaseRequestItems.requestDate})
+    ELSE COALESCE(${purchaseRequestItems.requestDate}, ${purchaseRequestItems.outboundExpectedDate}) END`
+  return sql`NOT COALESCE((
+    ${purchaseRequestItems.userId} = ${userId}::uuid
+    AND NULLIF(BTRIM(COALESCE(${purchaseRequestItems.supplierOrderNumber}, '')), '') IS NOT NULL
+    AND COALESCE(${purchaseRequestItems.bulkPaymentPending}, false) = false
+    AND COALESCE(${purchaseRequestItems.purchaseInspection}->>'hasReportedIssue', 'false') <> 'true'
+    AND NOT (${purchaseRequestItems.status} = 'inspecting' AND COALESCE(${purchaseRequestItems.rawData} ? 'ecountInspectionMismatchQuantity', false))
+    AND ${purchaseRequestItems.status} <> 'completed'
+    AND (starts_with(COALESCE(${purchaseRequestItems.rawData}->>'source', ''), 'ecount_purchasing_snapshot_')
+      OR ${purchaseRequestItems.rawData}->>'source' = 'ecount_purchasing_replacement')
+    AND ${retentionDate} IS NOT NULL AND ${retentionDate} < ${cutoff}::date
+    AND NOT EXISTS (SELECT 1 FROM ${chinaWarehouseInventoryMovements}
+      WHERE ${chinaWarehouseInventoryMovements.purchaseRequestItemId} = ${purchaseRequestItems.id})
+  ), false)`
 }
 
 function buildAssessedPurchaseRow(input: {

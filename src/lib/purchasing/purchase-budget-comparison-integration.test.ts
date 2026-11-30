@@ -14,6 +14,8 @@ const state = vi.hoisted(() => ({
   snapshot: null as Record<string, unknown> | null,
   transactionReads: 0,
   ensure: vi.fn(),
+  cleanup: vi.fn(async () => ({})),
+  write: vi.fn(),
 }))
 
 vi.mock('@/lib/db', () => {
@@ -43,14 +45,14 @@ vi.mock('@/lib/db', () => {
         },
       }),
     }),
-    update: () => ({
+    update: () => { state.write('update'); return {
       set: (values: Record<string, unknown>) => ({
         where: async () => { state.current = { ...state.current, ...values } },
       }),
-    }),
-    insert: () => ({
+    } },
+    insert: () => { state.write('insert'); return {
       values: async (value: { snapshot: Record<string, unknown> }) => { state.snapshot = value.snapshot },
-    }),
+    } },
   }
   return {
     db: {
@@ -72,7 +74,10 @@ vi.mock('@/lib/db', () => {
   }
 })
 vi.mock('./purchase-budget-comparison-store', () => ({ ensurePurchaseBudgetComparisonSchema: state.ensure }))
-vi.mock('./purchase-order-retention', () => ({ cleanupExpiredEcountPurchaseOrderRows: async () => ({}) }))
+vi.mock('./purchase-order-retention', () => ({
+  cleanupExpiredEcountPurchaseOrderRows: state.cleanup,
+  getPurchaseOrderRetentionCutoffDate: () => '2026-08-21',
+}))
 vi.mock('@/lib/new-products/cny-cost', () => ({ getLatestCnyKrwReferenceRate: async () => ({ rate: 200 }) }))
 vi.mock('./items', () => ({
   getSkuOutgoingMetrics: async () => new Map([[state.sku, {
@@ -80,7 +85,7 @@ vi.mock('./items', () => ({
   }]]),
 }))
 
-import { generatePurchaseRecommendations } from './purchase-recommendations'
+import { generatePurchaseRecommendations, previewShortMeetingPurchaseRecommendations } from './purchase-recommendations'
 import { getRecommendationBasis } from './recommendation-basis'
 
 beforeEach(() => {
@@ -98,6 +103,8 @@ beforeEach(() => {
   state.snapshot = null
   state.transactionReads = 0
   state.ensure.mockClear()
+  state.cleanup.mockClear()
+  state.write.mockClear()
 })
 
 describe('budget recommendation comparison capture', () => {
@@ -186,5 +193,46 @@ describe('Mini Stepper 60 percent MOQ gate', () => {
     })
 
     expect(state.current.requestedQuantity).toBe(quantity)
+  })
+})
+
+
+describe('short-meeting purchase forecast', () => {
+  it('uses the same recommendation as review after both rounds leave stock, without changing stored records', async () => {
+    state.pipelineQuantity = 40
+    const originalRow = structuredClone(state.current)
+    const now = new Date('2026-10-21T02:00:00.000Z')
+    const preview = await previewShortMeetingPurchaseRecommendations({
+      userId: 'workspace', targetStockMonths: 1.5,
+      outgoingBySku: new Map([[state.sku, 10 + 7]]), now,
+    })
+
+    expect(preview).toHaveLength(1)
+    expect(preview[0]).toMatchObject({
+      sku: state.sku, domesticAvailableStock: 33, chinaAvailableStock: 0,
+      pipelineQuantity: 40, availableStockWithPipeline: 73, relatedOption: false,
+    })
+    expect(state.current).toEqual(originalRow)
+    expect(state.domesticStock).toBe(50)
+    expect(state.write).not.toHaveBeenCalled()
+    expect(state.cleanup).not.toHaveBeenCalled()
+    expect(state.ensure).not.toHaveBeenCalled()
+
+    // Compare against the existing review generator with that same stock decrease
+    // represented in its input, then verify both paths recommend the same quantity.
+    state.domesticStock -= 17
+    await generatePurchaseRecommendations({ userId: 'workspace', requestedByUserId: 'actor', targetStockMonths: 1.5, now })
+    expect(preview[0]?.recommendedQuantity).toBe(state.current.requestedQuantity)
+    expect(state.write).toHaveBeenCalledWith('update')
+    expect(state.cleanup).toHaveBeenCalledOnce()
+  })
+
+  it.each([-1, 0.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN])('rejects invalid outgoing quantity %s before accessing purchasing data', async (quantity) => {
+    await expect(previewShortMeetingPurchaseRecommendations({
+      userId: 'workspace', targetStockMonths: 1.5, outgoingBySku: new Map([[state.sku, quantity]]),
+    })).rejects.toThrow('당일 출고수량이 올바르지 않습니다.')
+    expect(state.transactionReads).toBe(0)
+    expect(state.write).not.toHaveBeenCalled()
+    expect(state.cleanup).not.toHaveBeenCalled()
   })
 })

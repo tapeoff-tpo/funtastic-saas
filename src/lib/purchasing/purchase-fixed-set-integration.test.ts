@@ -20,6 +20,9 @@ const state = vi.hoisted(() => ({
   components: [] as Array<{ sku: string; optionName: string; units: number; stock: number }>,
   reviews: [] as ReviewRow[],
   loadOutgoing: vi.fn(),
+  cleanup: vi.fn(async () => ({})),
+  write: vi.fn(),
+  names: {} as Record<string, string>,
 }))
 
 vi.mock('@/lib/db', () => {
@@ -38,7 +41,7 @@ vi.mock('@/lib/db', () => {
     select: () => ({
       from: () => ({ where: async () => state.reviews.map((row) => ({ ...row })) }),
     }),
-    update: () => ({
+    update: () => { state.write('update'); return {
       set: (values: Partial<ReviewRow>) => ({
         where: async (predicate: SQL) => {
           const parameters = new PgDialect().sqlToQuery(predicate).params
@@ -47,8 +50,8 @@ vi.mock('@/lib/db', () => {
           Object.assign(row, values)
         },
       }),
-    }),
-    insert: () => ({ values: async () => undefined }),
+    } },
+    insert: () => { state.write('insert'); return { values: async () => undefined } },
   }
   return {
     db: {
@@ -60,12 +63,12 @@ vi.mock('@/lib/db', () => {
           }
           if ('metadata' in selection) {
             return query(state.components.map(({ sku }) => ({
-              sku, productName, metadata: { esa009m: { '특가(元)': '1' } }, purchasingStatus: null,
+              sku, productName: state.names[sku] ?? productName, metadata: { esa009m: { '특가(元)': '1' } }, purchasingStatus: null,
             })))
           }
           if (!('availableStock' in selection)) return query([])
           return query(state.components.map(({ sku, optionName, stock }) => ({
-            sku, productName, optionName, availableStock: stock,
+            sku, productName: state.names[sku] ?? productName, optionName, availableStock: stock,
           })))
         },
       }),
@@ -74,11 +77,14 @@ vi.mock('@/lib/db', () => {
   }
 })
 vi.mock('./purchase-budget-comparison-store', () => ({ ensurePurchaseBudgetComparisonSchema: async () => {} }))
-vi.mock('./purchase-order-retention', () => ({ cleanupExpiredEcountPurchaseOrderRows: async () => ({}) }))
+vi.mock('./purchase-order-retention', () => ({
+  cleanupExpiredEcountPurchaseOrderRows: state.cleanup,
+  getPurchaseOrderRetentionCutoffDate: () => '2026-09-26',
+}))
 vi.mock('@/lib/new-products/cny-cost', () => ({ getLatestCnyKrwReferenceRate: async () => ({ rate: 200 }) }))
 vi.mock('./items', () => ({ getSkuOutgoingMetrics: state.loadOutgoing }))
 
-import { generatePurchaseRecommendations } from './purchase-recommendations'
+import { generatePurchaseRecommendations, previewShortMeetingPurchaseRecommendations } from './purchase-recommendations'
 
 const productName = '챔버트 씰링스티커 종이봉투 세트'
 const options = ['버건디', '레드', '브라운', '진베이지', '연베이지', '아이보리', '씰링스티커']
@@ -87,6 +93,9 @@ const setCostKrw = (6 + 6) * 210
 const existingQuantities = [30, 10, 10, 30, 10, 30, 150]
 
 beforeEach(() => {
+  state.cleanup.mockClear()
+  state.write.mockClear()
+  state.names = {}
   state.components = options.map((optionName, index) => {
     const units = index === 6 ? 6 : 1
     return { sku: `112226-000${index + 1}`, optionName, units, stock: 3 * units }
@@ -180,5 +189,82 @@ describe('fixed Chamber purchase recommendations', () => {
       availableSets: 5, targetSets: 28, recommendedSets: 30,
     })
     expect(state.reviews.find(({ id }) => id === 'inbound-existing')?.actualPurchaseQuantity).toBe(5)
+  })
+})
+
+
+describe('short-meeting fixed set forecast', () => {
+  it('includes every required component even when only one was in the meeting, matching the review calculation', async () => {
+    const firstSku = state.components[0]!.sku
+    const originalReviews = structuredClone(state.reviews)
+    const preview = await previewShortMeetingPurchaseRecommendations({
+      userId: 'workspace', targetStockMonths: 1.3, now: fixtureDate,
+      outgoingBySku: new Map([[firstSku, 2]]),
+    })
+
+    expect(preview).toHaveLength(7)
+    expect(preview.filter((row) => row.relatedOption)).toHaveLength(6)
+    expect(preview.find((row) => row.sku === firstSku)?.relatedOption).toBe(false)
+    expect(state.reviews).toEqual(originalReviews)
+    expect(state.write).not.toHaveBeenCalled()
+    expect(state.cleanup).not.toHaveBeenCalled()
+
+    state.components[0]!.stock -= 2
+    await recommend()
+    expect(preview.map(({ sku, recommendedQuantity }) => [sku, recommendedQuantity]).sort()).toEqual(
+      state.reviews.map(({ sku, requestedQuantity }) => [sku, requestedQuantity]).sort(),
+    )
+  })
+})
+
+
+describe('short-meeting forecast with incomplete stock information', () => {
+  it('flags all recommended options of the same product when one option has uncertain stock', async () => {
+    state.components = [
+      { sku: '100005-0001', optionName: 'A', units: 1, stock: 0 },
+      { sku: '100005-0002', optionName: 'B', units: 1, stock: 0 },
+    ]
+    state.reviews = state.components.map(({ sku, optionName }) => ({
+      id: sku, sku, productName, optionName, status: 'requested',
+      requestedQuantity: 0, actualPurchaseQuantity: null, rawData: { source: 'auto_purchase_recommendation' },
+    }))
+    const preview = await previewShortMeetingPurchaseRecommendations({
+      userId: 'workspace', targetStockMonths: 1.3, now: fixtureDate,
+      outgoingBySku: new Map(state.components.map(({ sku }) => [sku, 0])),
+      uncertainSkus: new Set([state.components[0]!.sku]),
+    })
+
+    expect(preview).toHaveLength(2)
+    expect(preview.every((row) => row.inventoryUncertain)).toBe(true)
+    expect(preview.every((row) => !row.incompleteSet)).toBe(true)
+    expect(state.write).not.toHaveBeenCalled()
+  })
+
+  it('propagates uncertainty to all fixed-set components even if their product names differ', async () => {
+    const uncertainSku = state.components[0]!.sku
+    state.names[uncertainSku] = '재고 불확실 구성품'
+    const preview = await previewShortMeetingPurchaseRecommendations({
+      userId: 'workspace', targetStockMonths: 1.3, now: fixtureDate,
+      outgoingBySku: new Map([[uncertainSku, 0]]), uncertainSkus: new Set([uncertainSku]),
+    })
+
+    expect(preview).toHaveLength(7)
+    expect(new Set(preview.map((row) => row.productName)).size).toBe(2)
+    expect(preview.every((row) => row.inventoryUncertain)).toBe(true)
+    expect(preview.every((row) => !row.incompleteSet)).toBe(true)
+    expect(state.write).not.toHaveBeenCalled()
+  })
+
+  it('shows incomplete set components for review even when no quantity can be recommended', async () => {
+    const firstSku = state.components[0]!.sku
+    state.components = state.components.filter(({ sku }) => sku !== '112226-0007')
+    const preview = await previewShortMeetingPurchaseRecommendations({
+      userId: 'workspace', targetStockMonths: 1.3, now: fixtureDate,
+      outgoingBySku: new Map([[firstSku, 0]]),
+    })
+
+    expect(preview).toHaveLength(6)
+    expect(preview.every((row) => row.incompleteSet && row.recommendedQuantity === 0)).toBe(true)
+    expect(state.write).not.toHaveBeenCalled()
   })
 })

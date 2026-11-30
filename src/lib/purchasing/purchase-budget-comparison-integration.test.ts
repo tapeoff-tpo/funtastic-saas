@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getTableName, type Table } from 'drizzle-orm'
+import type { HistoricalBulkCandidate } from './historical-bulk-outbound'
 
 vi.mock('./inbound-board-store', () => ({ listScheduledDomesticInbound: async () => [] }))
 
@@ -11,6 +12,8 @@ const state = vi.hoisted(() => ({
   domesticStock: 50,
   pipelineQuantity: 0,
   monthlyOutgoing: 100,
+  currentMonthOutgoing: null as number | null,
+  historicalBulk: null as HistoricalBulkCandidate | null,
   snapshot: null as Record<string, unknown> | null,
   transactionReads: 0,
   ensure: vi.fn(),
@@ -81,8 +84,13 @@ vi.mock('./purchase-order-retention', () => ({
 vi.mock('@/lib/new-products/cny-cost', () => ({ getLatestCnyKrwReferenceRate: async () => ({ rate: 200 }) }))
 vi.mock('./items', () => ({
   getSkuOutgoingMetrics: async () => new Map([[state.sku, {
-    currentMonthOutgoing: state.monthlyOutgoing, threeMonthAverageOutgoing: state.monthlyOutgoing,
+    currentMonthOutgoing: state.currentMonthOutgoing ?? state.monthlyOutgoing,
+    threeMonthAverageOutgoing: state.monthlyOutgoing,
   }]]),
+}))
+vi.mock('./historical-bulk-outbound', () => ({
+  getHistoricalBulkCandidates: async () => state.historicalBulk
+    ? new Map([[state.sku, state.historicalBulk]]) : new Map(),
 }))
 
 import { generatePurchaseRecommendations, previewShortMeetingPurchaseRecommendations } from './purchase-recommendations'
@@ -94,6 +102,8 @@ beforeEach(() => {
   state.domesticStock = 50
   state.pipelineQuantity = 0
   state.monthlyOutgoing = 100
+  state.currentMonthOutgoing = null
+  state.historicalBulk = null
   state.current = {
     id: 'existing', sku: state.sku, productName: state.productName, optionName: '단품',
     status: 'requested', batchId: 'batch', requestedQuantity: 100,
@@ -105,6 +115,47 @@ beforeEach(() => {
   state.ensure.mockClear()
   state.cleanup.mockClear()
   state.write.mockClear()
+})
+
+describe('adjusted historical outbound in automatic recommendations', () => {
+  beforeEach(() => {
+    state.sku = '111439-0001'
+    state.productName = '압스 휴대용 금욕케이스'
+    state.current = { ...state.current, sku: state.sku, productName: state.productName, requestedQuantity: 170 }
+    state.domesticStock = 105
+    state.pipelineQuantity = 130
+    state.currentMonthOutgoing = 287
+    state.historicalBulk = {
+      date: '2026-09-14', kind: 'bulk_day', excludedQuantity: 900,
+      originalAverage: 312, adjustedAverage: 12, adjustedRecentCompletedMonths: [12, 5],
+    }
+  })
+
+  it('uses the verified ordinary baseline and keeps actual November outbound visible', async () => {
+    state.monthlyOutgoing = 312
+    await generatePurchaseRecommendations({
+      userId: 'workspace', requestedByUserId: 'actor', targetStockMonths: 1.3,
+    })
+    expect(state.current).toMatchObject({
+      requestedQuantity: 0,
+      rawData: {
+        averageMonthlyOutgoing: 12, currentMonthOutgoing: 287,
+        effectiveMonthlyOutgoing: 24, targetStockQuantity: 32,
+        availableStockWithPipeline: 235, historicalBulkAdjustment: { applied: true, excludedQuantity: 900 },
+      },
+    })
+  })
+
+  it('flags the evidence but does not subtract it from a different stored average', async () => {
+    state.monthlyOutgoing = 310
+    await generatePurchaseRecommendations({
+      userId: 'workspace', requestedByUserId: 'actor', targetStockMonths: 1.3,
+    })
+    expect(state.current).toMatchObject({
+      requestedQuantity: 170,
+      rawData: { averageMonthlyOutgoing: 310, historicalBulkAdjustment: { applied: false } },
+    })
+  })
 })
 
 describe('budget recommendation comparison capture', () => {

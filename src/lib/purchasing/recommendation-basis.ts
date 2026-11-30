@@ -23,18 +23,22 @@ export function getPurchaseReviewReason(rawData: Record<string, unknown>, reques
     return requestedQuantity > 0 ? { main: '수동 등록' } : null
   }
 
+  const historicalBulk = historicalBulkOutgoingText(rawData.historicalBulkAdjustment)
+  const withHistoricalBulk = (reason: { main: string; detail?: string }) => historicalBulk
+    ? { ...reason, detail: [reason.detail, historicalBulk].filter(Boolean).join(' · ') }
+    : reason
   const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : null
   const moq = rawData.moqStockReview as { deferred?: boolean; availableStockPercent?: number; reorderStockPercent?: number } | undefined
   if (moq?.deferred) {
-    return {
+    return withHistoricalBulk({
       main: '최소발주수량 적용 보류',
       detail: `목표 재고 ${formatNumber(moq.availableStockPercent)}% 확보 · ${formatNumber(moq.reorderStockPercent)}% 이하에서 발주`,
-    }
+    })
   }
   const set = rawData.fixedSetPurchase as { incomplete?: boolean; recommendedSets?: number } | undefined
-  if (set?.incomplete) return { main: '세트 발주 보류', detail: '구성품 확인 필요' }
+  if (set?.incomplete) return withHistoricalBulk({ main: '세트 발주 보류', detail: '구성품 확인 필요' })
   if (rawData.nearTargetDeferred === true || rawData.recommendationState === 'near_target_deferred') {
-    return { main: '목표 재고에 근접해 보류' }
+    return withHistoricalBulk({ main: '목표 재고에 근접해 보류' })
   }
 
   const target = number(rawData.targetStockQuantity)
@@ -50,15 +54,15 @@ export function getPurchaseReviewReason(rawData: Record<string, unknown>, reques
     : undefined
 
   if (requestedQuantity <= 0) {
-    if (budgetAdjusted) return { main: '예산 기준으로 보류', detail: targetReason }
-    if (rawData.recommendationState === 'new_product_first_sale') return { main: '신규상품 첫 판매 · 추이 관찰' }
+    if (budgetAdjusted) return withHistoricalBulk({ main: '예산 기준으로 보류', detail: targetReason })
+    if (rawData.recommendationState === 'new_product_first_sale') return withHistoricalBulk({ main: '신규상품 첫 판매 · 추이 관찰' })
     if (target !== null && target > 0 && stock !== null && stock >= target) {
-      return { main: '목표 재고 확보', detail: targetReason }
+      return withHistoricalBulk({ main: '목표 재고 확보', detail: targetReason })
     }
-    return { main: '현재 발주 보류', detail: targetReason }
+    return withHistoricalBulk({ main: '현재 발주 보류', detail: targetReason })
   }
 
-  return {
+  return withHistoricalBulk({
     main: typeof set?.recommendedSets === 'number' && set.recommendedSets > 0
       ? `세트 발주 · ${formatNumber(set.recommendedSets)}세트`
       : shortage !== null && shortage > 0 ? `목표 재고까지 ${formatNumber(shortage)}개 부족`
@@ -66,11 +70,11 @@ export function getPurchaseReviewReason(rawData: Record<string, unknown>, reques
     detail: budgetAdjusted ? `예산 반영 · ${formatNumber(unbudgetedQuantity)}개에서 ${formatNumber(allocated)}개로 조정`
       : rawData.moqProductGroupName ? `최소발주수량 ${formatNumber(rawData.moqMinimumOrderQuantity)}개 적용`
       : rawData.newProductFirstSaleDetected === true ? '신규상품 첫 판매 반영'
-      : rawData.salesAnomalyDetected === true ? '일회성 출고 급증 제외'
+      : rawData.oneOffCurrentMonthSpikeDetected === true || (rawData.salesAnomalyDetected === true && !historicalBulk) ? '일회성 출고 급증 제외'
       : shortage !== null && unbudgetedQuantity !== null && unbudgetedQuantity > shortage
         ? `발주 단위 적용 · ${formatNumber(shortage)}개에서 ${formatNumber(unbudgetedQuantity)}개로 조정`
       : targetReason,
-  }
+  })
 }
 
 // Shared by the review screen and its Excel download so both show the same basis.
@@ -126,7 +130,9 @@ export function getRecommendationBasis(rawData: Record<string, unknown>, metrics
   if (!moqDeferred && typeof rawData.moqProductGroupName === 'string') notes.push({ label: `MOQ 제품 · 최소 ${formatNumber(rawData.moqMinimumOrderQuantity)}개 · 보정 ${formatNumber(rawData.baseRecommendedQuantity)} → ${formatNumber(adjusted)}`, className: 'text-violet-700' })
   const bundle = Number(rawData.siblingOptionBundleQuantity)
   if (!fixedSetPurchase && typeof rawData.siblingOptionBundleGroupName === 'string' && rawData.siblingOptionBundleGroupName.trim() && Number.isFinite(bundle) && bundle > 0) notes.push({ label: `동일상품 옵션 동시 발주 · ${formatNumber(bundle)}개`, className: 'text-cyan-700' })
-  if (rawData.salesAnomalyDetected === true) notes.push({ label: rawData.oneOffCurrentMonthSpikeDetected === true
+  const historicalBulk = historicalBulkOutgoingText(rawData.historicalBulkAdjustment)
+  if (historicalBulk) notes.push({ label: historicalBulk, className: 'text-amber-700' })
+  if (rawData.oneOffCurrentMonthSpikeDetected === true || (rawData.salesAnomalyDetected === true && !historicalBulk)) notes.push({ label: rawData.oneOffCurrentMonthSpikeDetected === true
     ? `단일 주문 급증 ${formatNumber(Number(rawData.currentMonthLargestOrderQuantity))}개 / ${formatNumber(Number(rawData.currentMonthOrderCount))}건 · 평균 제외`
     : `급증 제외 적용평균 ${formatNumber(rawData.effectiveMonthlyOutgoing)}`, className: 'text-amber-700' })
   const season = Number(rawData.seasonalDemandMultiplier)
@@ -162,4 +168,18 @@ function specialBulkOutgoingText(value: unknown) {
   return included <= 0
     ? `${mall} ${formatNumber(quantity)}개 · ${formatNumber(months)}개월성 → 평균 제외`
     : `${mall} ${formatNumber(quantity)}개 · ${formatNumber(months)}개월 반복 → ${formatNumber(included)}개 반영`
+}
+
+function historicalBulkOutgoingText(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const { date, kind, excludedQuantity, originalAverage, adjustedAverage, applied } = value as Record<string, unknown>
+  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)
+    || typeof excludedQuantity !== 'number' || !Number.isFinite(excludedQuantity) || excludedQuantity <= 0
+    || (kind !== 'order' && kind !== 'bulk_day')) return null
+
+  const event = kind === 'order' ? '대량 주문' : '대량 출고'
+  if (applied === false) return `${date} ${event} ${formatNumber(excludedQuantity)}개 · 저장 평균과 출고 근거 확인 필요 · 보정 보류`
+  if (applied !== true || typeof originalAverage !== 'number' || !Number.isFinite(originalAverage)
+    || typeof adjustedAverage !== 'number' || !Number.isFinite(adjustedAverage)) return null
+  return `${date} 일회성 ${event} ${formatNumber(excludedQuantity)}개 제외 · 3개월 평균 ${formatNumber(originalAverage)}개 → ${formatNumber(adjustedAverage)}개`
 }

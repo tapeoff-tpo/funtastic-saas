@@ -1347,6 +1347,7 @@ export async function getPurchaseReviewList(input: {
           'effectiveMonthlyOutgoing', ${purchaseRequestItems.rawData}->'effectiveMonthlyOutgoing',
           'purchaseMinimumAdjustedQuantity', ${purchaseRequestItems.rawData}->'purchaseMinimumAdjustedQuantity',
           'allocatedQuantity', ${purchaseRequestItems.rawData}->'allocatedQuantity',
+          'historicalBulkAdjustment', ${purchaseRequestItems.rawData}->'historicalBulkAdjustment',
           'budgetKrw', ${purchaseRequestItems.rawData}->'budgetKrw'
         ))
       END`,

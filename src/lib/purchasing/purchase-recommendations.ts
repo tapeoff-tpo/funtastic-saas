@@ -20,6 +20,7 @@ import { isDiscontinuedPurchasingStatus } from './purchase-delay'
 import { cleanupExpiredEcountPurchaseOrderRows, getPurchaseOrderRetentionCutoffDate } from './purchase-order-retention'
 import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { buildPurchaseBudgetComparison } from './purchase-budget-comparison'
+import { getHistoricalBulkCandidates, type HistoricalBulkAdjustment } from './historical-bulk-outbound'
 import { ensurePurchaseBudgetComparisonSchema } from './purchase-budget-comparison-store'
 
 type ProductGroupMoqRule = {
@@ -822,13 +823,10 @@ async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput)
       chinaAvailableStock: row.availableStock,
     })
   }
-  const outgoingMetricsBySku = await getSkuOutgoingMetrics(
-    input.userId,
-    canonicalProductRows.map((row) => row.sku),
-    now,
-    'full',
-    CHAMBERT_FIXED_SET_SKUS,
-  )
+  const [outgoingMetricsBySku, historicalBulkCandidates] = await Promise.all([
+    getSkuOutgoingMetrics(input.userId, canonicalProductRows.map((row) => row.sku), now, 'full', CHAMBERT_FIXED_SET_SKUS),
+    getHistoricalBulkCandidates(input.userId, now),
+  ])
   const inventoryRows = includeDemandOnlyRecommendationInventoryRows({
     inventoryRows: [...inventoryBySku.values()],
     productRows: canonicalProductRows,
@@ -866,15 +864,26 @@ async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput)
   const assessedRows = recommendationInventoryRows.map((row) => {
     const outgoingMetrics = outgoingMetricsBySku.get(row.sku)
     const currentMonthOutgoing = outgoingMetrics?.currentMonthOutgoing ?? 0
-    const averageMonthlyOutgoing = outgoingMetrics?.threeMonthAverageOutgoing ?? 0
+    const originalMonthlyOutgoing = outgoingMetrics?.threeMonthAverageOutgoing ?? 0
     const specialBulkOutgoingAdjustment = outgoingMetrics?.specialBulkOutgoingAdjustment ?? null
+    // A saved special-bulk adjustment may have already excluded this demand.
+    // Only replace a baseline that agrees with this exact ledger window.
+    const historicalBulk = specialBulkOutgoingAdjustment ? undefined : historicalBulkCandidates.get(row.sku)
+    const historicalBulkAdjustment = historicalBulk ? {
+      ...historicalBulk,
+      applied: historicalBulk.originalAverage === originalMonthlyOutgoing,
+    } : null
+    const averageMonthlyOutgoing = historicalBulkAdjustment?.applied
+      ? historicalBulkAdjustment.adjustedAverage : originalMonthlyOutgoing
     const productCosts = productCostsBySku.get(row.sku)
     const isNewProduct = newestInventorySkus.has(row.sku)
     const stableOutgoingBeforeSeason = calculateStableMonthlyOutgoing({
       currentMonthOutgoing,
       threeMonthAverageOutgoing: averageMonthlyOutgoing,
       isNewProduct,
-      recentCompletedMonthOutgoing: outgoingMetrics?.recentCompletedMonthOutgoing,
+      recentCompletedMonthOutgoing: historicalBulkAdjustment?.applied
+        ? historicalBulkAdjustment.adjustedRecentCompletedMonths
+        : outgoingMetrics?.recentCompletedMonthOutgoing,
       currentMonthOrderCount: outgoingMetrics?.currentMonthOrderCount,
       currentMonthLargestOrderQuantity: outgoingMetrics?.currentMonthLargestOrderQuantity,
     })
@@ -915,6 +924,7 @@ async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput)
       currentMonthLargestOrderQuantity: outgoingMetrics?.currentMonthLargestOrderQuantity ?? null,
       oneOffCurrentMonthSpikeDetected,
       specialBulkOutgoingAdjustment,
+      historicalBulkAdjustment,
       stableOutgoing,
       calculation,
       unitCostYuan: costs.unitCostYuan,
@@ -1068,6 +1078,7 @@ async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput)
         || item.domesticStockout !== null
         || item.moqStockReview?.deferred
         || item.fixedSetPurchase !== null
+        || item.historicalBulkAdjustment !== null
         || (item.isNewProduct && item.currentMonthOutgoing > 0)
         || item.oneOffCurrentMonthSpikeDetected
       ))
@@ -1281,6 +1292,7 @@ function buildAssessedPurchaseRow(input: {
   currentMonthLargestOrderQuantity: number | null
   oneOffCurrentMonthSpikeDetected: boolean
   specialBulkOutgoingAdjustment: PurchasingSpecialBulkOutgoingAdjustment | null
+  historicalBulkAdjustment: HistoricalBulkAdjustment | null
   stableOutgoing: ReturnType<typeof calculateStableMonthlyOutgoing>
   calculation: SpikeGuardPurchaseRecommendationCalculation
   unitCostYuan: number | null
@@ -1297,6 +1309,7 @@ function buildAssessedPurchaseRow(input: {
     currentMonthLargestOrderQuantity: input.currentMonthLargestOrderQuantity,
     oneOffCurrentMonthSpikeDetected: input.oneOffCurrentMonthSpikeDetected,
     specialBulkOutgoingAdjustment: input.specialBulkOutgoingAdjustment,
+    historicalBulkAdjustment: input.historicalBulkAdjustment,
     ...input.stableOutgoing,
     calculation: input.calculation,
     unitCostYuan: input.unitCostYuan,
@@ -1390,6 +1403,7 @@ function buildAutoRecommendationRawData(input: {
     currentMonthLargestOrderQuantity: input.item.currentMonthLargestOrderQuantity,
     oneOffCurrentMonthSpikeDetected: input.item.oneOffCurrentMonthSpikeDetected,
     specialBulkOutgoingAdjustment: input.item.specialBulkOutgoingAdjustment,
+    ...(input.item.historicalBulkAdjustment ? { historicalBulkAdjustment: input.item.historicalBulkAdjustment } : {}),
     salesAnomalyDetected: input.item.salesAnomalyDetected,
     salesTrend: input.item.salesTrend,
     domesticAvailableStock: input.item.row.domesticAvailableStock,

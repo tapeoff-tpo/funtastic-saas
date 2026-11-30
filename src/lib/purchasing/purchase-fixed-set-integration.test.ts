@@ -4,6 +4,7 @@ import { getTableName, type SQL, type Table } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 
 vi.mock('./inbound-board-store', () => ({ listScheduledDomesticInbound: async () => [] }))
+vi.mock('./historical-bulk-outbound', () => ({ getHistoricalBulkCandidates: async () => new Map() }))
 
 type ReviewRow = {
   id: string

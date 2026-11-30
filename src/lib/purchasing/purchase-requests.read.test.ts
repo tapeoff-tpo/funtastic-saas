@@ -14,11 +14,61 @@ vi.mock('./items', async (importOriginal) => ({
   getSkuOutgoingMetrics: mocks.outgoing,
 }))
 import { getPurchaseRequests, getPurchaseReviewList } from './purchase-requests'
-import { getDomesticStockoutLabel, getRecommendationBasis } from './recommendation-basis'
+import { getDomesticStockoutLabel, getPurchaseReviewReason, getRecommendationBasis } from './recommendation-basis'
 
 beforeEach(() => vi.clearAllMocks())
 
 describe('purchase list summary reads', () => {
+  it('keeps a historical bulk correction visible in both reasons after a review becomes zero', async () => {
+    const sku = '111439-0001'
+    const productName = '압스 휴대용 금욕케이스'
+    const historicalBulkAdjustment = {
+      date: '2026-09-10', kind: 'order', excludedQuantity: 300,
+      originalAverage: 250, adjustedAverage: 150, applied: true,
+    }
+    mocks.select.mockImplementation((fields: Record<string, SQL>) => {
+      if ('rawHoldReason' in fields) {
+        expect(new PgDialect().sqlToQuery(fields.rawHoldReason).sql).toContain("'historicalBulkAdjustment'")
+      }
+      const result = 'rawHoldReason' in fields
+        ? [{
+          id: 'saved-review', sku, productName, requestedQuantity: 0, rawData: {},
+          rawDataSource: 'auto_purchase_recommendation',
+          rawHoldReason: { historicalBulkAdjustment, targetStockQuantity: 195, availableStockWithPipeline: 200 },
+        }]
+        : 'purchasingStatusNote' in fields ? [{ sku, productName }] : []
+      const builder = {
+        from: () => builder, where: () => builder, orderBy: () => builder,
+        groupBy: () => builder,
+        then: (resolve: (value: unknown) => unknown) => Promise.resolve(result).then(resolve),
+      }
+      return builder
+    })
+
+    const { items } = await getPurchaseReviewList({ userId: 'owner' })
+    const [item] = items
+    expect(item).toMatchObject({ sku, id: null, requestedQuantity: 0, reviewStatus: 'not_required' })
+    const label = '2026-09-10 일회성 대량 주문 300개 제외 · 3개월 평균 250개 → 150개'
+    expect(getPurchaseReviewReason(item.rawData, item.requestedQuantity)).toEqual({
+      main: '목표 재고 확보', detail: `목표 195개 · 확보 200개 · ${label}`,
+    })
+    expect(getRecommendationBasis(item.rawData, item.purchaseReviewMetrics)?.notes).toContainEqual({ label, className: 'text-amber-700' })
+  })
+
+  it('distinguishes a bulk candidate from a correction and preserves the purchase decision', () => {
+    const rawData = {
+      source: 'auto_purchase_recommendation',
+      historicalBulkAdjustment: {
+        date: '2026-09-10', kind: 'bulk_day', excludedQuantity: 300,
+        originalAverage: 250, adjustedAverage: 150, applied: false,
+      },
+      baseRecommendedQuantity: 20, purchaseMinimumAdjustedQuantity: 20, allocatedQuantity: 20,
+    }
+    const label = '2026-09-10 대량 출고 300개 · 저장 평균과 출고 근거 확인 필요 · 보정 보류'
+    expect(getPurchaseReviewReason(rawData, 20)).toEqual({ main: '목표 재고까지 20개 부족', detail: label })
+    expect(getRecommendationBasis(rawData, null)?.notes).toContainEqual({ label, className: 'text-amber-700' })
+  })
+
   it('filters the domestic stockout tab independently of orderable rows', async () => {
     const sku = '101542-0001'
     const productName = 'CABOSS 미니스텝퍼'

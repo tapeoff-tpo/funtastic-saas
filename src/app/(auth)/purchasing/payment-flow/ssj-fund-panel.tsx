@@ -11,7 +11,7 @@ const dateTime = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeSty
 const inputClass = 'block w-full rounded-md border bg-background px-2.5 py-2 text-sm'
 const buttonClass = 'rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50'
 
-function EventForm({ initialized }: { initialized: boolean }) {
+function EventForm({ opening = false, unavailable = false }: { opening?: boolean; unavailable?: boolean }) {
   const [state, action, pending] = useActionState<Awaited<ReturnType<typeof saveSsjFundEvent>>, FormData>(saveSsjFundEvent, {})
   const [kind, setKind] = useState('advance')
   const eventId = useRef<HTMLInputElement>(null)
@@ -21,34 +21,36 @@ function EventForm({ initialized }: { initialized: boolean }) {
       if (field && (!field.value || state.saved === field.value)) field.value = crypto.randomUUID()
     }} className="space-y-3">
       <input ref={eventId} type="hidden" name="eventId" defaultValue="" />
-      {initialized ? (
-        <label className="block text-sm">거래 유형
-          <select className={inputClass} name="kind" value={kind} onChange={(event) => setKind(event.target.value)}>
-            <option value="advance">SSJ 선충전</option>
-            <option value="remittance">우리 회사 송금</option>
-          </select>
+      <fieldset disabled={unavailable || pending} className="space-y-3">
+        {!opening ? (
+          <label className="block text-sm">거래 유형
+            <select className={inputClass} name="kind" value={kind} onChange={(event) => setKind(event.target.value)}>
+              <option value="advance">SSJ 선충전</option>
+              <option value="remittance">우리 회사 송금</option>
+            </select>
+          </label>
+        ) : (
+          <>
+            <input type="hidden" name="kind" value="opening" />
+            <label className="block text-sm">마감 시각 (한국시간)
+              <input type="datetime-local" name="openingAt" className={inputClass} required />
+            </label>
+            <label className="block text-sm">기초 미상환 선충전금 (元)
+              <input type="number" name="openingDebt" min="0" step="0.01" className={inputClass} required />
+            </label>
+          </>
+        )}
+        <label className="block text-sm">
+          {opening ? '기초 1688 계정 잔액 (元)' : kind === 'advance' ? '선충전금액 (元)' : '입금 금액 (元)'}
+          <input type="number" name="amount" min={opening ? '0' : '0.01'} step="0.01" className={inputClass} required />
         </label>
-      ) : (
-        <>
-          <input type="hidden" name="kind" value="opening" />
-          <label className="block text-sm">마감 시각 (한국시간)
-            <input type="datetime-local" name="openingAt" className={inputClass} required />
-          </label>
-          <label className="block text-sm">기초 미상환 선충전금 (元)
-            <input type="number" name="openingDebt" min="0" step="0.01" className={inputClass} required />
-          </label>
-        </>
-      )}
-      <label className="block text-sm">
-        {initialized ? kind === 'advance' ? '선충전금액 (元)' : '입금 금액 (元)' : '기초 1688 계정 잔액 (元)'}
-        <input type="number" name="amount" min={initialized ? '0.01' : '0'} step="0.01" className={inputClass} required />
-      </label>
-      <label className="block text-sm">메모 (선택)
-        <textarea name="memo" rows={2} maxLength={500} className={inputClass} />
-      </label>
-      {state.error && <p role="alert" className="text-sm text-destructive">{state.error}</p>}
-      {state.saved && !state.error && <p role="status" className="text-sm text-muted-foreground">거래를 등록했어요.</p>}
-      <button className={buttonClass} disabled={pending}>{initialized ? '거래 등록' : '기초 정산값 등록'}</button>
+        <label className="block text-sm">메모 (선택)
+          <textarea name="memo" rows={2} maxLength={500} className={inputClass} />
+        </label>
+        {state.error && <p role="alert" className="text-sm text-destructive">{state.error}</p>}
+        {state.saved && !state.error && <p role="status" className="text-sm text-muted-foreground">거래를 등록했어요.</p>}
+        <button className={buttonClass}>{opening ? '기초값 저장' : '거래 등록'}</button>
+      </fieldset>
     </form>
   )
 }
@@ -96,7 +98,6 @@ export function SsjFundPanel({ data, rate, canOpen, rawRankings }: {
         <span>원화 환산 {applied?.toLocaleString('ko-KR')}원/元 · 기준환율 × 1.05</span>
         <span>원화는 예산용 환산액이에요.</span>
       </div>
-      {!data.openingAt && <p className="text-sm">확정된 마감 잔액과 SSJ 미상환금을 등록하면 새 정산을 시작할 수 있어요.</p>}
       {data.unknownDebits > 0 && <p role="status" className="text-sm">원가 확인이 필요한 구매 차감 {data.unknownDebits}건이 있어요.</p>}
       <section className="space-y-3 rounded-lg border p-4">
         <div className="flex flex-wrap items-end justify-between gap-3">
@@ -122,9 +123,11 @@ export function SsjFundPanel({ data, rate, canOpen, rawRankings }: {
       </section>
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="space-y-3 rounded-lg border p-4">
-          <h2 className="text-base font-medium">{data.openingAt ? 'SSJ 선충전·송금 등록' : '기초 정산 등록'}</h2>
-          {data.openingAt || canOpen ? <EventForm key={String(Boolean(data.openingAt))} initialized={Boolean(data.openingAt)} />
-            : <p className="text-sm">최고관리자가 기초 정산값을 등록할 수 있어요.</p>}
+          <h2 className="text-base font-medium">SSJ 선충전·송금 기록</h2>
+          <EventForm unavailable={!data.openingAt} />
+          {!data.openingAt && <p className="text-xs text-muted-foreground">
+            마감 잔액 설정을 마치면 거래를 등록할 수 있어요.
+          </p>}
         </section>
         <section className="space-y-3 rounded-lg border p-4">
           <h2 className="text-base font-medium">월별 상품 발주 순위</h2>
@@ -149,7 +152,7 @@ export function SsjFundPanel({ data, rate, canOpen, rawRankings }: {
         </section>
       </div>
       <section className="space-y-3 rounded-lg border p-4">
-        <h2 className="text-base font-medium">SSJ 거래내역</h2>
+        <h2 className="text-base font-medium">거래내역</h2>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="text-muted-foreground"><tr><th>거래일</th><th>유형</th><th>계정 반영액</th><th>선충전금 변동</th><th>메모</th></tr></thead>
@@ -168,6 +171,14 @@ export function SsjFundPanel({ data, rate, canOpen, rawRankings }: {
           </table>
         </div>
       </section>
+      {!data.openingAt && canOpen && (
+        <details className="rounded-lg border p-4">
+          <summary className="cursor-pointer text-sm font-medium">마감 잔액 설정</summary>
+          <div className="mt-3 max-w-xl">
+            <EventForm opening />
+          </div>
+        </details>
+      )}
     </section>
   )
 }

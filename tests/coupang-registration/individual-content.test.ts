@@ -21,6 +21,7 @@ type Adapter = {
   field(label: string): HTMLInputElement
   editCell(headers: string[], column: string, value: string): Promise<void>
   sectionNodes(label: string, selector: string): HTMLElement[]
+  remainingImages(label: string, urls: string[], files: Array<{ name: string; data: string }>, reviewed?: string): { urls: string[]; files: Array<{ name: string; data: string }> }
   assignFiles(input: HTMLInputElement, files: Array<{ name: string; data: string }>): void
   assertProduct(value: typeof product, step: string): void
 }
@@ -109,6 +110,41 @@ describe('Individual Supplier Hub DOM adapter', () => {
     adapter.assignFiles(input, product.labelFiles)
     expect(Array.from(input.files!).map(file => file.name)).toEqual(['label.jpg'])
     expect(() => adapter.assignFiles(input, product.labelFiles)).toThrow('이미 선택')
+  })
+
+  it('only resumes from matching URLs or an explicitly reconciled complete preview set', () => {
+    const label = '추가 이미지 (최대 9개)'
+    const first = 'https://cdn.tapeoff.kr/first.jpg'
+    const second = 'https://cdn.tapeoff.kr/second.jpg'
+    document.body.innerHTML = `<section><span>${label}</span><img src="${first}"></section><section><span>라벨(상품 표시사항) 사진 또는 도안 이미지</span></section>`
+    const adapter = content('imagePage').adapter
+    expect(adapter.remainingImages(label, [first, second], []).urls).toEqual([second])
+    document.querySelector('img')!.src = 'https://coupang.test/unrelated.jpg'
+    expect(() => adapter.remainingImages(label, [first, second], [], JSON.stringify(['https://coupang.test/unrelated.jpg']))).toThrow('요청한 전체 이미지')
+    expect(() => adapter.remainingImages(label, [first], [])).toThrow('요청한 전체 이미지')
+    expect(adapter.remainingImages(label, [first], [], JSON.stringify(['https://coupang.test/unrelated.jpg'])).urls).toEqual([])
+    document.querySelector('img')!.src = 'https://coupang.test/changed.jpg'
+    expect(() => adapter.remainingImages(label, [first], [], JSON.stringify(['https://coupang.test/unrelated.jpg']))).toThrow('요청한 전체 이미지')
+  })
+
+  it('uses the label section URL registration for a URL-only quality label', async () => {
+    const label = '라벨(상품 표시사항) 사진 또는 도안 이미지'
+    const url = 'https://cdn.tapeoff.kr/quality.png'
+    document.body.innerHTML = `<h2>${product.name}</h2><section><span>대표 이미지</span><img src="${product.primaryImageUrl}"></section><section><span>추가 이미지 (최대 9개)</span></section><section><span>${label}</span><button id="label-url">URL로 등록</button></section><section><span>상품 상세 컨텐츠</span></section>`
+    document.querySelector('#label-url')!.addEventListener('click', () => {
+      const dialog = document.createElement('div'); dialog.setAttribute('role', 'dialog')
+      dialog.innerHTML = '<span>URL로 등록</span><input><button>확인</button>'
+      dialog.querySelector('button')!.addEventListener('click', () => {
+        const img = document.createElement('img'); img.src = dialog.querySelector('input')!.value
+        document.querySelector('#label-url')!.parentElement!.append(img); dialog.remove()
+      })
+      document.body.append(dialog)
+    })
+    const instance = content('imagePage')
+    const urlJob = { ...job, products: [{ ...product, labelFiles: [], labelImageUrls: [url] }] }
+    const result = await instance.send({ type: 'INDIVIDUAL_PREPARE', job: urlJob })
+    expect(document.querySelector<HTMLImageElement>('#label-url + img')?.src).toBe(url)
+    expect(result).toMatchObject({ phase: 'attention_required', reason: 'screen' }) // source editor absent in this fixture
   })
 
   it('fills and saves product fields then waits for an actual user terms choice', async () => {

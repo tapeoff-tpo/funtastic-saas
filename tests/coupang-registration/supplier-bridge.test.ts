@@ -62,6 +62,25 @@ describe('Supplier registration page bridge', () => {
     response({ type: 'RESPONSE', requestId: requested.requestId, ok: true, categories: [], extensionId: 'working-extension' })
     expect(await search).toEqual([])
   })
+  it('prefers the safe image capability over an older individual extension response', async () => {
+    const post = vi.spyOn(window, 'postMessage').mockImplementation(() => {})
+    const ping = pingSupplierExtension({ requireIndividual: true, requireSafeIndividualImages: true })
+    const sent = post.mock.calls[0][0]
+    response({ type: 'RESPONSE', requestId: sent.requestId, ok: true, version: '1.2.0', supportsCategories: true, supportsIndividual: true, extensionId: 'old-extension' })
+    response({ type: 'RESPONSE', requestId: sent.requestId, ok: true, version: '1.2.1', supportsCategories: true, supportsIndividual: true, supportsSafeIndividualImages: true, extensionId: 'new-extension' })
+    expect(await ping).toMatchObject({ version: '1.2.1', supportsIndividual: true, supportsSafeIndividualImages: true })
+  })
+
+  it('returns the old extension without the safe image capability when no newer one responds', async () => {
+    vi.useFakeTimers()
+    const post = vi.spyOn(window, 'postMessage').mockImplementation(() => {})
+    const ping = pingSupplierExtension({ requireIndividual: true, requireSafeIndividualImages: true })
+    const sent = post.mock.calls[0][0]
+    response({ type: 'RESPONSE', requestId: sent.requestId, ok: true, version: '1.2.0', supportsCategories: true, supportsIndividual: true })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(await ping).toMatchObject({ connected: true, version: '1.2.0', supportsIndividual: true })
+    expect((await ping).supportsSafeIndividualImages).toBeUndefined()
+  })
   it('does not consider an empty worker response a connected extension', async () => {
     vi.useFakeTimers()
     const post = vi.spyOn(window, 'postMessage').mockImplementation(() => {})

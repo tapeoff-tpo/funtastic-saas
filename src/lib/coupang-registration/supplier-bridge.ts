@@ -64,9 +64,9 @@ function request(type: string, job?: SupplierTransferJob | SupplierJobReference,
   })
 }
 
-export type SupplierExtensionStatus = { connected: boolean; version?: string; supportsCategories?: boolean; supportsIndividual?: boolean; supportsJobInspection?: boolean; error?: string }
+export type SupplierExtensionStatus = { connected: boolean; version?: string; supportsCategories?: boolean; supportsIndividual?: boolean; supportsJobInspection?: boolean; supportsSafeIndividualImages?: boolean; error?: string }
 
-export function pingSupplierExtension(options: { requireIndividual?: boolean } = {}): Promise<SupplierExtensionStatus> {
+export function pingSupplierExtension(options: { requireIndividual?: boolean; requireSafeIndividualImages?: boolean } = {}): Promise<SupplierExtensionStatus> {
   if (typeof window === 'undefined') return Promise.resolve({ connected: false })
   const requestId = crypto.randomUUID()
   return new Promise((resolve) => {
@@ -86,8 +86,8 @@ export function pingSupplierExtension(options: { requireIndividual?: boolean } =
       if (!version) return
       if (event.data.supportsCategories === true) {
         categoryExtensionId = typeof event.data.extensionId === 'string' ? event.data.extensionId : undefined
-        const status = { connected: true, version, supportsCategories: true, ...(event.data.supportsIndividual === true ? { supportsIndividual: true } : {}), ...(event.data.supportsJobInspection === true ? { supportsJobInspection: true } : {}) }
-        if (!options.requireIndividual || status.supportsIndividual) finish(status)
+        const status = { connected: true, version, supportsCategories: true, ...(event.data.supportsIndividual === true ? { supportsIndividual: true } : {}), ...(event.data.supportsJobInspection === true ? { supportsJobInspection: true } : {}), ...(event.data.supportsSafeIndividualImages === true ? { supportsSafeIndividualImages: true } : {}) }
+        if ((!options.requireIndividual || status.supportsIndividual) && (!options.requireSafeIndividualImages || status.supportsSafeIndividualImages)) finish(status)
         else legacy = status
       } else legacy = { connected: true, version }
     }

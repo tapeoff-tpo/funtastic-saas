@@ -51,11 +51,27 @@ describe('Individual registration extension routing', () => {
   })
   it('advertises support and routes validated jobs to the fixed inactive Hub page', async () => {
     const instance = worker()
-    expect(await instance.send({ type: 'PING' })).toMatchObject({ supportsCategories: true, supportsIndividual: true })
+    expect(await instance.send({ type: 'PING' })).toMatchObject({ supportsCategories: true, supportsIndividual: true, supportsSafeIndividualImages: true })
     expect(await instance.send({ type: 'START', job })).toMatchObject({ ok: true })
     expect(instance.chrome.tabs.create).toHaveBeenCalledWith({ url: 'https://supplier.coupang.com/sr/registration', active: false })
     expect(instance.chrome.tabs.sendMessage).toHaveBeenCalledWith(19, expect.objectContaining({ type: 'INDIVIDUAL_PREPARE', productIndex: 0 }))
     expect(await instance.send({ type: 'START', job: { ...job, jobId: 'job-2' } }, { ...saas, url: 'https://evil.test' })).toMatchObject({ ok: false })
+  })
+
+  it('accepts up to ten quality labels across files and URLs and rejects more', async () => {
+    const urls = Array.from({ length: 9 }, (_, index) => `https://images.example.com/label-${index}.jpg`)
+    const instance = worker()
+    expect(await instance.send({ type: 'START', job: { ...job, products: [{ ...product, labelImageUrls: urls }] } })).toMatchObject({ ok: true })
+    const other = worker()
+    expect(await other.send({ type: 'START', job: { ...job, products: [{ ...product, labelImageUrls: [...urls, 'https://images.example.com/extra.jpg'] }] } })).toMatchObject({ ok: false })
+  })
+
+  it('accepts up to fifty search tags and rejects a larger set', async () => {
+    const tags = Array.from({ length: 50 }, (_, index) => `검색태그${index}`)
+    const instance = worker()
+    expect(await instance.send({ type: 'START', job: { ...job, products: [{ ...product, tags }] } })).toMatchObject({ ok: true })
+    const other = worker()
+    expect(await other.send({ type: 'START', job: { ...job, products: [{ ...product, tags: [...tags, '추가태그'] }] } })).toMatchObject({ ok: false })
   })
 
   it('persists confirmed draft evidence, rejects a foreign callback, and supports stop', async () => {

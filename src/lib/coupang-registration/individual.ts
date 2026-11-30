@@ -137,6 +137,10 @@ function productValues(row: RegistrationRow, draft: RegistrationDraft, context?:
   const imported = field(['수입여부'], '수입상품')
   const tradeType = field(['거래타입', '거래유형'], '기타 도소매업자')
   const handling = field(['취급주의 사유', '취급주의(사용)'], '', true)
+  // The individual form displays and confirms this exact value. Do not send a
+  // different country from an independently editable Excel column or master.
+  const individualOrigin = row.fields.제조국?.trim() ?? ''
+  const confirmedOrigin = individualOrigin && row.defaultedFields?.제조국?.trim() !== individualOrigin ? individualOrigin : ''
   const size = field(['사이즈', '크기', '치수'], master?.noticeSize ?? '')
   const labels = labelFiles(row, draft)
   const product: IndividualProduct = {
@@ -164,7 +168,7 @@ function productValues(row: RegistrationRow, draft: RegistrationDraft, context?:
     notices: {
       '품명 및 모델명': field(['품명 및 모델명'], row.name),
       '인증/허가 사항': field(['인증/허가 사항', '인증허가사항'], '', true),
-      '제조국(원산지)': field(['제조국(원산지)', '제조국', '원산지'], master?.noticeCountry ?? '', true),
+      '제조국(원산지)': confirmedOrigin,
       '제조자(수입자)': field(['제조자(수입자)'], [manufacturer, importer].filter(Boolean).join(' / ')),
       '소비자상담 관련 전화번호': field(['소비자상담 관련 전화번호', 'A/S 책임자와 전화번호'], AS_CONTACT_DEFAULT),
     },
@@ -211,9 +215,9 @@ export function individualRowIssues(row: RegistrationRow, draft: RegistrationDra
   }
   for (const [header, text] of Object.entries(value.notices)) {
     if (!text) {
-      const aliases = header === '인증/허가 사항' ? [header, '인증허가사항']
-        : header === '제조국(원산지)' ? [header, '제조국', '원산지'] : [header]
-      issues.push(displayedField(aliases, '', true, true) ? `${header} 자동 입력값 확인 필요` : `${header} 누락`)
+      const suggestion = header === '제조국(원산지)' ? row.fields.제조국?.trim()
+        : displayedField(header === '인증/허가 사항' ? [header, '인증허가사항'] : [header], '', true, true)
+      issues.push(suggestion ? `${header} 자동 입력값 확인 필요` : `${header} 누락`)
     }
   }
   if (!Number.isFinite(value.logistics.boxQuantity)) issues.push('박스 내 SKU 수량을 입력해주세요.')

@@ -480,8 +480,9 @@ export function CoupangRegistrationWorkbench() {
   async function startRegistration() {
     if (!selectedRows.length) return
     await run('쿠팡 등록 준비 중', async () => {
-      const extension = await pingSupplierExtension({ requireIndividual: registrationMode === 'individual' })
-      if (!extension.connected || registrationMode === 'individual' && !extension.supportsIndividual) throw new Error('쿠팡 등록 확장을 최신 버전으로 설치하거나 업데이트한 뒤 다시 시도해주세요.')
+      const extension = await pingSupplierExtension({ requireIndividual: registrationMode === 'individual', requireSafeIndividualImages: registrationMode === 'individual' })
+      if (!extension.connected) throw new Error('쿠팡 등록 확장에 연결하지 못했습니다. 확장과 페이지를 새로고침한 뒤 다시 시도해주세요.')
+      if (registrationMode === 'individual' && (!extension.supportsIndividual || !extension.supportsSafeIndividualImages)) throw new Error('개별등록을 시작하려면 쿠팡 등록 확장 1.2.1 이상으로 업데이트하고 확장과 페이지를 새로고침해주세요.')
       if (selectedRows.some(submissionLocked)) throw new Error('이미 등록 중이거나 중간 저장된 상품이 포함되어 있습니다. 진행 상태를 확인해주세요.')
       const saved = await persist(draft)
       const contexts = Object.fromEntries(selectedRows.flatMap(row => {

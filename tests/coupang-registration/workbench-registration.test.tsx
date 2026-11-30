@@ -6,7 +6,7 @@ import { pingSupplierExtension, startSupplierRegistration } from '@/lib/coupang-
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/lib/coupang-registration/supplier-bridge', () => ({
-  pingSupplierExtension: vi.fn(async () => ({ connected: true, supportsIndividual: true })),
+  pingSupplierExtension: vi.fn(async () => ({ connected: true, supportsIndividual: true, supportsSafeIndividualImages: true })),
   startSupplierRegistration: vi.fn(async () => ({ started: true })),
   checkSupplierRegistration: vi.fn(), attachSupplierRegistration: vi.fn(), resumeSupplierRegistration: vi.fn(),
   stopSupplierRegistration: vi.fn(), openSupplierRegistration: vi.fn(),
@@ -69,7 +69,7 @@ describe('workbench registration handoff', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     window.history.replaceState(null, '', '/operations/coupang-registration')
-    vi.mocked(pingSupplierExtension).mockResolvedValue({ connected: true, supportsIndividual: true })
+    vi.mocked(pingSupplierExtension).mockResolvedValue({ connected: true, supportsIndividual: true, supportsSafeIndividualImages: true })
     vi.mocked(startSupplierRegistration).mockResolvedValue({ started: true })
   })
   afterEach(() => vi.unstubAllGlobals())
@@ -81,7 +81,7 @@ describe('workbench registration handoff', () => {
     fireEvent.click(screen.getByRole('button', { name: mode === 'excel' ? '엑셀 대량등록' : '개별등록 준비' }))
 
     await waitFor(() => expect(startSupplierRegistration).toHaveBeenCalledOnce())
-    expect(pingSupplierExtension).toHaveBeenCalledWith({ requireIndividual: mode === 'individual' })
+    expect(pingSupplierExtension).toHaveBeenCalledWith({ requireIndividual: mode === 'individual', requireSafeIndividualImages: mode === 'individual' })
     expect(requests.map(request => request.path)).toEqual(['drafts', 'submit'])
     expect(requests[0].body).toMatchObject({ id: draftId, revision: 1 })
     expect(requests[1].body).toMatchObject({ draftId, revision: 2, rowIds: ['first'], mode })
@@ -101,6 +101,17 @@ describe('workbench registration handoff', () => {
     fireEvent.click(screen.getByRole('button', { name: mode === 'excel' ? '엑셀 대량등록' : '개별등록 준비' }))
     await waitFor(() => expect(pingSupplierExtension).toHaveBeenCalledOnce())
     await waitFor(() => expect(screen.getByRole('button', { name: mode === 'excel' ? '엑셀 대량등록' : '개별등록 준비' })).toBeEnabled())
+    expect(requests).toEqual([])
+    expect(startSupplierRegistration).not.toHaveBeenCalled()
+  })
+
+  it('does not reserve a new individual job when the installed extension lacks safe image handling', async () => {
+    const requests = mockRegistrationApi()
+    vi.mocked(pingSupplierExtension).mockResolvedValue({ connected: true, version: '1.2.0', supportsIndividual: true })
+    await openSelection()
+    fireEvent.change(screen.getByRole('combobox', { name: '쿠팡 등록 방식' }), { target: { value: 'individual' } })
+    fireEvent.click(screen.getByRole('button', { name: '개별등록 준비' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '개별등록 준비' })).toBeEnabled())
     expect(requests).toEqual([])
     expect(startSupplierRegistration).not.toHaveBeenCalled()
   })

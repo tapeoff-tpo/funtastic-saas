@@ -113,7 +113,7 @@ describe('individual Supplier Hub product transfer', () => {
     expect(() => buildIndividualProducts(draft(productRow), ['green'])).toThrow('자동 입력값 확인 필요')
     const master = { itemId: 'm', match: 'sku' as const, noticeSize: '', noticeWeight: '', noticeMaterial: '', noticeManufacturer: '', noticeCountry: '대한민국' }
     const withMaster = row({ defaultedFields: { 제조국: '중국' }, productMaster: master })
-    expect(buildIndividualProducts(draft(withMaster), ['green'])[0].notices['제조국(원산지)']).toBe('대한민국')
+    expect(individualRowIssues(withMaster, draft(withMaster))).toContain('제조국(원산지) 자동 입력값 확인 필요')
   })
 
   it('distinguishes unconfirmed certification suggestions from missing values and transfers confirmed values', () => {
@@ -160,6 +160,20 @@ describe('individual Supplier Hub product transfer', () => {
     productRow.fields.제조국 = '대한민국'
     const source = { ...draft(productRow), templates: [{ id: 'template', name: 'file.xlsx', sheets: [sheet], file: { name: 'file.xlsx', data: 'QQ==' } }] }
     expect(buildIndividualProducts(source, ['green'])[0].notices['제조국(원산지)']).toBe('대한민국')
+  })
+
+  it('sends only the country confirmed in the individual form, not a conflicting official field or master', () => {
+    const master = { itemId: 'm', match: 'sku' as const, noticeSize: '', noticeWeight: '', noticeMaterial: '', noticeManufacturer: '', noticeCountry: '일본' }
+    const confirmed = row({ productMaster: master, fields: { ...row().fields, 제조국: '중국', '제조국(원산지)': '대한민국' } })
+    expect(buildIndividualProducts(draft(confirmed), ['green'])[0].notices['제조국(원산지)']).toBe('중국')
+    expect(confirmed.fields['제조국(원산지)']).toBe('대한민국')
+
+    const unconfirmed = { ...confirmed, defaultedFields: { 제조국: '중국' } }
+    expect(individualRowIssues(unconfirmed, draft(unconfirmed))).toContain('제조국(원산지) 자동 입력값 확인 필요')
+    expect(() => buildIndividualProducts(draft(unconfirmed), ['green'])).toThrow('제조국(원산지) 자동 입력값 확인 필요')
+
+    const cleared = { ...confirmed, fields: { ...confirmed.fields, 제조국: '' } }
+    expect(individualRowIssues(cleared, draft(cleared))).toContain('제조국(원산지) 누락')
   })
 
   it('prefers confirmed individual values over equivalent template labels regardless of key order', () => {

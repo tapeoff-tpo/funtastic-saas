@@ -174,7 +174,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.channel !== CHANNEL) return
   if (message.type === 'PING') {
     if (!sender.tab || !rules.allowedSaas(sender.url || '')) respond({ ok: false, error: '쿠팡 상품등록 화면에서 시작해주세요.' })
-    else respond({ ok: true, version: chrome.runtime.getManifest().version, supportsCategories: true, ...(individual ? { supportsIndividual: true, supportsJobInspection: true } : {}) })
+    else respond({ ok: true, version: chrome.runtime.getManifest().version, supportsCategories: true, ...(individual ? { supportsIndividual: true, supportsJobInspection: true, supportsSafeIndividualImages: true } : {}) })
     return true
   }
   if (['CATEGORY_SEARCH', 'CATEGORY_TEMPLATE'].includes(message.type)) {

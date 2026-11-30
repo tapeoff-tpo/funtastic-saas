@@ -46,10 +46,10 @@
       if (![product.supplyPrice, product.sellingPrice].every(value => Number.isFinite(value) && value > 0 && value <= 1_000_000_000) || product.sellingPrice < product.supplyPrice || typeof product.coupangBarcode !== 'boolean') throw new Error('개별등록 가격·바코드를 확인해주세요.')
       if (!publicImageUrl(product.primaryImageUrl) || !Array.isArray(product.additionalImageUrls) || product.additionalImageUrls.length > 9 || product.additionalImageUrls.some(value => typeof value !== 'string' || !publicImageUrl(value))) throw new Error('상품 이미지 주소를 확인해주세요.')
       if (typeof product.detailHtml !== 'string' || !product.detailHtml || product.detailHtml.length > 100_000 || /<\s*(?:script|iframe|object|embed|form|input|link|style|svg|math)\b|\bon\w+\s*=|javascript:|data:/i.test(product.detailHtml)) throw new Error('상품 상세 컨텐츠를 확인해주세요.')
-      if (!Array.isArray(product.tags) || product.tags.length > 30 || product.tags.some(value => typeof value !== 'string' || value.length > 200)) throw new Error('검색태그를 확인해주세요.')
+      if (!Array.isArray(product.tags) || product.tags.length > 50 || product.tags.some(value => typeof value !== 'string' || value.length > 200)) throw new Error('검색태그를 확인해주세요.')
       const category = product.category
       if (!category || typeof category.sourcePath !== 'string' || category.sourcePath.length > 1000 || typeof category.sourceName !== 'string' || category.sourceName.length > 500 || !Array.isArray(category.searchTerms) || category.searchTerms.length > 6 || category.searchTerms.some(value => typeof value !== 'string' || value.length > 500) || category.hubPath !== undefined && (typeof category.hubPath !== 'string' || category.hubPath.length > 1000)) throw new Error('상품 카테고리 검색 정보를 확인해주세요.')
-      if (!Array.isArray(product.labelFiles) || product.labelFiles.length > 4 || !Array.isArray(product.labelImageUrls) || product.labelImageUrls.length > 4 || product.labelImageUrls.some(value => typeof value !== 'string' || !publicImageUrl(value)) || !product.labelFiles.length && !product.labelImageUrls.length) throw new Error('품질표시 JPG·PNG를 준비해주세요.')
+      if (!Array.isArray(product.labelFiles) || !Array.isArray(product.labelImageUrls) || product.labelFiles.length + product.labelImageUrls.length > 10 || product.labelImageUrls.some(value => typeof value !== 'string' || !publicImageUrl(value)) || !product.labelFiles.length && !product.labelImageUrls.length) throw new Error('품질표시 JPG·PNG를 준비해주세요.')
       let labelSize = 0
       const labelNames = new Set()
       for (const file of product.labelFiles) {

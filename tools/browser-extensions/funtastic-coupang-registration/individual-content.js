@@ -292,9 +292,28 @@
     return Array.from(document.querySelectorAll(selector)).filter(node => outsidePanel(node) && (includeHidden || visible(node)) && afterStart(node) && (!boundary || !!(node.compareDocumentPosition(boundary) & 4)))
   }
   const imagePreviews = label => sectionNodes(label, 'img').filter(node => node.getAttribute('src') && !node.getAttribute('src').startsWith('data:image/svg'))
+  const imageReason = label => label === imageLabels[0] ? 'primary_assets' : label === imageLabels[1] ? 'additional_assets' : 'label_assets'
+  // A preview count alone cannot prove which images were saved. Exact source
+  // URLs can be matched; transformed previews and uploaded files require the
+  // operator to reconcile the complete set before resuming.
+  function remainingImages(label, urls, files, reviewed) {
+    const previews = imagePreviews(label)
+    if (!previews.length) return { urls, files }
+    const expected = new Set(urls)
+    const sources = previews.map(node => node.src)
+    if (!files.length && expected.size === urls.length && new Set(sources).size === sources.length && sources.every(src => expected.has(src))) {
+      return { urls: urls.filter(url => !sources.includes(url)), files: [] }
+    }
+    if (reviewed !== JSON.stringify(sources) || previews.length !== urls.length + files.length) {
+      throw new Attention(label + '의 기존 이미지가 요청한 이미지와 일치하는지 자동으로 확인할 수 없습니다. 쿠팡 화면에서 기존 이미지를 정리하고 요청한 전체 이미지를 모두 등록한 뒤 확인 후 계속을 눌러주세요.', imageReason(label))
+    }
+    return { urls: [], files: [] }
+  }
   async function addImageUrl(label, url) {
     const count = imagePreviews(label).length
-    const control = exactlyOne(sectionNodes(label, 'button, [role="button"]').filter(node => key(text(node)) === key('URL로 등록')), label + ' URL 등록')
+    const controls = sectionNodes(label, 'button, [role="button"]').filter(node => key(text(node)) === key('URL로 등록'))
+    if (!controls.length) throw new Attention(label + '에서 URL 등록 버튼을 찾지 못했습니다. 쿠팡 화면에서 요청한 이미지 전체를 직접 등록한 뒤 확인 후 계속을 눌러주세요.', imageReason(label))
+    const control = exactlyOne(controls, label + ' URL 등록')
     click(control)
     const dialog = await waitFor(() => Array.from(document.querySelectorAll('[role="dialog"]')).find(node => visible(node) && text(node).includes('URL로 등록')))
     const input = exactlyOne(Array.from(dialog.querySelectorAll('input, textarea')).filter(visible), '이미지 URL')
@@ -318,23 +337,24 @@
     assertProduct(product, 'image')
     const primary = imagePreviews(imageLabels[0])
     if (!primary.length) await addImageUrl(imageLabels[0], product.primaryImageUrl)
-    else if (!active.assets.primary && !primary.some(node => node.src === product.primaryImageUrl)) throw new Attention('기존 대표 이미지를 확인한 뒤 계속해주세요.', 'existing_assets')
+    else if (primary.length !== 1 || (!primary.some(node => node.src === product.primaryImageUrl) && active.reviewedAssets?.primary_assets !== JSON.stringify(primary.map(node => node.src)))) throw new Attention('기존 대표 이미지가 요청한 이미지와 같은지 확인하고, 대표 이미지를 한 장만 남긴 뒤 계속해주세요.', 'primary_assets')
     active.assets.primary = true
     const additional = product.additionalImageUrls.filter(url => url !== product.primaryImageUrl).slice(0, 9)
-    let count = imagePreviews(imageLabels[1]).length
-    if (count && !active.assets.additionalCount && !active.reviewAssets) throw new Attention('기존 추가 이미지를 확인한 뒤 계속해주세요.', 'existing_assets')
-    for (const url of additional.slice(count)) { await addImageUrl(imageLabels[1], url); count++ }
-    active.assets.additionalCount = count
+    const remainingAdditional = remainingImages(imageLabels[1], additional, [], active.reviewedAssets?.additional_assets)
+    for (const url of remainingAdditional.urls) await addImageUrl(imageLabels[1], url)
+    active.assets.additionalCount = imagePreviews(imageLabels[1]).length
     const files = product.labelFiles || []
-    if (!files.length) throw new Attention('품질표시 JPG 파일이 필요합니다. 공개 URL 라벨은 파일로 추가한 뒤 계속해주세요.', 'labels')
+    const labelUrls = product.labelImageUrls || []
+    if (!files.length && !labelUrls.length) throw new Attention('품질표시 이미지를 추가한 뒤 계속해주세요.', 'labels')
+    const remainingLabels = remainingImages(imageLabels[2], labelUrls, files, active.reviewedAssets?.label_assets)
     let labelCount = imagePreviews(imageLabels[2]).length
-    if (labelCount && !active.assets.labelNames && !active.reviewAssets) throw new Attention('기존 품질표시 이미지를 확인한 뒤 계속해주세요.', 'existing_assets')
-    for (const file of files.slice(labelCount)) {
+    for (const file of remainingLabels.files) {
       const input = exactlyOne(sectionNodes(imageLabels[2], 'input[type="file"]', true), '품질표시 파일 입력')
       assignFiles(input, [file])
       await waitFor(() => imagePreviews(imageLabels[2]).length > labelCount)
       labelCount++
     }
+    for (const url of remainingLabels.urls) await addImageUrl(imageLabels[2], url)
     active.assets.labelNames = files.map(file => file.name)
     const source = button('Source code')
     click(source)
@@ -393,7 +413,10 @@
       control.addEventListener('click', event => {
         if (!event.isTrusted || busy || !active) return
         if (active.reason === 'category') active.reviewCategory = true
-        if (active.reason === 'existing_assets') active.reviewAssets = true
+        if (['primary_assets', 'additional_assets', 'label_assets'].includes(active.reason)) {
+          const label = imageLabels[{ primary_assets: 0, additional_assets: 1, label_assets: 2 }[active.reason]]
+          active.reviewedAssets = { ...active.reviewedAssets, [active.reason]: JSON.stringify(imagePreviews(label).map(node => node.src)) }
+        }
         if (active.reason === 'legal_documents') active.reviewLegalDocs = true
         void run()
       })
@@ -437,7 +460,7 @@
       || product.logistics.dimensionsMm.some(value => !Number.isFinite(value) || value <= 0)) throw new Error('개별등록 필수 입력값이 올바르지 않습니다.')
     return product
   }
-  scope.FuntasticIndividualAdapter = { Attention, clean, key, visible, field, setNative, setField, radio, grid, gridCell, editCell, checkCell, sectionNodes, assignFiles, assertProduct, currentStep, validate, run }
+  scope.FuntasticIndividualAdapter = { Attention, clean, key, visible, field, setNative, setField, radio, grid, gridCell, editCell, checkCell, sectionNodes, remainingImages, assignFiles, assertProduct, currentStep, validate, run }
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message?.channel !== CHANNEL) return
     if (message.type === 'INDIVIDUAL_STOP') {

@@ -1,3 +1,4 @@
+import { recordSsjBulkPayments } from './ssj-fund'
 import { and, asc, count, desc, eq, getTableColumns, gt, ilike, inArray, ne, or, sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import { db } from '@/lib/db'
@@ -2515,6 +2516,10 @@ export async function updatePurchaseRequestPlanFields(input: {
 
     if (!row) return null
 
+    if (current.bulkPaymentPending && current.paymentStatus !== 'paid' && input.paymentStatus === 'paid') {
+      await recordSsjBulkPayments(tx, input.userId, [row.id])
+    }
+
     if (shouldReconcileFund) {
       await reconcilePurchaseFundDebitsInTransaction(tx, {
         userId: input.userId,
@@ -2788,6 +2793,7 @@ export async function completeBulkPaymentPurchaseRequestItems(input: {
         ))
         .returning({ id: purchaseRequestItems.id })
 
+    await recordSsjBulkPayments(tx, input.userId, completedRows.map((row) => row.id))
     const completedIds = new Set(completedRows.map((row) => row.id))
     return {
       completedIds: [...completedIds],

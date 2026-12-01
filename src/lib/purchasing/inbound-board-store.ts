@@ -48,12 +48,13 @@ export async function getInboundPost(userId: string, id: string) {
   return post ?? null
 }
 
-export async function getDomesticReceivedDatesByPurchaseId(userId: string, purchaseIds: readonly string[]) {
-  if (!purchaseIds.length || !await exists()) return new Map<string, string>()
+async function listDomesticReceiptsByPurchaseId(userId: string, purchaseIds: readonly string[]) {
+  if (!purchaseIds.length || !await exists()) return []
 
   const ids = sql.join(purchaseIds.map((id) => sql`${id}::uuid`), sql`, `)
-  const rows = await db.execute<{ purchaseId: string; receivedDate: string }>(sql`
-    SELECT link.purchase_request_item_id AS "purchaseId", MAX(post.received_date)::text AS "receivedDate"
+  return db.execute<{ purchaseId: string; receivedDate: string; quantity: number }>(sql`
+    SELECT link.purchase_request_item_id AS "purchaseId", MAX(post.received_date)::text AS "receivedDate",
+      SUM(allocation.dispatched_quantity)::int AS quantity
     FROM saas_china_purchase_links link
     JOIN saas_china_shipment_purchase_allocations allocation
       ON allocation.user_id = link.user_id AND allocation.purchase_link_id = link.id
@@ -63,7 +64,16 @@ export async function getDomesticReceivedDatesByPurchaseId(userId: string, purch
       AND allocation.dispatched_quantity > 0 AND post.received_date IS NOT NULL
     GROUP BY link.purchase_request_item_id
   `)
+}
+
+export async function getDomesticReceivedDatesByPurchaseId(userId: string, purchaseIds: readonly string[]) {
+  const rows = await listDomesticReceiptsByPurchaseId(userId, purchaseIds)
   return new Map(rows.map((row) => [row.purchaseId, row.receivedDate]))
+}
+
+export async function getDomesticReceivedQuantitiesByPurchaseId(userId: string, purchaseIds: readonly string[]) {
+  const rows = await listDomesticReceiptsByPurchaseId(userId, purchaseIds)
+  return new Map(rows.map((row) => [row.purchaseId, row.quantity]))
 }
 
 export type ScheduledDomesticInbound = { sku: string; daysUntilArrival: number; quantity: number }

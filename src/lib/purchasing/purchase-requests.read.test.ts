@@ -5,10 +5,15 @@ import type { SQL } from 'drizzle-orm'
 const mocks = vi.hoisted(() => ({
   select: vi.fn(),
   outgoing: vi.fn(async () => new Map()),
+  received: vi.fn(async () => new Map<string, number>()),
 }))
 vi.mock('@/lib/db', () => ({ db: mocks }))
 vi.mock('./purchase-payment-tracking', () => ({ ensurePurchasePaymentTrackingSchema: async () => {} }))
 vi.mock('./purchase-inspection-issues', () => ({ ensurePurchaseInspectionIssueSchema: async () => {} }))
+vi.mock('./inbound-board-store', () => ({
+  getDomesticReceivedDatesByPurchaseId: async () => new Map(),
+  getDomesticReceivedQuantitiesByPurchaseId: mocks.received,
+}))
 vi.mock('./items', async (importOriginal) => ({
   ...await importOriginal<typeof import('./items')>(),
   getSkuOutgoingMetrics: mocks.outgoing,
@@ -69,9 +74,17 @@ describe('purchase list summary reads', () => {
     expect(getRecommendationBasis(rawData, null)?.notes).toContainEqual({ label, className: 'text-amber-700' })
   })
 
-  it('filters the domestic stockout tab independently of orderable rows', async () => {
+  it.each([
+    { stage: 'purchase_completed', received: 0, inProgress: true },
+    { stage: 'inspecting', received: 0, inProgress: true },
+    { stage: 'china_arrived', received: 0, inProgress: true },
+    { stage: 'outbound_requested', received: 0, inProgress: true },
+    { stage: 'completed', received: 8, inProgress: true },
+    { stage: 'completed', received: 10, inProgress: false },
+  ])('prioritizes new purchases before sooner stockouts with active residual units (%j)', async ({ stage, received, inProgress }) => {
     const sku = '101542-0001'
     const productName = 'CABOSS 미니스텝퍼'
+    mocks.received.mockResolvedValueOnce(new Map([['in-flight', received]]))
     const stockReview = {
       reorderStockPercent: 60,
       availableStockPercent: (353 / 358) * 100,
@@ -80,6 +93,7 @@ describe('purchase list summary reads', () => {
       pipelineQuantity: 400,
     }
     mocks.select.mockImplementation((fields: Record<string, SQL>) => {
+      const isOngoingStageQuery = 'id' in fields && 'status' in fields && 'chinaReceivedQuantity' in fields
       const result = 'rawMoqStockReview' in fields
         ? [{
           id: 'saved-review', sku, productName, requestedQuantity: 0, rawData: {},
@@ -87,20 +101,35 @@ describe('purchase list summary reads', () => {
           rawMoqStockReview: stockReview,
           rawDomesticStockoutDays: 0, rawDomesticStockoutCalculatedOn: '2026-11-26',
         }, {
-          id: 'manual-review', sku: '100001-0001', productName: '다른 상품', requestedQuantity: 20, rawData: {},
+          id: 'long-stockout', sku: '100001-0001', productName: '다른 상품', requestedQuantity: 20, rawData: {},
+          rawDataSource: 'auto_purchase_recommendation',
+          rawDomesticStockoutDays: 3, rawDomesticStockoutGapDays: 5,
         }, {
           id: 'priority-review', sku: '109999-0001', productName: '우선 발주 상품', requestedQuantity: 10, rawData: {},
           rawDataSource: 'auto_purchase_recommendation',
-          rawPipelineQuantity: 90,
-          rawDomesticStockoutDays: 2, rawDomesticStockoutCalculatedOn: '2026-11-26',
+          rawDomesticStockoutDays: 2, rawDomesticStockoutGapDays: 1, rawDomesticStockoutCalculatedOn: '2026-11-26',
         }]
         : 'purchasingStatusNote' in fields ? [
           { sku, productName },
           { sku: '100001-0001', productName: '다른 상품' },
           { sku: '109999-0001', productName: '우선 발주 상품' },
-        ] : []
+        ] : isOngoingStageQuery
+          ? [{
+            id: 'in-flight', sku: '109999-0001', status: stage, requestedQuantity: 10,
+            actualPurchaseQuantity: 10, chinaReceivedQuantity: 10, rawData: { saasChinaMode: true },
+          }]
+          : []
       const builder = {
-        from: () => builder, where: () => builder, orderBy: () => builder,
+        from: () => builder,
+        where: (condition: SQL) => {
+          if (isOngoingStageQuery) {
+            expect(new PgDialect().sqlToQuery(condition).params.slice(1)).toEqual([
+              'purchase_completed', 'inspecting', 'china_arrived', 'outbound_requested', 'completed',
+            ])
+          }
+          return builder
+        },
+        orderBy: () => builder,
         groupBy: () => builder,
         then: (resolve: (value: unknown) => unknown) => Promise.resolve(result).then(resolve),
       }
@@ -108,13 +137,15 @@ describe('purchase list summary reads', () => {
     })
 
     const normal = await getPurchaseReviewList({ userId: 'owner' })
+    const ranked = inProgress ? ['100001-0001', '109999-0001'] : ['109999-0001', '100001-0001']
     expect(normal.items.map((item) => [item.sku, item.purchasePriorityRank])).toEqual([
-      ['100001-0001', 1],
-      ['109999-0001', 2],
-      [sku, null],
+      [ranked[0], 1], [ranked[1], 2], [sku, null],
     ])
+    mocks.received.mockResolvedValueOnce(new Map([['in-flight', received]]))
     const { items } = await getPurchaseReviewList({ userId: 'owner', stockoutOnly: true })
-    expect(items.map((item) => [item.sku, item.purchasePriorityRank])).toEqual([[sku, null], ['109999-0001', 2]])
+    expect(items.map((item) => [item.sku, item.purchasePriorityRank])).toEqual([
+      [sku, null], ['109999-0001', inProgress ? 2 : 1], ['100001-0001', inProgress ? 1 : 2],
+    ])
     expect(items[0]).toMatchObject({ sku, id: null, requestedQuantity: 0, reviewStatus: 'not_required' })
     expect(getDomesticStockoutLabel(items[0].rawData)).toBe('국내 재고 당일 소진 예상 · 국내 입고일 확인 필요 (2026-11-26 계산)')
     expect(getRecommendationBasis(items[0].rawData, items[0].purchaseReviewMetrics)?.notes.map(({ label }) => label)).toEqual([

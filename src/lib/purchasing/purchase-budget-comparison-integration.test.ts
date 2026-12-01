@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   productName: '테스트 상품',
   domesticStock: 50,
   pipelineQuantity: 0,
+  outboundDate: null as string | null,
   monthlyOutgoing: 100,
   currentMonthOutgoing: null as number | null,
   historicalBulk: null as HistoricalBulkCandidate | null,
@@ -41,7 +42,9 @@ vi.mock('@/lib/db', () => {
           return [
             { ...state.current, rawData: { ...(state.current.rawData as Record<string, unknown>) } },
             ...(state.pipelineQuantity > 0 ? [{
-              id: 'inbound', sku: state.sku, status: 'purchase_completed',
+              id: 'inbound', sku: state.sku,
+              status: state.outboundDate ? 'completed' : 'purchase_completed',
+              outboundDate: state.outboundDate,
               actualPurchaseQuantity: state.pipelineQuantity, rawData: {},
             }] : []),
           ]
@@ -94,13 +97,14 @@ vi.mock('./historical-bulk-outbound', () => ({
 }))
 
 import { generatePurchaseRecommendations, previewShortMeetingPurchaseRecommendations } from './purchase-recommendations'
-import { getRecommendationBasis } from './recommendation-basis'
+import { getPurchaseReviewReason, getRecommendationBasis } from './recommendation-basis'
 
 beforeEach(() => {
   state.sku = '100001-0001'
   state.productName = '테스트 상품'
   state.domesticStock = 50
   state.pipelineQuantity = 0
+  state.outboundDate = null
   state.monthlyOutgoing = 100
   state.currentMonthOutgoing = null
   state.historicalBulk = null
@@ -195,6 +199,44 @@ describe('budget recommendation comparison capture', () => {
     expect(state.transactionReads).toBe(1)
     expect(state.snapshot).toBeNull()
   })
+})
+
+it('uses China outbound plus five calendar days to forecast the domestic stockout gap', async () => {
+  state.domesticStock = 0
+  state.monthlyOutgoing = 14
+  state.pipelineQuantity = 20
+  state.outboundDate = '2026-11-26'
+
+  await generatePurchaseRecommendations({
+    userId: 'workspace', requestedByUserId: 'actor', targetStockMonths: 1.3,
+    now: new Date('2026-11-30T03:00:00Z'),
+  })
+
+  expect(state.current).toMatchObject({
+    requestedQuantity: 0,
+    rawData: {
+      pipelineQuantity: 20,
+      domesticStockoutDays: 0,
+      domesticStockoutGapDays: 1,
+      domesticInboundCoversTarget: true,
+      domesticInboundDate: '2026-12-01',
+    },
+  })
+  expect(getPurchaseReviewReason(state.current.rawData as Record<string, unknown>, 0)).toEqual({
+    main: '입고 예정으로 발주 불필요',
+    detail: '입고 예정 20개 · 목표 19개 · 첫 입고 예정 2026-12-01',
+  })
+
+  await generatePurchaseRecommendations({
+    userId: 'workspace', requestedByUserId: 'actor', targetStockMonths: 1.3,
+    now: new Date('2026-12-01T03:00:00Z'),
+  })
+
+  expect(state.current).toMatchObject({
+    requestedQuantity: 0,
+    rawData: { domesticInboundCoversTarget: true, domesticInboundDate: '2026-12-01' },
+  })
+  expect(state.current.rawData).not.toHaveProperty('domesticStockoutDays')
 })
 
 describe('Mini Stepper 60 percent MOQ gate', () => {

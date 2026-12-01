@@ -739,8 +739,9 @@ async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput)
     ? null
     : Math.max(0, Math.trunc(finiteNumber(input.budgetKrw)))
   const now = input.now ?? new Date()
+  const today = formatSeoulDate(now)
   const domesticInboundBySku = new Map<string, ScheduledDomesticInbound[]>()
-  for (const arrival of await listScheduledDomesticInbound(input.userId, formatSeoulDate(now))) {
+  for (const arrival of await listScheduledDomesticInbound(input.userId, today)) {
     const arrivals = domesticInboundBySku.get(arrival.sku) ?? []
     arrivals.push(arrival)
     domesticInboundBySku.set(arrival.sku, arrivals)
@@ -950,6 +951,7 @@ async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput)
         requestedQuantity: purchaseRequestItems.requestedQuantity,
         actualPurchaseQuantity: purchaseRequestItems.actualPurchaseQuantity,
         chinaReceivedQuantity: purchaseRequestItems.chinaReceivedQuantity,
+        outboundDate: purchaseRequestItems.outboundExpectedDate,
         costExchangeRateKrw: purchaseRequestItems.costExchangeRateKrw,
         rawData: purchaseRequestItems.rawData,
       })
@@ -997,13 +999,24 @@ async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput)
     for (const row of autoReviewRows) {
       if (!autoReviewRowBySku.has(row.sku)) autoReviewRowBySku.set(row.sku, row)
     }
+    const explicitlyScheduledSkus = new Set(domesticInboundBySku.keys())
     const pipelineQuantityBySku = new Map<string, number>()
     for (const row of activeRequestRows) {
       if (autoReviewIds.has(row.id)) continue
+      const quantity = purchasePipelineQuantity(row)
       pipelineQuantityBySku.set(
         row.sku,
-        (pipelineQuantityBySku.get(row.sku) ?? 0) + purchasePipelineQuantity(row),
+        (pipelineQuantityBySku.get(row.sku) ?? 0) + quantity,
       )
+      if (row.status !== 'completed' || quantity <= 0 || explicitlyScheduledSkus.has(row.sku)) continue
+      const daysUntilArrival = estimateDomesticInboundDays(row.outboundDate, today)
+      if (daysUntilArrival === null) continue
+      const arrivals = domesticInboundBySku.get(row.sku) ?? []
+      arrivals.push({ sku: row.sku, daysUntilArrival, quantity })
+      domesticInboundBySku.set(row.sku, arrivals)
+    }
+    for (const arrivals of domesticInboundBySku.values()) {
+      arrivals.sort((left, right) => left.daysUntilArrival - right.daysUntilArrival)
     }
     const adjustedRows = assessedRows.map((item) => {
       const pipelineQuantity = pipelineQuantityBySku.get(item.row.sku) ?? 0
@@ -1041,7 +1054,20 @@ async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput)
         applySiblingOptionPurchaseBundles(nearTargetAdjustedRows, targetStockMonths),
       ),
       targetStockMonths,
-    )
+    ).map((item) => {
+      const arrivals = domesticInboundBySku.get(item.sku) ?? []
+      const domesticInboundQuantity = arrivals.reduce((total, arrival) => total + arrival.quantity, 0)
+      const target = item.calculation.targetStockQuantity
+      const domesticInboundCoversTarget = target > 0 && domesticInboundQuantity >= target
+        && item.row.domesticAvailableStock + domesticInboundQuantity >= target
+      return {
+        ...item,
+        domesticInboundQuantity,
+        domesticInboundCoversTarget,
+        firstDomesticInboundDays: arrivals[0]?.daysUntilArrival ?? null,
+        recommendedQuantity: domesticInboundCoversTarget ? 0 : item.recommendedQuantity,
+      }
+    })
     const recommendationCandidates = allRecommendationRows.filter((item) => item.recommendedQuantity > 0)
     const allocation = budgetKrw === null
       ? {
@@ -1076,6 +1102,7 @@ async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput)
         autoReviewRowBySku.has(item.row.sku)
         || allocatedQuantityBySku.has(item.row.sku)
         || item.domesticStockout !== null
+        || item.domesticInboundCoversTarget
         || item.moqStockReview?.deferred
         || item.fixedSetPurchase !== null
         || item.historicalBulkAdjustment !== null
@@ -1096,7 +1123,7 @@ async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput)
       const uncertainMoqGroups = new Set(allRecommendationRows.filter((item) => input.previewUncertainSkus?.has(item.sku) && item.moqProductGroupName).map((item) => item.moqProductGroupName))
       const uncertainFixedSet = Array.from(input.previewUncertainSkus ?? []).some((sku) => CHAMBERT_FIXED_SET_SKUS.has(sku))
       const previewRows: ShortMeetingPurchaseRecommendation[] = allRecommendationRows
-        .filter((item) => (item.recommendedQuantity > 0 || item.fixedSetPurchase?.incomplete === true) && (
+        .filter((item) => !item.domesticInboundCoversTarget && (item.recommendedQuantity > 0 || item.fixedSetPurchase?.incomplete === true) && (
           meetingSkus.has(item.sku)
           || (item.moqProductGroupName !== null && moqGroups.has(item.moqProductGroupName))
           || (item.siblingOptionBundleGroupName !== null && meetingProducts.has(item.siblingOptionBundleGroupName.trim()))
@@ -1322,6 +1349,13 @@ function buildAssessedPurchaseRow(input: {
   }
 }
 
+function estimateDomesticInboundDays(outboundDate: string | null, today: string) {
+  if (!outboundDate || outboundDate > today) return null
+  const millisecondsPerDay = 86_400_000
+  const daysUntilArrival = 5 + (Date.parse(outboundDate) - Date.parse(today)) / millisecondsPerDay
+  return Number.isInteger(daysUntilArrival) && daysUntilArrival >= 0 ? daysUntilArrival : null
+}
+
 export function calculateDomesticStockout(
   domesticStock: number,
   effectiveMonthlyOutgoing: number,
@@ -1366,6 +1400,9 @@ function buildAutoRecommendationRawData(input: {
     purchaseMinimumAdjustedQuantity: number
     allocatedQuantity: number
     domesticStockout: ReturnType<typeof calculateDomesticStockout>
+    domesticInboundQuantity: number
+    domesticInboundCoversTarget: boolean
+    firstDomesticInboundDays: number | null
   }
   targetStockMonths: number
   budgetKrw: number | null
@@ -1407,6 +1444,11 @@ function buildAutoRecommendationRawData(input: {
     salesAnomalyDetected: input.item.salesAnomalyDetected,
     salesTrend: input.item.salesTrend,
     domesticAvailableStock: input.item.row.domesticAvailableStock,
+    domesticInboundQuantity: input.item.domesticInboundQuantity,
+    domesticInboundCoversTarget: input.item.domesticInboundCoversTarget,
+    ...(input.item.firstDomesticInboundDays === null ? {} : {
+      domesticInboundDate: formatSeoulDate(new Date(input.now.getTime() + input.item.firstDomesticInboundDays * 86_400_000)),
+    }),
     ...(input.item.domesticStockout ? {
       domesticStockoutDays: input.item.domesticStockout.days,
       domesticStockoutGapDays: input.item.domesticStockout.gapDays,

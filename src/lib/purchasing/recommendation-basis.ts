@@ -28,6 +28,13 @@ export function getPurchaseReviewReason(rawData: Record<string, unknown>, reques
     ? { ...reason, detail: [reason.detail, historicalBulk].filter(Boolean).join(' · ') }
     : reason
   const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : null
+  if (requestedQuantity <= 0 && rawData.domesticInboundCoversTarget === true) {
+    const date = typeof rawData.domesticInboundDate === 'string' ? ` · 첫 입고 예정 ${rawData.domesticInboundDate}` : ''
+    return withHistoricalBulk({
+      main: '입고 예정으로 발주 불필요',
+      detail: `입고 예정 ${formatNumber(number(rawData.domesticInboundQuantity))}개 · 목표 ${formatNumber(number(rawData.targetStockQuantity))}개${date}`,
+    })
+  }
   const moq = rawData.moqStockReview as { deferred?: boolean; availableStockPercent?: number; reorderStockPercent?: number } | undefined
   if (moq?.deferred) {
     return withHistoricalBulk({

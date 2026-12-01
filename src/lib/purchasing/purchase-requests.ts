@@ -1343,6 +1343,9 @@ export async function getPurchaseReviewList(input: {
         WHEN ${purchaseRequestItems.requestedQuantity} = 0 THEN jsonb_strip_nulls(jsonb_build_object(
           'recommendationState', ${purchaseRequestItems.rawData}->'recommendationState',
           'targetStockQuantity', ${purchaseRequestItems.rawData}->'targetStockQuantity',
+          'domesticInboundQuantity', ${purchaseRequestItems.rawData}->'domesticInboundQuantity',
+          'domesticInboundCoversTarget', ${purchaseRequestItems.rawData}->'domesticInboundCoversTarget',
+          'domesticInboundDate', ${purchaseRequestItems.rawData}->'domesticInboundDate',
           'availableStockWithPipeline', ${purchaseRequestItems.rawData}->'availableStockWithPipeline',
           'effectiveMonthlyOutgoing', ${purchaseRequestItems.rawData}->'effectiveMonthlyOutgoing',
           'purchaseMinimumAdjustedQuantity', ${purchaseRequestItems.rawData}->'purchaseMinimumAdjustedQuantity',

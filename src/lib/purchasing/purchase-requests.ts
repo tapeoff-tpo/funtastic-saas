@@ -1336,6 +1336,7 @@ export async function getPurchaseReviewList(input: {
         : sql<Record<string, unknown>>`'{}'::jsonb`,
       rawDataSource: sql<string | null>`NULLIF(${purchaseRequestItems.rawData}->>'source', '')`,
       rawStockCoverageMonths: sql<string | null>`NULLIF(${purchaseRequestItems.rawData}->>'stockCoverageMonths', '')`,
+      rawPipelineQuantity: sql<number | null>`${purchaseRequestItems.rawData}->'pipelineQuantity'`,
       rawMoqStockReview: sql<unknown>`${purchaseRequestItems.rawData}->'moqStockReview'`,
       rawFixedSetPurchase: sql<unknown>`${purchaseRequestItems.rawData}->'fixedSetPurchase'`,
       rawAllocatedQuantity: sql<unknown>`${purchaseRequestItems.rawData}->'allocatedQuantity'`,
@@ -1408,6 +1409,7 @@ export async function getPurchaseReviewList(input: {
         ...(includeFullRawData
           ? source?.rawData ?? {}
           : purchaseReviewRawDataSummary(source)),
+        ...(autoReview?.rawPipelineQuantity != null ? { pipelineQuantity: autoReview.rawPipelineQuantity } : {}),
         ...(autoReview?.rawDomesticStockoutDays != null ? {
           domesticStockoutDays: autoReview.rawDomesticStockoutDays,
           domesticStockoutGapDays: autoReview.rawDomesticStockoutGapDays,
@@ -1673,7 +1675,8 @@ function sortPurchaseReviewListRows<T extends {
         compared = Number(left.reviewStatus === 'not_required') - Number(right.reviewStatus === 'not_required')
         if (compared !== 0) return compared
         if (left.reviewStatus === 'review') {
-          compared = compareStockout(left, right)
+          compared = Number(Number(left.rawData.pipelineQuantity) > 0) - Number(Number(right.rawData.pipelineQuantity) > 0)
+            || compareStockout(left, right)
             || ((getPurchaseStockCoverageMonths(left.rawData) ?? Number.MAX_SAFE_INTEGER)
               - (getPurchaseStockCoverageMonths(right.rawData) ?? Number.MAX_SAFE_INTEGER))
           if (compared !== 0) return compared

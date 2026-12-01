@@ -28,15 +28,16 @@ describe('purchase list summary reads', () => {
   it.each([
     [null, {}, null, '없음'],
     ['completed', { domesticInboundDate: '2026-12-04' }, null, '없음'],
-    ['purchase_completed', {}, '2026-11-26', '2026-12-15 추정 · 약 2주 뒤'],
-    ['inspecting', {}, '2026-11-26', '2026-12-15 추정 · 약 2주 뒤'],
-    ['china_arrived', {}, '2026-11-26', '2026-12-11 추정 · 약 10일 뒤'],
-    ['outbound_requested', {}, '2026-11-26', '2026-12-06 추정 · 약 5일 뒤'],
-    ['completed', {}, '2026-11-26', '2026-12-06 추정 · 약 5일 뒤'],
-    ['purchased', {}, '2026-11-26', '—'],
+    ['purchase_completed', { domesticStockoutCalculatedOn: '2026-12-01' }, '2026-11-26', '2026-12-10 추정 · 발주 후 약 2주'],
+    ['purchase_completed', { domesticStockoutCalculatedOn: '2026-12-01' }, '2026-11-28', '2026-12-12 추정 · 발주 후 약 2주'],
+    ['inspecting', {}, '2026-11-26', '2026-12-10 추정 · 발주 후 약 2주'],
+    ['china_arrived', {}, '2026-11-26', '2026-12-06 추정 · 발주 후 약 10일'],
+    ['outbound_requested', {}, '2026-11-26', '2026-12-01 추정 · 발주 후 약 5일'],
+    ['completed', {}, '2026-11-26', '2026-12-01 추정 · 발주 후 약 5일'],
+    ['purchased', {}, '2026-11-26', '2026-12-10 추정 · 발주 후 약 2주'],
     ['completed', { domesticInboundDate: '2026-12-04' }, '2026-11-26', '2026-12-04 예정'],
   ])('shows the domestic inbound schedule for stage %s', (stage, rawData, recentOrderDate, expected) => {
-    expect(getDomesticInboundScheduleLabel(rawData, stage, '2026-11-30T16:00:00Z', recentOrderDate)).toBe(expected)
+    expect(getDomesticInboundScheduleLabel(rawData, stage, recentOrderDate)).toBe(expected)
   })
 
   it('keeps a historical bulk correction visible in both reasons after a review becomes zero', async () => {

@@ -1394,8 +1394,7 @@ export async function getPurchaseReviewList(input: {
   const ongoingPurchaseSkus = new Set<string>()
   const today = todayKstDate()
   const recentOrderCutoff = new Date(Date.parse(today) - 28 * 86_400_000).toISOString().slice(0, 10)
-  const orderProgressBySku = new Map<string, { date: string | null; stage: PurchaseRequestStatus }>()
-  const recentOrderDateBySku = new Map<string, string>()
+  const recentOrderBySku = new Map<string, { date: string; stage: PurchaseRequestStatus }>()
   for (const row of ongoingPurchaseRows) {
     if (row.rawData.paymentFlowManuallyCompleted === true) continue
     const quantity = row.status === 'china_arrived'
@@ -1406,17 +1405,9 @@ export async function getPurchaseReviewList(input: {
     const codeDate = row.purchaseManagementCode?.match(/^(20\d{2})(\d{2})(\d{2})-/)
     const orderDate = row.status === 'purchased' ? row.requestDate : null
     const date = orderDate ?? (codeDate ? `${codeDate[1]}-${codeDate[2]}-${codeDate[3]}` : null)
-    if (date && date >= recentOrderCutoff && date <= today && date > (recentOrderDateBySku.get(row.sku) ?? '')) {
-      recentOrderDateBySku.set(row.sku, date)
+    if (date && date >= recentOrderCutoff && date <= today && date > (recentOrderBySku.get(row.sku)?.date ?? '')) {
+      recentOrderBySku.set(row.sku, { date, stage: row.status })
     }
-    const purchaseDate = row.status === 'purchase_completed' || row.status === 'inspecting' ? row.requestDate : null
-    const effectiveDate = date ?? purchaseDate
-    const previous = orderProgressBySku.get(row.sku)
-    if (previous && (previous.date ?? '') >= (effectiveDate ?? '')) continue
-    orderProgressBySku.set(row.sku, {
-      date: effectiveDate,
-      stage: row.status,
-    })
   }
 
   const reviewRowBySku = latestPurchaseReviewRowBySku(requestedRows)
@@ -1444,7 +1435,7 @@ export async function getPurchaseReviewList(input: {
     const source = reviewRowBySku.get(product.sku)
     const autoReview = autoReviewRowBySku.get(product.sku)
     const requestedQuantity = Math.max(0, source?.requestedQuantity ?? 0)
-    const recentOrderDate = recentOrderDateBySku.get(product.sku)
+    const recentOrder = recentOrderBySku.get(product.sku)
     const costs = calculatePurchaseCosts({
       requestedQuantity,
       specialPriceCny: product.specialPriceCny,
@@ -1460,9 +1451,9 @@ export async function getPurchaseReviewList(input: {
       optionName: product.optionName,
       requestedQuantity,
       hasOngoingPurchase: ongoingPurchaseSkus.has(product.sku),
-      orderProgressLabel: recentOrderDate ? `발주 진행 · 발주일 ${recentOrderDate}` : '진행 발주 없음',
-      orderProgressStage: orderProgressBySku.get(product.sku)?.stage ?? null,
-      recentOrderDate: recentOrderDate ?? null,
+      orderProgressLabel: recentOrder ? `발주 진행 · 발주일 ${recentOrder.date}` : '진행 발주 없음',
+      orderProgressStage: recentOrder?.stage ?? null,
+      recentOrderDate: recentOrder?.date ?? null,
       actualPurchaseQuantity: source?.actualPurchaseQuantity ?? null,
       chinaReceivedQuantity: source?.chinaReceivedQuantity ?? null,
       rawData: {
@@ -1526,8 +1517,7 @@ export async function getPurchaseReviewList(input: {
         case 'domesticStockout': return getDomesticStockoutDays(row.rawData)
         case 'orderProgress': return row.orderProgressLabel
         case 'domesticInbound': {
-          const calculatedOn = row.rawData.domesticStockoutCalculatedOn
-          const label = getDomesticInboundScheduleLabel(row.rawData, row.orderProgressStage, typeof calculatedOn === 'string' ? calculatedOn : null, row.recentOrderDate)
+          const label = getDomesticInboundScheduleLabel(row.rawData, row.orderProgressStage, row.recentOrderDate)
           return /^\d{4}-\d{2}-\d{2}/.test(label) ? label.slice(0, 10) : null
         }
         default: return priorityBySku.get(row.sku) ?? null

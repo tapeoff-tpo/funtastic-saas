@@ -27,7 +27,7 @@ import { getSkuOutgoingMetrics, PURCHASE_URL_HEADER } from './items'
 import { purchaseMasterPriceKeys, readPurchasePriceComparison, type ActualPurchasePrices } from './purchase-price-comparison'
 import { CHAMBERT_FIXED_SET_SKUS, formatSeoulDate, purchasePipelineQuantity } from './purchase-recommendations'
 import { getDomesticReceivedDatesByPurchaseId, getDomesticReceivedQuantitiesByPurchaseId } from './inbound-board-store'
-import { getDomesticStockoutDays } from './recommendation-basis'
+import { getDomesticInboundScheduleLabel, getDomesticStockoutDays } from './recommendation-basis'
 import {
   getProductGroupPurchaseUrgencyStatus,
   getPurchaseStockCoverageMonths,
@@ -179,6 +179,8 @@ export type PurchaseReviewListItem = {
   purchaseReviewHistory: PurchaseReviewHistory | null
   purchaseUrgencyStatus: PurchaseUrgencyStatus | null
   purchasePriorityRank: number | null
+  orderProgressLabel: string
+  orderProgressStage: PurchaseRequestStatus | null
 }
 
 type PurchaseReviewListBaseItem = Omit<
@@ -1338,6 +1340,7 @@ export async function getPurchaseReviewList(input: {
       rawDataSource: sql<string | null>`NULLIF(${purchaseRequestItems.rawData}->>'source', '')`,
       rawStockCoverageMonths: sql<string | null>`NULLIF(${purchaseRequestItems.rawData}->>'stockCoverageMonths', '')`,
       rawMoqStockReview: sql<unknown>`${purchaseRequestItems.rawData}->'moqStockReview'`,
+      rawDomesticInboundDate: sql<string | null>`${purchaseRequestItems.rawData}->>'domesticInboundDate'`,
       rawFixedSetPurchase: sql<unknown>`${purchaseRequestItems.rawData}->'fixedSetPurchase'`,
       rawAllocatedQuantity: sql<unknown>`${purchaseRequestItems.rawData}->'allocatedQuantity'`,
       rawHoldReason: sql<Record<string, unknown> | null>`CASE
@@ -1366,6 +1369,8 @@ export async function getPurchaseReviewList(input: {
       id: purchaseRequestItems.id,
       sku: purchaseRequestItems.sku,
       status: purchaseRequestItems.status,
+      requestDate: purchaseRequestItems.requestDate,
+      purchaseManagementCode: purchaseRequestItems.purchaseManagementCode,
       requestedQuantity: purchaseRequestItems.requestedQuantity,
       actualPurchaseQuantity: purchaseRequestItems.actualPurchaseQuantity,
       chinaReceivedQuantity: purchaseRequestItems.chinaReceivedQuantity,
@@ -1377,7 +1382,7 @@ export async function getPurchaseReviewList(input: {
       ))`,
     }).from(purchaseRequestItems).where(and(
       eq(purchaseRequestItems.userId, input.userId),
-      inArray(purchaseRequestItems.status, ['purchase_completed', 'inspecting', 'china_arrived', 'outbound_requested', 'completed']),
+      inArray(purchaseRequestItems.status, ['purchased', 'purchase_completed', 'inspecting', 'china_arrived', 'outbound_requested', 'completed']),
     )),
   ])
 
@@ -1385,13 +1390,28 @@ export async function getPurchaseReviewList(input: {
     input.userId,
     ongoingPurchaseRows.filter((row) => row.rawData.saasChinaMode === true).map((row) => row.id),
   )
-  const ongoingPurchaseSkus = new Set(ongoingPurchaseRows.flatMap((row) => {
-    if (row.rawData.paymentFlowManuallyCompleted === true) return []
+  const ongoingPurchaseSkus = new Set<string>()
+  const orderProgressBySku = new Map<string, { date: string | null; label: string; stage: PurchaseRequestStatus }>()
+  for (const row of ongoingPurchaseRows) {
+    if (row.rawData.paymentFlowManuallyCompleted === true) continue
     const quantity = row.status === 'china_arrived'
       ? row.chinaReceivedQuantity ?? row.actualPurchaseQuantity ?? row.requestedQuantity
       : purchasePipelineQuantity(row)
-    return quantity > (receivedQuantities.get(row.id) ?? 0) ? [row.sku] : []
-  }))
+    if (quantity <= (receivedQuantities.get(row.id) ?? 0)) continue
+    if (row.status !== 'purchased') ongoingPurchaseSkus.add(row.sku)
+    const codeDate = row.purchaseManagementCode?.match(/^(20\d{2})(\d{2})(\d{2})-/)
+    const orderDate = row.status === 'purchased' ? row.requestDate : null
+    const date = orderDate ?? (codeDate ? `${codeDate[1]}-${codeDate[2]}-${codeDate[3]}` : null)
+    const purchaseDate = row.status === 'purchase_completed' || row.status === 'inspecting' ? row.requestDate : null
+    const effectiveDate = date ?? purchaseDate
+    const previous = orderProgressBySku.get(row.sku)
+    if (previous && (previous.date ?? '') >= (effectiveDate ?? '')) continue
+    orderProgressBySku.set(row.sku, {
+      date: effectiveDate,
+      stage: row.status,
+      label: `발주 진행 · ${date ? `발주일 ${date}` : purchaseDate ? `구매일 ${purchaseDate}` : '발주일 미확인'}`,
+    })
+  }
 
   const reviewRowBySku = latestPurchaseReviewRowBySku(requestedRows)
   const autoReviewRowBySku = latestPurchaseReviewRowBySku(
@@ -1433,12 +1453,15 @@ export async function getPurchaseReviewList(input: {
       optionName: product.optionName,
       requestedQuantity,
       hasOngoingPurchase: ongoingPurchaseSkus.has(product.sku),
+      orderProgressLabel: orderProgressBySku.get(product.sku)?.label ?? '진행 발주 없음',
+      orderProgressStage: orderProgressBySku.get(product.sku)?.stage ?? null,
       actualPurchaseQuantity: source?.actualPurchaseQuantity ?? null,
       chinaReceivedQuantity: source?.chinaReceivedQuantity ?? null,
       rawData: {
         ...(includeFullRawData
           ? source?.rawData ?? {}
           : purchaseReviewRawDataSummary(source)),
+        ...(autoReview?.rawDomesticInboundDate ? { domesticInboundDate: autoReview.rawDomesticInboundDate } : {}),
         ...(autoReview?.rawDomesticStockoutDays != null ? {
           domesticStockoutDays: autoReview.rawDomesticStockoutDays,
           domesticStockoutGapDays: autoReview.rawDomesticStockoutGapDays,
@@ -1483,6 +1506,32 @@ export async function getPurchaseReviewList(input: {
     && matchesPurchaseReviewSearch(row, normalizedSearch)
   ))
   const sortedRows = sortPurchaseReviewListRows(filteredRows, input.stockoutOnly ? 'domesticStockout' : input.sort, input.order)
+  const sortMetrics = input.stockoutOnly && input.sort === 'domesticStock'
+    ? await getPurchaseReviewOperationalMetricsBySku({ userId: input.userId, skus: sortedRows.map((row) => row.sku) })
+    : null
+  if (input.stockoutOnly) {
+    const direction = input.order === 'desc' && input.sort ? -1 : 1
+    const value = (row: PurchaseReviewListBaseItem): string | number | null => {
+      switch (input.sort) {
+        case 'productName': return row.productName
+        case 'domesticStock': return sortMetrics?.get(row.sku)?.domesticCurrentStock ?? 0
+        case 'domesticStockout': return getDomesticStockoutDays(row.rawData)
+        case 'orderProgress': return row.orderProgressLabel
+        case 'domesticInbound': {
+          const calculatedOn = row.rawData.domesticStockoutCalculatedOn
+          const label = getDomesticInboundScheduleLabel(row.rawData, row.orderProgressStage, typeof calculatedOn === 'string' ? calculatedOn : null)
+          return label === '—' ? null : label.slice(0, 10)
+        }
+        default: return priorityBySku.get(row.sku) ?? null
+      }
+    }
+    sortedRows.sort((left, right) => {
+      const a = value(left)
+      const b = value(right)
+      if (a === null || b === null) return Number(a === null) - Number(b === null)
+      return (typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b), 'ko-KR')) * direction
+    })
+  }
   const reviewRows = filteredRows.filter((row) => row.reviewStatus === 'review')
   const costRows = reviewRows.map((row) => ({
     status: row.status,
@@ -1512,7 +1561,7 @@ export async function getPurchaseReviewList(input: {
     .map((row) => row.id)
     .filter((id): id is string => Boolean(id))
   const [metricsBySku, pageRawDataRows] = await Promise.all([
-    getPurchaseReviewOperationalMetricsBySku({
+    sortMetrics ?? getPurchaseReviewOperationalMetricsBySku({
       userId: input.userId,
       skus: pageRows.map((row) => row.sku),
       targetStockMonths: input.targetStockMonths,

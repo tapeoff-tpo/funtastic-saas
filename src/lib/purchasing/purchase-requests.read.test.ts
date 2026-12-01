@@ -19,11 +19,24 @@ vi.mock('./items', async (importOriginal) => ({
   getSkuOutgoingMetrics: mocks.outgoing,
 }))
 import { getPurchaseRequests, getPurchaseReviewList } from './purchase-requests'
-import { getDomesticStockoutLabel, getPurchaseReviewReason, getRecommendationBasis } from './recommendation-basis'
+import { getDomesticInboundScheduleLabel, getDomesticStockoutLabel, getPurchaseReviewReason, getRecommendationBasis } from './recommendation-basis'
 
 beforeEach(() => vi.clearAllMocks())
 
 describe('purchase list summary reads', () => {
+  it.each([
+    [null, {}, '2026-12-22 추정 · 약 3주 뒤'],
+    ['purchase_completed', {}, '2026-12-15 추정 · 약 2주 뒤'],
+    ['inspecting', {}, '2026-12-15 추정 · 약 2주 뒤'],
+    ['china_arrived', {}, '2026-12-11 추정 · 약 10일 뒤'],
+    ['outbound_requested', {}, '2026-12-06 추정 · 약 5일 뒤'],
+    ['completed', {}, '2026-12-06 추정 · 약 5일 뒤'],
+    ['purchased', {}, '—'],
+    ['completed', { domesticInboundDate: '2026-12-04' }, '2026-12-04 예정'],
+  ])('shows the domestic inbound schedule for stage %s', (stage, rawData, expected) => {
+    expect(getDomesticInboundScheduleLabel(rawData, stage, '2026-11-30T16:00:00Z')).toBe(expected)
+  })
+
   it('keeps a historical bulk correction visible in both reasons after a review becomes zero', async () => {
     const sku = '111439-0001'
     const productName = '압스 휴대용 금욕케이스'
@@ -81,6 +94,7 @@ describe('purchase list summary reads', () => {
     { stage: 'outbound_requested', received: 0, inProgress: true },
     { stage: 'completed', received: 8, inProgress: true },
     { stage: 'completed', received: 10, inProgress: false },
+    { stage: 'purchased', received: 0, inProgress: false },
   ])('prioritizes new purchases before sooner stockouts with active residual units (%j)', async ({ stage, received, inProgress }) => {
     const sku = '101542-0001'
     const productName = 'CABOSS 미니스텝퍼'
@@ -117,6 +131,7 @@ describe('purchase list summary reads', () => {
           ? [{
             id: 'in-flight', sku: '109999-0001', status: stage, requestedQuantity: 10,
             actualPurchaseQuantity: 10, chinaReceivedQuantity: 10, rawData: { saasChinaMode: true },
+            requestDate: '2026-11-26', purchaseManagementCode: '20261126-5-3',
           }]
           : []
       const builder = {
@@ -124,7 +139,7 @@ describe('purchase list summary reads', () => {
         where: (condition: SQL) => {
           if (isOngoingStageQuery) {
             expect(new PgDialect().sqlToQuery(condition).params.slice(1)).toEqual([
-              'purchase_completed', 'inspecting', 'china_arrived', 'outbound_requested', 'completed',
+              'purchased', 'purchase_completed', 'inspecting', 'china_arrived', 'outbound_requested', 'completed',
             ])
           }
           return builder
@@ -137,6 +152,8 @@ describe('purchase list summary reads', () => {
     })
 
     const normal = await getPurchaseReviewList({ userId: 'owner' })
+    expect(normal.items.find((item) => item.sku === '109999-0001')?.orderProgressLabel)
+      .toBe(received === 10 ? '진행 발주 없음' : '발주 진행 · 발주일 2026-11-26')
     const ranked = inProgress ? ['100001-0001', '109999-0001'] : ['109999-0001', '100001-0001']
     expect(normal.items.map((item) => [item.sku, item.purchasePriorityRank])).toEqual([
       [ranked[0], 1], [ranked[1], 2], [sku, null],
@@ -144,11 +161,19 @@ describe('purchase list summary reads', () => {
     mocks.received.mockResolvedValueOnce(new Map([['in-flight', received]]))
     const { items } = await getPurchaseReviewList({ userId: 'owner', stockoutOnly: true })
     expect(items.map((item) => [item.sku, item.purchasePriorityRank])).toEqual([
-      [sku, null], ['109999-0001', inProgress ? 2 : 1], ['100001-0001', inProgress ? 1 : 2],
+      [ranked[0], 1], [ranked[1], 2], [sku, null],
     ])
-    expect(items[0]).toMatchObject({ sku, id: null, requestedQuantity: 0, reviewStatus: 'not_required' })
-    expect(getDomesticStockoutLabel(items[0].rawData)).toBe('국내 재고 당일 소진 예상 · 국내 입고일 확인 필요 (2026-11-26 계산)')
-    expect(getRecommendationBasis(items[0].rawData, items[0].purchaseReviewMetrics)?.notes.map(({ label }) => label)).toEqual([
+    mocks.received.mockResolvedValueOnce(new Map([['in-flight', received]]))
+    const descending = await getPurchaseReviewList({ userId: 'owner', stockoutOnly: true, sort: 'priority', order: 'desc' })
+    expect(descending.items.map((item) => [item.sku, item.purchasePriorityRank])).toEqual([
+      [ranked[1], 2], [ranked[0], 1], [sku, null],
+    ])
+    const byStockoutDays = await getPurchaseReviewList({ userId: 'owner', stockoutOnly: true, sort: 'domesticStockout', order: 'asc' })
+    expect(byStockoutDays.items.map((item) => item.sku)).toEqual([sku, '109999-0001', '100001-0001'])
+    const monitoring = items[2]
+    expect(monitoring).toMatchObject({ sku, id: null, requestedQuantity: 0, reviewStatus: 'not_required' })
+    expect(getDomesticStockoutLabel(monitoring.rawData)).toBe('국내 재고 당일 소진 예상 · 국내 입고일 확인 필요 (2026-11-26 계산)')
+    expect(getRecommendationBasis(monitoring.rawData, monitoring.purchaseReviewMetrics)?.notes.map(({ label }) => label)).toEqual([
       'MOQ 발주 보류 · 목표재고의 98.6% 확보 · 60% 이하에서 발주검토',
       '국내재고 부족 · 진행 중 400개 국내 입고 예정일 확인',
     ])

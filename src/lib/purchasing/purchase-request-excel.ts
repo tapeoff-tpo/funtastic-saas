@@ -104,6 +104,8 @@ export async function exportPurchaseRequestsExcel(input: {
   search?: string
   reviewStatuses?: readonly PurchaseReviewListStatus[]
   stockoutOnly?: boolean
+  sort?: string
+  order?: 'asc' | 'desc'
 }) {
   await ensurePurchasePaymentTrackingSchema()
   const exchangeRateReference = await getLatestCnyKrwReferenceRate()
@@ -113,6 +115,8 @@ export async function exportPurchaseRequestsExcel(input: {
       search: input.search,
       statuses: input.reviewStatuses,
       stockoutOnly: input.stockoutOnly,
+      sort: input.sort,
+      order: input.order,
       page: 1,
       pageSize: Number.MAX_SAFE_INTEGER,
     })
@@ -128,7 +132,7 @@ export async function exportPurchaseRequestsExcel(input: {
   const sheet = workbook.addWorksheet('발주')
 
   const exportHeaders = reviewList
-    ? [PURCHASE_REQUEST_EXCEL_HEADERS[0], '추천근거', '국내 재고 소진 예상', ...PURCHASE_REQUEST_EXCEL_HEADERS.slice(1)]
+    ? [PURCHASE_REQUEST_EXCEL_HEADERS[0], '추천근거', '국내 재고 소진 예상', '발주여부', ...PURCHASE_REQUEST_EXCEL_HEADERS.slice(1)]
     : [...PURCHASE_REQUEST_EXCEL_HEADERS]
   sheet.columns = exportHeaders.map((header) => ({
     header,
@@ -171,6 +175,7 @@ export async function exportPurchaseRequestsExcel(input: {
       ID: row.id ?? '',
       '추천근거': basisLines.join('\n'),
       '국내 재고 소진 예상': stockout ?? '',
+      ...(reviewRow ? { '발주여부': reviewRow.orderProgressLabel } : {}),
       상태: reviewRow
         ? reviewRow.reviewStatus === 'review' ? '발주검토' : '발주불필요'
         : PURCHASE_REQUEST_STATUS_LABELS[row.status],

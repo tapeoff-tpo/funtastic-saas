@@ -10,7 +10,7 @@ import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { findSavedNewProductImagesBatch } from '@/lib/new-products/catalogue-images'
 import type { ProductImageResult } from '@/lib/purchasing/product-image-catalogue'
 import { calculatePurchaseCosts } from '@/lib/purchasing/purchase-costs'
-import { getDomesticStockoutLabel, getRecommendationBasis } from '@/lib/purchasing/recommendation-basis'
+import { getDomesticInboundScheduleLabel, getDomesticStockoutDays, getRecommendationBasis } from '@/lib/purchasing/recommendation-basis'
 import { PurchaseReviewAmount, PurchaseReviewHistorySummary, PurchaseReviewPriority, PurchaseReviewReason, PurchaseReviewSalesHistory } from './purchase-review-display'
 import { isPurchaseDelayTrackingDate } from '@/lib/purchasing/purchase-delay'
 import { cleanupExpiredCompletedOutboundItems } from '@/lib/purchasing/reflected-outbound-items'
@@ -251,6 +251,7 @@ export async function PurchasingOrdersView({
     ...(showPurchaseUrlColumn ? [{ id: 'url', label: 'URL' }] : []),
     { id: 'quantity', label: isPurchaseReviewList ? '발주수량' : quantityColumn.label },
     ...(isPurchaseReviewList ? [{ id: 'domestic-stock', label: '국내 현재고' }] : []),
+    ...(isPurchaseReviewList ? [{ id: 'order-progress', label: '발주여부' }] : []),
     ...(showArrivalWarehouse ? [{ id: 'warehouse', label: '입고 창고' }] : []),
     ...(isRequestedStatus ? [{ id: 'history', label: '최근 구매 이력' }] : []),
     ...(isPurchaseReviewList ? [{ id: 'sales-history', label: '판매이력' }] : []),
@@ -310,11 +311,21 @@ export async function PurchasingOrdersView({
   if (search) excelExportParams.set('search', search)
   appendPurchaseReviewStatusParams(excelExportParams, selectedReviewStatuses)
   if (stockoutOnly) excelExportParams.set('reviewTab', 'stockout')
+  if (stockoutOnly && sort) {
+    excelExportParams.set('sort', sort)
+    excelExportParams.set('order', order)
+  }
   const excelExportHref = `/api/purchasing/purchase-requests/export?${excelExportParams.toString()}`
-  const reviewTabHref = (tab: 'all' | 'stockout', targetPage = 1) => {
+  const reviewTabHref = (tab: 'all' | 'stockout', targetPage = 1, column = sort, direction = order) => {
     const query = new URLSearchParams()
+    if (tab === 'stockout' && column) {
+      query.set('sort', column)
+      query.set('order', direction)
+    }
     if (search) query.set('search', search)
     if (tab === 'stockout') query.set('reviewTab', tab)
+    appendPurchaseReviewStatusParams(query, parsePurchaseReviewStatuses(params.reviewStatus))
+    query.set('showRecommendationBasis', showRecommendationBasis ? '1' : '0')
     if (pageSize !== 50) query.set('pageSize', String(pageSize))
     if (targetPage > 1) query.set('page', String(targetPage))
     return query.size ? `${basePath}?${query}` : basePath
@@ -335,6 +346,7 @@ export async function PurchasingOrdersView({
   const searchControls = (
     <form className="flex w-full min-w-0 items-center gap-2 md:w-auto" action={basePath}>
           {stockoutOnly && <input type="hidden" name="reviewTab" value="stockout" />}
+          {stockoutOnly && sort ? <><input type="hidden" name="sort" value={sort} /><input type="hidden" name="order" value={order} /></> : null}
           {selectedStatus ? <input type="hidden" name="status" value={selectedStatus} /> : null}
           {selectedOutboundDates.map((date) => <input key={date} type="hidden" name="outboundDate" value={date} />)}
           {selectedReviewStatuses.map((reviewStatus) => (
@@ -427,7 +439,7 @@ export async function PurchasingOrdersView({
             </div>
           </details>
         ) : null}
-        {showRecommendationGenerator && dataFreshness ? (
+        {showRecommendationGenerator && dataFreshness && !stockoutOnly ? (
           <div className="ml-auto border-l pl-4 text-xs leading-5 text-muted-foreground">
             <div className="font-medium text-foreground">
               추천계산: {formatKstTimestamp(dataFreshness.recommendationCalculatedAt)}
@@ -589,6 +601,7 @@ export async function PurchasingOrdersView({
         <nav aria-label="발주검토 보기" className="flex flex-wrap gap-2">
           {(['all', 'stockout'] as const).map((tab) => {
             const active = (tab === 'stockout') === stockoutOnly
+            const tabLabel = tab === 'stockout' ? '품절 예상 품목' : '전체 발주검토'
             return (
               <Link
                 key={tab}
@@ -596,7 +609,7 @@ export async function PurchasingOrdersView({
                 aria-current={active ? 'page' : undefined}
                 className={`rounded-md border px-3 py-2 text-sm font-medium ${active ? 'border-foreground bg-foreground text-background' : 'bg-background hover:bg-muted'}`}
               >
-                {tab === 'stockout' ? '국내 재고 소진 예상' : '전체 발주검토'}
+                {tabLabel}
               </Link>
             )
           })}
@@ -606,43 +619,75 @@ export async function PurchasingOrdersView({
       {stockoutOnly ? (
         <section className="min-w-0 rounded-md border bg-background">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
-            <span className="text-sm text-muted-foreground">총 {total.toLocaleString('ko-KR')}건</span>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
+              <span>총 {total.toLocaleString('ko-KR')}건</span>
+              {dataFreshness?.recommendationCalculatedAt ? (
+                <span>계산 기준 {formatKstTimestamp(dataFreshness.recommendationCalculatedAt)}</span>
+              ) : null}
+            </div>
             <a href={excelExportHref} className="rounded-md border px-3 py-1.5 text-sm font-medium hover:bg-muted">엑셀 다운로드</a>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="bg-muted/60 text-xs text-muted-foreground">
                 <tr>
-                  <th scope="col" className="px-3 py-2">상품</th>
-                  <th scope="col" className="whitespace-nowrap px-3 py-2 text-right">국내재고</th>
-                  <th scope="col" className="px-3 py-2">국내 재고 소진 예상</th>
-                  <th scope="col" className="px-3 py-2">발주 우선순위</th>
+                  {[
+                    ['productName', '상품'],
+                    ['domesticStock', '국내재고'],
+                    ['domesticStockout', '국내 재고 소진 예상일'],
+                    ['orderProgress', '발주여부'],
+                    ['domesticInbound', '국내 입고 예정일'],
+                    ['priority', '발주 우선순위'],
+                  ].map(([column, label]) => {
+                    const active = (sort ?? 'priority') === column
+                    const direction = sort ? order : 'asc'
+                    const next = active && direction === 'asc' ? 'desc' : 'asc'
+                    return (
+                      <th key={column} scope="col" aria-sort={active ? direction === 'asc' ? 'ascending' : 'descending' : undefined}
+                        className={`whitespace-nowrap px-3 py-2 ${column === 'domesticStock' || column === 'domesticStockout' ? 'text-right' : ''}`}>
+                        <Link href={reviewTabHref('stockout', 1, column, next)} className="hover:text-foreground">
+                          {label} <span aria-hidden="true">{active ? direction === 'asc' ? '↑' : '↓' : '↕'}</span>
+                        </Link>
+                      </th>
+                    )
+                  })}
                 </tr>
               </thead>
               <tbody>
-                {items.map((item) => (
-                  <tr key={item.sku} className="border-t align-middle">
-                    <td className="px-3 py-2">
-                      <div data-no-translate className="font-medium">{item.productName}</div>
-                      <div data-no-translate className="text-xs text-muted-foreground">{item.sku}{item.optionName ? ` · ${item.optionName}` : ''}</div>
-                    </td>
-                    <td className="px-3 py-2 text-right tabular-nums">{formatNumber(item.purchaseReviewMetrics?.domesticCurrentStock)}</td>
-                    <td className="min-w-48 px-3 py-2 font-medium text-amber-800">{getDomesticStockoutLabel(item.rawData)}</td>
-                    <td className="whitespace-nowrap px-3 py-2">
-                      {'purchasePriorityRank' in item && item.purchasePriorityRank !== null
-                        ? <span className="font-medium">{item.purchasePriorityRank}순위 · {formatNumber(item.requestedQuantity)}개</span>
-                        : <span className="text-muted-foreground">입고 일정 확인</span>}
-                    </td>
-                  </tr>
-                ))}
+                {items.map((item) => {
+                  const stockoutDays = getDomesticStockoutDays(item.rawData)
+                  return (
+                    <tr key={item.sku} className="border-t align-middle">
+                      <td className="px-3 py-2">
+                        <div data-no-translate className="font-medium">{item.productName}</div>
+                        <div data-no-translate className="text-xs text-muted-foreground">{item.sku}{item.optionName ? ` · ${item.optionName}` : ''}</div>
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums">{formatNumber(item.purchaseReviewMetrics?.domesticCurrentStock)}</td>
+                      <td className="whitespace-nowrap px-3 py-2 text-right font-medium tabular-nums text-amber-800">
+                        {stockoutDays === null ? '—' : `${stockoutDays}일`}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2">{'orderProgressLabel' in item ? item.orderProgressLabel : '—'}</td>
+                      <td className="whitespace-nowrap px-3 py-2 tabular-nums">
+                        {'orderProgressStage' in item
+                          ? getDomesticInboundScheduleLabel(item.rawData, item.orderProgressStage, dataFreshness?.recommendationCalculatedAt ?? null)
+                          : '—'}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2">
+                        {'purchasePriorityRank' in item && item.purchasePriorityRank !== null
+                          ? <span className="font-medium">{item.purchasePriorityRank}순위 · {formatNumber(item.requestedQuantity)}개</span>
+                          : <span className="text-muted-foreground">—</span>}
+                      </td>
+                    </tr>
+                  )
+                })}
                 {items.length === 0 && (
-                  <tr><td colSpan={4} className="px-3 py-8 text-center text-muted-foreground">조건에 맞는 국내 재고 소진 예상 품목이 없습니다.</td></tr>
+                  <tr><td colSpan={6} className="px-3 py-8 text-center text-muted-foreground">조건에 맞는 품절 예상 품목이 없습니다.</td></tr>
                 )}
               </tbody>
             </table>
           </div>
           {totalPages > 1 && (
-            <nav aria-label="소진 예상 페이지" className="flex items-center justify-end gap-3 border-t px-3 py-2 text-sm">
+            <nav aria-label="품절 예상 품목 페이지" className="flex items-center justify-end gap-3 border-t px-3 py-2 text-sm">
               {page > 1 && <Link href={reviewTabHref('stockout', page - 1)} className="rounded-md border px-3 py-1 hover:bg-muted">이전</Link>}
               <span className="tabular-nums">{page} / {totalPages}</span>
               {page < totalPages && <Link href={reviewTabHref('stockout', page + 1)} className="rounded-md border px-3 py-1 hover:bg-muted">다음</Link>}
@@ -703,6 +748,7 @@ export async function PurchasingOrdersView({
                     <SortHeader label={isPurchaseReviewList ? '발주수량' : quantityColumn.label} column="requestedQuantity" {...sortHeaderProps} align="center" />
                   </th>
                   {isPurchaseReviewList ? <th data-purchase-column="domestic-stock" className="whitespace-nowrap px-3 py-2 text-center font-medium">국내 현재고</th> : null}
+                  {isPurchaseReviewList ? <th data-purchase-column="order-progress" className="whitespace-nowrap px-3 py-2 font-medium">발주여부</th> : null}
                   {showArrivalWarehouse && <th data-purchase-column="warehouse" className="min-w-36 whitespace-nowrap px-3 py-2 text-center font-medium">입고 창고</th>}
                   {isRequestedStatus ? <th data-purchase-column="history" className="min-w-[176px] px-3 py-2 text-center font-medium">최근 구매 이력</th> : null}
                   {isPurchaseReviewList ? <th data-purchase-column="sales-history" className="px-3 py-2 text-center font-medium">판매이력</th> : null}
@@ -942,6 +988,11 @@ export async function PurchasingOrdersView({
                       {isPurchaseReviewList ? (
                         <td data-purchase-column="domestic-stock" className="whitespace-nowrap px-3 py-2 text-center tabular-nums align-middle">
                           {formatNumber(item.purchaseReviewMetrics?.domesticCurrentStock)}
+                        </td>
+                      ) : null}
+                      {isPurchaseReviewList ? (
+                        <td data-purchase-column="order-progress" className="whitespace-nowrap px-3 py-2 align-middle">
+                          {'orderProgressLabel' in item ? item.orderProgressLabel : '—'}
                         </td>
                       ) : null}
                       {showArrivalWarehouse && <td data-purchase-column="warehouse" className="whitespace-nowrap px-3 py-2 text-center align-middle">

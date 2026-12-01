@@ -34,6 +34,7 @@ vi.mock('./purchase-requests', () => ({
       return {
         id: typeof row.id === 'string' ? row.id : null,
         reviewStatus: Number(row.requestedQuantity ?? 0) > 0 ? 'review' : 'not_required',
+        orderProgressLabel: typeof row.orderProgressLabel === 'string' ? row.orderProgressLabel : '진행 발주 없음',
         status: 'requested',
         sku: String(row.sku ?? ''),
         productName: String(row.productName ?? ''),
@@ -139,6 +140,7 @@ describe('exportPurchaseRequestsExcel', () => {
   it('발주검토 다운로드 B열에 화면과 같은 추천근거를 넣고 ID를 유지한다', async () => {
     mocks.rows = [{
       id: 'review-id', status: 'requested', sku: '100001-0001', productName: '테스트', requestedQuantity: 20,
+      orderProgressLabel: '발주 진행 · 발주일 2026-11-26',
       rawData: {
         source: 'auto_purchase_recommendation', targetStockQuantity: 128, stockCoverageMonths: 0.8,
         salesTrend: 'increasing', effectiveMonthlyOutgoing: 65.5,
@@ -163,6 +165,8 @@ describe('exportPurchaseRequestsExcel', () => {
     expect(sheet.getCell('C1').value).toBe('국내 재고 소진 예상')
     expect(sheet.getCell('C2').value).toBe('국내 재고 2일 후 소진 예상 · 국내 입고까지 5일 공백')
     expect(sheet.getCell('C2').alignment.wrapText).toBe(true)
+    expect(sheet.getCell('D1').value).toBe('발주여부')
+    expect(sheet.getCell('D2').value).toBe('발주 진행 · 발주일 2026-11-26')
     expect(sheet.getCell('A2').value).toBe('review-id')
     const basis = String(sheet.getCell('B2').value)
     expect(basis).not.toContain('소진 예상')

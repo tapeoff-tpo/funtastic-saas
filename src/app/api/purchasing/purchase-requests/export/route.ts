@@ -26,6 +26,8 @@ export async function GET(request: NextRequest) {
     search,
     reviewStatuses,
     stockoutOnly,
+    sort: stockoutOnly ? params.get('sort') ?? undefined : undefined,
+    order: params.get('order') === 'desc' ? 'desc' : 'asc',
   })
   const date = new Date().toISOString().slice(0, 10).replaceAll('-', '')
   const name = stockoutOnly ? '국내재고소진예상' : overdueOnly ? '구매입고지연' : status ? `발주_${status}` : '발주전체'

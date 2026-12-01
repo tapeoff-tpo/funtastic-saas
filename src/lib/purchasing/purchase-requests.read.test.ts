@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
 
@@ -22,19 +22,21 @@ import { getPurchaseRequests, getPurchaseReviewList } from './purchase-requests'
 import { getDomesticInboundScheduleLabel, getDomesticStockoutLabel, getPurchaseReviewReason, getRecommendationBasis } from './recommendation-basis'
 
 beforeEach(() => vi.clearAllMocks())
+afterEach(() => vi.useRealTimers())
 
 describe('purchase list summary reads', () => {
   it.each([
-    [null, {}, '2026-12-22 추정 · 약 3주 뒤'],
-    ['purchase_completed', {}, '2026-12-15 추정 · 약 2주 뒤'],
-    ['inspecting', {}, '2026-12-15 추정 · 약 2주 뒤'],
-    ['china_arrived', {}, '2026-12-11 추정 · 약 10일 뒤'],
-    ['outbound_requested', {}, '2026-12-06 추정 · 약 5일 뒤'],
-    ['completed', {}, '2026-12-06 추정 · 약 5일 뒤'],
-    ['purchased', {}, '—'],
-    ['completed', { domesticInboundDate: '2026-12-04' }, '2026-12-04 예정'],
-  ])('shows the domestic inbound schedule for stage %s', (stage, rawData, expected) => {
-    expect(getDomesticInboundScheduleLabel(rawData, stage, '2026-11-30T16:00:00Z')).toBe(expected)
+    [null, {}, null, '없음'],
+    ['completed', { domesticInboundDate: '2026-12-04' }, null, '없음'],
+    ['purchase_completed', {}, '2026-11-26', '2026-12-15 추정 · 약 2주 뒤'],
+    ['inspecting', {}, '2026-11-26', '2026-12-15 추정 · 약 2주 뒤'],
+    ['china_arrived', {}, '2026-11-26', '2026-12-11 추정 · 약 10일 뒤'],
+    ['outbound_requested', {}, '2026-11-26', '2026-12-06 추정 · 약 5일 뒤'],
+    ['completed', {}, '2026-11-26', '2026-12-06 추정 · 약 5일 뒤'],
+    ['purchased', {}, '2026-11-26', '—'],
+    ['completed', { domesticInboundDate: '2026-12-04' }, '2026-11-26', '2026-12-04 예정'],
+  ])('shows the domestic inbound schedule for stage %s', (stage, rawData, recentOrderDate, expected) => {
+    expect(getDomesticInboundScheduleLabel(rawData, stage, '2026-11-30T16:00:00Z', recentOrderDate)).toBe(expected)
   })
 
   it('keeps a historical bulk correction visible in both reasons after a review becomes zero', async () => {
@@ -95,7 +97,11 @@ describe('purchase list summary reads', () => {
     { stage: 'completed', received: 8, inProgress: true },
     { stage: 'completed', received: 10, inProgress: false },
     { stage: 'purchased', received: 0, inProgress: false },
-  ])('prioritizes new purchases before sooner stockouts with active residual units (%j)', async ({ stage, received, inProgress }) => {
+    { stage: 'purchased', received: 0, inProgress: false, orderDate: '2026-11-03' },
+    { stage: 'purchase_completed', received: 0, inProgress: true, orderDate: '2026-11-02', hideDate: true },
+  ])('prioritizes new purchases before sooner stockouts with active residual units (%j)', async ({ stage, received, inProgress, orderDate = '2026-11-26', hideDate = false }) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-01T03:00:00Z'))
     const sku = '101542-0001'
     const productName = 'CABOSS 미니스텝퍼'
     mocks.received.mockResolvedValueOnce(new Map([['in-flight', received]]))
@@ -131,7 +137,7 @@ describe('purchase list summary reads', () => {
           ? [{
             id: 'in-flight', sku: '109999-0001', status: stage, requestedQuantity: 10,
             actualPurchaseQuantity: 10, chinaReceivedQuantity: 10, rawData: { saasChinaMode: true },
-            requestDate: '2026-11-26', purchaseManagementCode: '20261126-5-3',
+            requestDate: orderDate, purchaseManagementCode: `${orderDate.replaceAll('-', '')}-5-3`,
           }]
           : []
       const builder = {
@@ -153,7 +159,7 @@ describe('purchase list summary reads', () => {
 
     const normal = await getPurchaseReviewList({ userId: 'owner' })
     expect(normal.items.find((item) => item.sku === '109999-0001')?.orderProgressLabel)
-      .toBe(received === 10 ? '진행 발주 없음' : '발주 진행 · 발주일 2026-11-26')
+      .toBe(received === 10 || hideDate ? '진행 발주 없음' : `발주 진행 · 발주일 ${orderDate}`)
     const ranked = inProgress ? ['100001-0001', '109999-0001'] : ['109999-0001', '100001-0001']
     expect(normal.items.map((item) => [item.sku, item.purchasePriorityRank])).toEqual([
       [ranked[0], 1], [ranked[1], 2], [sku, null],

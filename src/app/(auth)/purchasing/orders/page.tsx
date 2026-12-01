@@ -668,8 +668,8 @@ export async function PurchasingOrdersView({
                       </td>
                       <td className="whitespace-nowrap px-3 py-2">{'orderProgressLabel' in item ? item.orderProgressLabel : '—'}</td>
                       <td className="whitespace-nowrap px-3 py-2 tabular-nums">
-                        {'orderProgressStage' in item
-                          ? getDomesticInboundScheduleLabel(item.rawData, item.orderProgressStage, dataFreshness?.recommendationCalculatedAt ?? null)
+                        {'orderProgressStage' in item && 'recentOrderDate' in item
+                          ? getDomesticInboundScheduleLabel(item.rawData, item.orderProgressStage, dataFreshness?.recommendationCalculatedAt ?? null, item.recentOrderDate)
                           : '—'}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2">

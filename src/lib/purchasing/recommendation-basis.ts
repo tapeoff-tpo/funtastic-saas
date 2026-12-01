@@ -4,7 +4,6 @@ import { getPurchaseStockCoverageMonths } from './purchase-urgency'
 type Note = { label: string; className: string }
 
 const domesticInboundEstimateByStage: Record<string, { days: number; duration: string }> = {
-  no_order: { days: 21, duration: '3주' },
   purchase_completed: { days: 14, duration: '2주' },
   inspecting: { days: 14, duration: '2주' },
   china_arrived: { days: 10, duration: '10일' },
@@ -16,14 +15,16 @@ export function getDomesticInboundScheduleLabel(
   rawData: Record<string, unknown>,
   orderStage: string | null,
   calculatedAt: string | null,
+  recentOrderDate: string | null,
 ) {
+  if (!recentOrderDate) return '없음'
   const scheduled = rawData.domesticInboundDate
   const calculatedOn = rawData.domesticStockoutCalculatedOn
   const reference = typeof calculatedOn === 'string' ? calculatedOn : calculatedAt
   const base = reference ? Date.parse(reference) : Number.NaN
   const seoulOffset = 9 * 60 * 60 * 1000
   if (typeof scheduled === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(scheduled)) return `${scheduled} 예정`
-  const estimate = domesticInboundEstimateByStage[orderStage ?? 'no_order']
+  const estimate = orderStage ? domesticInboundEstimateByStage[orderStage] : null
   if (!estimate || !Number.isFinite(base)) return '—'
   const estimated = new Date(base + seoulOffset + estimate.days * 86_400_000).toISOString().slice(0, 10)
   return `${estimated} 추정 · 약 ${estimate.duration} 뒤`

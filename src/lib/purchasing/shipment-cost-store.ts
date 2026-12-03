@@ -1,3 +1,4 @@
+import { lockExistingShipmentForDocument } from './shipment-document-lifecycle'
 import { sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import type { calculateShipmentCost } from './shipment-cost'
@@ -13,6 +14,7 @@ export async function confirmShipmentCost(entry: {
   result: ReturnType<typeof calculateShipmentCost>
 }) {
   return db.transaction(async (tx) => {
+    await lockExistingShipmentForDocument(tx, entry)
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('shipment_landed_costs'))`)
     await tx.execute(sql`
       CREATE TABLE IF NOT EXISTS shipment_landed_costs (

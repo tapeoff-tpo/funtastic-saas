@@ -1,3 +1,4 @@
+import { lockExistingShipmentForDocument } from './shipment-document-lifecycle'
 import { randomUUID } from 'node:crypto'
 import { sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
@@ -53,14 +54,17 @@ export async function publishInboundPost(input: {
   const quantity = input.detail.boxItems.reduce((sum, line) => sum + Math.max(0, line.quantity), 0)
   if (!quantity) throw new Error('포장된 상품이 없어 입고리스트를 게시할 수 없습니다.')
   await ensureTable()
-  const id = randomUUID()
-  const [post] = await db.execute<InboundPostSummary>(sql`
-    INSERT INTO purchasing_inbound_posts (id,user_id,shipment_id,actor_id,title,expected_date,received_date,note,quantity,search_text,detail)
-    VALUES (${id},${input.userId},${input.shipmentId},${input.actorId},${input.title},${input.expectedDate},${input.receivedDate},${input.note},${quantity},${inboundSearchText(input.detail,input.title,'')},${JSON.stringify(input.detail)}::jsonb)
-    ON CONFLICT (user_id,shipment_id) DO NOTHING RETURNING ${columns}`)
-  if (post) return { post, created: true }
-  const [existing] = await db.execute<InboundPostSummary>(sql`SELECT ${columns} FROM purchasing_inbound_posts WHERE user_id=${input.userId} AND shipment_id=${input.shipmentId}`)
-  return { post: existing, created: false }
+  return db.transaction(async (tx) => {
+    await lockExistingShipmentForDocument(tx, input)
+    const id = randomUUID()
+    const [post] = await tx.execute<InboundPostSummary>(sql`
+      INSERT INTO purchasing_inbound_posts (id,user_id,shipment_id,actor_id,title,expected_date,received_date,note,quantity,search_text,detail)
+      VALUES (${id},${input.userId},${input.shipmentId},${input.actorId},${input.title},${input.expectedDate},${input.receivedDate},${input.note},${quantity},${inboundSearchText(input.detail,input.title,'')},${JSON.stringify(input.detail)}::jsonb)
+      ON CONFLICT (user_id,shipment_id) DO NOTHING RETURNING ${columns}`)
+    if (post) return { post, created: true }
+    const [existing] = await tx.execute<InboundPostSummary>(sql`SELECT ${columns} FROM purchasing_inbound_posts WHERE user_id=${input.userId} AND shipment_id=${input.shipmentId}`)
+    return { post: existing, created: false }
+  })
 }
 export async function updateInboundDates(input: { userId: string; actorId: string; id: string; revision: number; expectedDate: string; receivedDate: string | null; note?: string; freightKrw?: number | null; memoName?: string; isAdmin?: boolean }) {
   if (!await exists()) return null

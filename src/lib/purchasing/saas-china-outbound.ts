@@ -1,3 +1,4 @@
+import { deleteUnconfirmedShipmentDocuments, lockSaasChinaOutboundWorkspace } from './shipment-document-lifecycle'
 import { normalizeChinaPalletNumber } from './china-pallet-number'
 import { randomUUID } from 'node:crypto'
 import { createChinaOutboundSchemaInitializer } from './china-outbound-schema'
@@ -3658,6 +3659,8 @@ export async function deleteChinaOutboundShipment(input: { userId: string; creat
       throw new Error('출고완료 작업은 재고 차감 이력 때문에 삭제할 수 없습니다.')
     }
 
+    await deleteUnconfirmedShipmentDocuments(tx, input)
+
     // Cancelled work has already released reservations. A draft/packing/ready
     // work item must release first, before its child rows can be removed.
     if (shipment.status !== 'cancelled') {
@@ -4958,10 +4961,6 @@ async function insertSaasChinaInventoryMovement(
   input: typeof saasChinaInventoryMovements.$inferInsert,
 ) {
   await tx.insert(saasChinaInventoryMovements).values(input)
-}
-
-async function lockSaasChinaOutboundWorkspace(tx: DbTransaction, userId: string) {
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`saas-china-outbound:${userId}`}))`)
 }
 
 async function ensureSaasChinaOutboundWarehouseCatalog(

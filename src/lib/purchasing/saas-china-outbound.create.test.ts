@@ -58,7 +58,7 @@ function queryRows(rows: Row[], condition: SQL) {
 
 function makeTransaction() {
   const tx = {
-    execute: vi.fn().mockResolvedValue(undefined),
+    execute: vi.fn().mockResolvedValue([]),
     select: vi.fn().mockImplementation(() => ({
       from: (table: unknown) => ({
         where: (condition: SQL) => {
@@ -728,6 +728,38 @@ describe('createChinaOutboundShipment', () => {
     expect(tx.delete).not.toHaveBeenCalled()
     expect(tx.update).not.toHaveBeenCalled()
     expect(movements).toEqual([])
+  })
+
+  it('preserves the shipment and its reservations when its cost is confirmed', async () => {
+    const tx = makeTransaction()
+    tx.execute.mockImplementation(async (query: SQL) => {
+      const { sql } = dialect.sqlToQuery(query)
+      if (sql.includes('to_regclass')) return [{ costs: true, drafts: true, posts: true }]
+      if (sql.includes('FROM shipment_landed_costs')) return [{ '?column?': 1 }]
+      return []
+    })
+    mocks.transaction.mockImplementation((callback) => callback(tx))
+
+    await expect(deleteChinaOutboundShipment({ userId: workspaceUserId, createdBy: 'admin', shipmentId: 'existing-shipment' }))
+      .rejects.toThrow('원가를 확정한 출고작업은 삭제할 수 없습니다.')
+    expect(tx.delete).not.toHaveBeenCalled()
+    expect(tx.update).not.toHaveBeenCalled()
+    expect(shipments).toHaveLength(1)
+  })
+
+  it('removes unconfirmed shipment drafts and inbound posts under the workspace scope', async () => {
+    shipments[0]!.status = 'cancelled'
+    const tx = makeTransaction()
+    tx.execute.mockImplementation(async (query: SQL) =>
+      dialect.sqlToQuery(query).sql.includes('to_regclass') ? [{ costs: true, drafts: true, posts: true }] : [])
+    mocks.transaction.mockImplementation((callback) => callback(tx))
+
+    await deleteChinaOutboundShipment({ userId: workspaceUserId, createdBy: 'admin', shipmentId: 'existing-shipment' })
+    const deletes = tx.execute.mock.calls.map(([query]) => dialect.sqlToQuery(query)).filter(({ sql }) => sql.includes('DELETE FROM'))
+    expect(deletes.map(({ sql }) => sql.match(/DELETE FROM (\w+)/)?.[1]))
+      .toEqual(['shipment_import_document_drafts', 'purchasing_inbound_posts'])
+    for (const { params } of deletes) expect(params).toEqual([workspaceUserId, 'existing-shipment'])
+    expect(shipments).toEqual([])
   })
 
   it('deletes cancelled work without releasing reservations a second time', async () => {

@@ -492,7 +492,7 @@ function ShipmentSelector({ shipments, selectedShipment, showCreate, outboundWar
     guard.requestConfirmation({
       title: '선택한 출고작업 삭제',
       description: <>
-        <span className="block">선택한 출고작업의 예약 재고를 해제하고 박스·파렛트·적재 기록을 삭제합니다. 삭제 후에는 되돌릴 수 없습니다.</span>
+        <span className="block">선택한 출고작업의 예약 재고를 해제하고 박스·파렛트·적재 기록, 무역서류 초안과 게시한 입고리스트를 함께 삭제합니다. 삭제 후에는 되돌릴 수 없습니다.</span>
         <ul className="mt-3 max-h-40 list-disc space-y-1 overflow-y-auto pl-5">
           {targets.map((shipment) => <li key={shipment.id} data-no-translate>{shipmentDisplayName(shipment)} · {shipment.shipmentNo}</li>)}
         </ul>
@@ -575,7 +575,7 @@ function ShipmentSelector({ shipments, selectedShipment, showCreate, outboundWar
     if (!selectedShipment || !canDeleteShipment(selectedShipment.status) || isPending || guard.busy) return
     guard.requestConfirmation({
       title: '출고작업 삭제',
-      description: '이 출고작업을 삭제할까요? 예약 재고와 박스·파렛트·적재 기록도 함께 삭제되며 되돌릴 수 없습니다.',
+      description: '이 출고작업을 삭제할까요? 예약 재고가 해제되고 박스·파렛트·적재 기록, 무역서류 초안과 게시한 입고리스트가 함께 삭제됩니다. 삭제 후에는 되돌릴 수 없습니다.',
       confirmLabel: '삭제',
       destructive: true,
       onConfirm: () => guard.requestNavigation(() => {

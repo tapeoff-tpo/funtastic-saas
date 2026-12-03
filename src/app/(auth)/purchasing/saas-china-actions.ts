@@ -545,6 +545,9 @@ export async function deleteChinaOutboundShipmentAction(input: unknown): Promise
     const value = z.object({ shipmentId }).parse(input)
     const actor = await getActor()
     await deleteChinaOutboundShipment({ ...value, ...actor })
+    revalidatePath('/purchasing/shipment-costs')
+    revalidatePath('/purchasing/import-documents')
+    revalidatePath('/purchasing/inbound-board')
     revalidateSaasChinaPaths()
   })
 }

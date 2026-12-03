@@ -1,3 +1,4 @@
+import { lockExistingShipmentForDocument } from './shipment-document-lifecycle'
 import { sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import type { ImportDocumentDraft } from './china-import-editing'
@@ -23,18 +24,21 @@ export async function getImportDocumentDraft(userId: string, shipmentId: string)
 }
 export async function saveImportDocumentDraft(input: { userId: string; shipmentId: string; actorId: string; snapshot: string; inputs: ImportDocumentDraft; revision: number }) {
   await ensureDraftTable()
-  // A shared document may be open on another computer. Never silently replace
-  // a newer save made by another operator.
-  if (input.revision === 0) {
-    const [saved] = await db.execute<{ revision: number }>(sql`
-      INSERT INTO shipment_import_document_drafts (user_id, shipment_id, actor_id, snapshot, inputs)
-      VALUES (${input.userId}, ${input.shipmentId}, ${input.actorId}, ${input.snapshot}, ${JSON.stringify(input.inputs)}::jsonb)
-      ON CONFLICT (user_id, shipment_id) DO NOTHING RETURNING revision`)
-    return saved ?? null
-  }
-  const [updated] = await db.execute<{ revision: number }>(sql`
-    UPDATE shipment_import_document_drafts SET actor_id=${input.actorId}, snapshot=${input.snapshot}, inputs=${JSON.stringify(input.inputs)}::jsonb,
-      revision=revision+1, updated_at=now()
-    WHERE user_id=${input.userId} AND shipment_id=${input.shipmentId} AND revision=${input.revision} RETURNING revision`)
-  return updated ?? null
+  return db.transaction(async (tx) => {
+    await lockExistingShipmentForDocument(tx, input)
+    // A shared document may be open on another computer. Never silently replace
+    // a newer save made by another operator.
+    if (input.revision === 0) {
+      const [saved] = await tx.execute<{ revision: number }>(sql`
+        INSERT INTO shipment_import_document_drafts (user_id, shipment_id, actor_id, snapshot, inputs)
+        VALUES (${input.userId}, ${input.shipmentId}, ${input.actorId}, ${input.snapshot}, ${JSON.stringify(input.inputs)}::jsonb)
+        ON CONFLICT (user_id, shipment_id) DO NOTHING RETURNING revision`)
+      return saved ?? null
+    }
+    const [updated] = await tx.execute<{ revision: number }>(sql`
+      UPDATE shipment_import_document_drafts SET actor_id=${input.actorId}, snapshot=${input.snapshot}, inputs=${JSON.stringify(input.inputs)}::jsonb,
+        revision=revision+1, updated_at=now()
+      WHERE user_id=${input.userId} AND shipment_id=${input.shipmentId} AND revision=${input.revision} RETURNING revision`)
+    return updated ?? null
+  })
 }

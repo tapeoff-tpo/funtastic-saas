@@ -70,11 +70,11 @@ it('shows box volume and reconciles mixed-box weights without double counting', 
   const workbook = new ExcelJS.Workbook()
   await workbook.xlsx.load(await exportKoreaShippingDocument(source) as unknown as ExcelJS.Buffer)
   for (const sheet of workbook.worksheets) {
-    expect(sheet.getCell('L3').value).toBeCloseTo(0.045)
-    expect(sheet.getCell('L6').result).toBeCloseTo(0.063)
-    expect(sheet.getCell('M3').value).toBe(9)
-    expect(sheet.getCell('M4').value).toBe(3)
-    expect(sheet.getCell('M6').value).toMatchObject({ result: 17 })
+    expect(sheet.getCell('L3').value).toBeCloseTo(0.27)
+    expect(sheet.getCell('L6').result).toBeCloseTo(0.363)
+    expect(sheet.getCell('M3').value).toBe(12.75)
+    expect(sheet.getCell('M4').value).toBe(4.25)
+    expect(sheet.getCell('M6').value).toMatchObject({ result: 22 })
     expect(sheet.pageSetup.printArea).toContain('M6')
   }
 })
@@ -87,12 +87,29 @@ it('renders CBM and whole-number weights without changing underlying weight prec
   await workbook.xlsx.load(buffer as unknown as ExcelJS.Buffer)
   const sheet = workbook.worksheets[0]
   expect(sheet.getCell('L3').value).toBeGreaterThan(0)
-  expect(sheet.getCell('M3').value).toBe(9.25875)
-  expect((sheet.getCell('M6').value as ExcelJS.CellFormulaValue).result).toBeCloseTo(12.345, 6)
+  expect(sheet.getCell('M3').value).toBe(13.00875)
+  expect((sheet.getCell('M6').value as ExcelJS.CellFormulaValue).result).toBeCloseTo(17.345, 6)
   const { renderChinaImportPreview } = await import('./china-import-preview')
   const html = await renderChinaImportPreview(buffer)
   expect(html).not.toContain('박스</td>')
   expect(html).not.toContain('9.258')
-  expect(html).toMatch(/>9<\/td>/)
-  expect(html).toMatch(/>12<\/td>/)
+  expect(html).toMatch(/>13<\/td>/)
+  expect(html).toMatch(/>17<\/td>/)
+})
+
+it('applies saved totals separately to each pallet and leaves loose cartons untouched', () => {
+  const source: ImportDocumentDetail = {
+    ...detail,
+    pallets: [{ ...detail.pallets[0], manualCbm: 0.6, tareWeightKg: 0 }, { id: 'q', palletNo: '2' }],
+    boxes: [
+      { ...detail.boxes[0], manualCbm: 0.1, grossWeightKg: 12 },
+      { ...detail.boxes[1], manualCbm: 0.02, grossWeightKg: 5 },
+      { id: 'd', boxNo: '3', palletId: 'q', status: 'open', manualCbm: 0.2, grossWeightKg: 8 },
+    ],
+    boxItems: [...detail.boxItems, { id: 'new', boxId: 'd', shipmentItemId: 'a', quantity: 1 }],
+  }
+  const rows = koreaShippingRows(source, 'box')
+  expect(rows.find((row) => row.pallet === '1' && row.sku === '100-0001')).toMatchObject({ cbm: 0.45, weight: 9 })
+  expect(rows.find((row) => row.pallet === '2')).toMatchObject({ cbm: 0.5, weight: 13 })
+  expect(rows.find((row) => row.pallet === 'BOX')).toMatchObject({ cbm: 0.02, weight: 5 })
 })

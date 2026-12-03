@@ -25,11 +25,6 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
-  const items = new Map(packing.items.map((item) => [item.id, item.sku]))
-  const mixedBoxes = packing.boxes.flatMap((box) => {
-    const lines = packing.boxItems.filter((line) => line.boxId === box.id)
-    return lines.length > 1 ? [{ box, lines }] : []
-  })
   function calculate(formElement: HTMLFormElement) {
     setError('')
     setPreview(undefined)
@@ -38,9 +33,6 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
       const inputs = {
         charges: Number(form.get('charges')), vat: Number(form.get('vat')), exchangeRate: Number(form.get('rate')),
         prices: Object.fromEntries(Object.entries(prices).filter(([, amount]) => amount.trim()).map(([id, amount]) => [id, Number(amount)])),
-        mixedBoxCbm: Object.fromEntries(mixedBoxes.flatMap(({ lines }) =>
-          lines.map((line) => [line.id, Number(form.get(`cbm-${line.id}`))]),
-        )),
       }
       const result = calculateShipmentCost(packing, inputs)
       const billedCbm = Number(form.get('billedCbm')) || null
@@ -118,12 +110,6 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
           </label>
         )}
       </div>
-      {mixedBoxes.map(({ box, lines }) => <fieldset key={box.id} className="flex flex-wrap gap-2 rounded border p-2">
-        <legend className="px-1 text-sm">{box.boxNo} 혼적 박스 · SKU별 합산 부피 (CBM)</legend>
-        {lines.map((line) => <label className="grid gap-1 text-xs" key={line.id}>{items.get(line.shipmentItemId)} · {line.quantity}개
-          <input name={`cbm-${line.id}`} type="number" required min="0.000001" step="any" className="w-32 rounded border bg-background p-1" />
-        </label>)}
-      </fieldset>)}
       <button type="submit" className="rounded bg-primary px-3 py-2 text-sm text-primary-foreground">원가 미리 계산</button>
     </form>
     {error && <p role="alert" className="text-sm text-red-700">{error}</p>}

@@ -52,7 +52,7 @@ describe('import document export route', () => {
   })
   it('recalculates on the server and records the confirmed cost under the workspace owner', async () => {
     const snapshot = (await (await GET(new Request('http://localhost'), context())).json()).snapshot
-    const inputs = { charges: 2538506, vat: 1136460, exchangeRate: 200, prices: {}, mixedBoxCbm: {} }
+    const inputs = { charges: 2538506, vat: 1136460, exchangeRate: 200, prices: {} }
     const result = { distributable: 1402046, rows: [{ sku: 'SKU-A', unitCost: 4000 }] }
     const body = { intent: 'confirm-cost', snapshot, bl: 'BL-01', date: '2026-10-19', inputs }
     mocks.calculate.mockReturnValue(result)

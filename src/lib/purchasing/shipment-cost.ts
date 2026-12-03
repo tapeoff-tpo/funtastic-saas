@@ -3,9 +3,9 @@ import { calculateChinaOutboundBoxCbm } from './china-outbound-dimensions'
 
 export function calculateShipmentCost(
   detail: ImportDocumentDetail,
-  inputs: { charges: number; vat: number; exchangeRate: number; prices: Record<string, number>; mixedBoxCbm: Record<string, number> },
+  inputs: { charges: number; vat: number; exchangeRate: number; prices: Record<string, number> },
 ) {
-  const { charges, vat, exchangeRate, prices, mixedBoxCbm } = inputs
+  const { charges, vat, exchangeRate, prices } = inputs
   if (![charges, vat].every((value) => Number.isSafeInteger(value) && value >= 0) || vat > charges
     || !Number.isFinite(exchangeRate) || exchangeRate <= 0) throw new Error('청구액, 공제 부가세, 환율을 확인해주세요.')
   const totals = new Map(detail.items.map((item) => [item.id, { sku: item.sku, name: item.productName, quantity: 0, cbm: 0, goods: 0 }]))
@@ -15,16 +15,17 @@ export function calculateShipmentCost(
     if (!allocations.length) continue
     const boxCbm = calculateChinaOutboundBoxCbm(box)
     if (!boxCbm) throw new Error(`${box.boxNo} 박스 규격을 입력해주세요.`)
-    const weights = allocations.map((line) => allocations.length === 1 ? 1 : mixedBoxCbm[line.id])
-    if (weights.some((value) => !Number.isFinite(value) || value <= 0)) {
-      throw new Error(`${box.boxNo} 혼적 박스의 SKU별 부피를 입력해주세요.`)
-    }
-    const sum = weights.reduce((a, b) => a + b, 0)
-    for (const [index, line] of allocations.entries()) {
+    const linesPerSku = new Map<string, number>()
+    for (const line of allocations) {
       const item = totals.get(line.shipmentItemId)
       if (!item) throw new Error('박스와 품목 연결을 확인해주세요.')
+      linesPerSku.set(item.sku, (linesPerSku.get(item.sku) ?? 0) + 1)
+    }
+    const cbmPerSku = boxCbm / linesPerSku.size
+    for (const line of allocations) {
+      const item = totals.get(line.shipmentItemId)!
       item.quantity += line.quantity
-      const cbm = boxCbm * weights[index] / sum
+      const cbm = cbmPerSku / linesPerSku.get(item.sku)!
       if (box.palletId) {
         const lines = palletBoxes.get(box.palletId) ?? []
         lines.push({ itemId: line.shipmentItemId, cbm })

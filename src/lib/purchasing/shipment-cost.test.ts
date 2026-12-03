@@ -19,20 +19,30 @@ const packing: ImportDocumentDetail = {
     { id: 'b2', boxId: 'loose', shipmentItemId: 'b', quantity: 2 },
   ],
 }
-const input = { charges: 2538506, vat: 1136460, exchangeRate: 200, prices: { a: 10, b: 20 }, mixedBoxCbm: { a1: 3, b1: 1 } }
+const input = { charges: 2538506, vat: 1136460, exchangeRate: 200, prices: { a: 10, b: 20 } }
 
 describe('shipment landed costs', () => {
   it('counts outer pallets and loose boxes once and reconciles every won after VAT', () => {
     const result = calculateShipmentCost(packing, input)
     expect(result.cbm).toBe(2)
     expect(result.distributable).toBe(1402046)
-    expect(result.rows.map((row) => row.cbm)).toEqual([1.125, 0.875])
+    expect(result.rows.map((row) => row.cbm)).toEqual([0.75, 1.25])
     expect(result.rows.reduce((sum, row) => sum + row.allocated, 0)).toBe(1402046)
     expect(result.rows[0].unitCost).toBe((20000 + result.rows[0].allocated) / 10)
   })
 
-  it('requires mixed-box weights and the loaded pallet measurements', () => {
-    expect(() => calculateShipmentCost(packing, { ...input, mixedBoxCbm: {} })).toThrow('혼적 박스')
+  it('keeps the same volume per SKU when one SKU appears on multiple lines in a box', () => {
+    const [first, ...remaining] = packing.boxItems
+    const boxItems = [
+      { ...first, quantity: 3 },
+      { ...first, id: 'a2', quantity: 7 },
+      ...remaining,
+    ]
+    const result = calculateShipmentCost({ ...packing, boxItems }, input)
+    expect(result.rows.map((row) => row.cbm)).toEqual([0.75, 1.25])
+  })
+
+  it('requires the loaded pallet measurements', () => {
     expect(() => calculateShipmentCost({ ...packing, pallets: [] }, input)).toThrow('실측 규격')
   })
 })

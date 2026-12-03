@@ -50,7 +50,6 @@ const costSchema = z.object({
     charges: z.number().int().nonnegative(), vat: z.number().int().nonnegative(),
     exchangeRate: z.number().positive(),
     prices: z.record(z.string().uuid(), z.number().nonnegative()),
-    mixedBoxCbm: z.record(z.string().uuid(), z.number().positive()),
   }),
 })
 type Context = { params: Promise<{ shipmentId: string }> }

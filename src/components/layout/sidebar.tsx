@@ -156,8 +156,6 @@ export const navSections: NavSection[] = [
       { href: '/purchasing/china-shipments', label: '중국출고', icon: Truck },
       { href: '/purchasing/import-documents', label: '무역서류', icon: FileSpreadsheet },
       { href: '/purchasing/shipment-costs', label: '원가계산', icon: FileSpreadsheet },
-      { href: '/purchasing/inbound-board', label: '게시판', icon: ClipboardList },
-      { href: '/outbound-reflection', label: '출고반영', icon: FileSpreadsheet },
     ],
   },
   {
@@ -197,6 +195,8 @@ export const navSections: NavSection[] = [
     id: 'operations',
     title: '운영',
     items: [
+      { href: '/purchasing/inbound-board', label: '게시판', icon: ClipboardList },
+      { href: '/outbound-reflection', label: '출고반영', icon: FileSpreadsheet },
       { href: '/operations/ai-accounts', label: 'AI 계정공유', icon: Bot },
       { href: '/purchasing/quotes', label: '견적서', icon: FileSpreadsheet },
       { href: '/operations/clients', label: '거래처 정보', icon: Users },

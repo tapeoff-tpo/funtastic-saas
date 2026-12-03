@@ -1,11 +1,10 @@
 'use client'
 
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ImageIcon } from 'lucide-react'
 import type { ProductImageResult } from '@/lib/purchasing/product-image-catalogue'
 import { createProductImageLoader, type ProductImageLoader, type ProductImageReference } from '@/lib/purchasing/product-image-loader'
 
-export function PurchasingProductImageButton({ productName, imageData, compact = false, ...reference }: ProductImageReference & { productName: string; imageData?: ProductImageResult; compact?: boolean }) {
+export function PurchasingProductImageButton({ productName, imageData, ...reference }: ProductImageReference & { productName: string; imageData?: ProductImageResult }) {
   const [open, setOpen] = useState(false)
   const { purchaseItemId, shipmentItemId } = reference
   const loader = useMemo(() => createProductImageLoader(purchaseItemId ? { purchaseItemId } : { shipmentItemId: shipmentItemId! }, imageData), [purchaseItemId, shipmentItemId, imageData])
@@ -23,9 +22,9 @@ export function PurchasingProductImageButton({ productName, imageData, compact =
     observer.observe(buttonRef.current)
     return () => observer.disconnect()
   }, [loader, imageData])
-  return <><button ref={buttonRef} type="button" title="상품 이미지 보기" aria-label={compact ? `${productName} 상품 이미지 보기` : undefined} className={compact ? 'shrink-0 rounded-md border p-1 text-muted-foreground hover:bg-muted' : 'max-w-full text-left font-medium text-blue-700 underline-offset-2 hover:underline'}
+  return <><button ref={buttonRef} type="button" title="상품 이미지 보기" className="max-w-full text-left font-medium text-blue-700 underline-offset-2 hover:underline"
     onPointerEnter={() => { cancelHover(); hoverTimer.current = setTimeout(warm, 100) }} onPointerLeave={cancelHover}
-    onFocus={warm} onPointerDown={warm} onClick={() => { cancelHover(); setOpen(true) }}>{compact ? <ImageIcon aria-hidden="true" className="size-4" /> : <span data-no-translate>{productName}</span>}</button>
+    onFocus={warm} onPointerDown={warm} onClick={() => { cancelHover(); setOpen(true) }}><span data-no-translate>{productName}</span></button>
     {open && <ProductImageDialog key={purchaseItemId ?? shipmentItemId} loader={loader} productName={productName} onClose={() => setOpen(false)} />}</>
 }
 

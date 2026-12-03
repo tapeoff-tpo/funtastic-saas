@@ -8,7 +8,7 @@ beforeAll(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-it('loads only the product management quality PDFs when the product name is clicked', async () => {
+it('loads only the product management quality PDFs when the PDF button is clicked', async () => {
   const attachment = { id: 'first', fileName: '첫 라벨.pdf', source: 'attachment', kind: 'quality', contentType: 'application/pdf' }
   const fetcher = vi.fn(async () => Response.json({ files: [
     { ...attachment, id: 'upload', source: 'upload' },
@@ -21,7 +21,9 @@ it('loads only the product management quality PDFs when the product name is clic
 
   render(<PurchaseQualityPdfButton id="purchase-id" productName="다용도 수납장" />)
   expect(fetcher).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByRole('button', { name: '다용도 수납장' }))
+  const button = screen.getByRole('button', { name: '다용도 수납장 품질표시 PDF 보기' })
+  expect(button).toHaveTextContent(/^PDF$/)
+  fireEvent.click(button)
   expect(fetcher).toHaveBeenCalledWith('/api/purchasing/purchase-requests/purchase-id/inspection/labels', expect.objectContaining({ signal: expect.any(AbortSignal) }))
   expect(await screen.findByTitle('첫 라벨.pdf')).toHaveAttribute('src', expect.stringContaining('file=first&source=attachment'))
   const picker = screen.getByLabelText('품질표시 PDF 선택')
@@ -33,6 +35,6 @@ it('loads only the product management quality PDFs when the product name is clic
 it('shows an empty state when product management has no registered PDF', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ files: [] })))
   render(<PurchaseQualityPdfButton id="purchase-id" productName="다용도 수납장" />)
-  fireEvent.click(screen.getByRole('button', { name: '다용도 수납장' }))
+  fireEvent.click(screen.getByRole('button', { name: '다용도 수납장 품질표시 PDF 보기' }))
   expect(await screen.findByText('상품관리에 등록된 품질표시 PDF가 없습니다.')).toBeVisible()
 })

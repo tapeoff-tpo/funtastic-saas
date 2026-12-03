@@ -41,7 +41,6 @@ import { Button } from '@/components/ui/button'
 import { PurchaseOrderRetentionCleanup } from '../purchase-order-retention-cleanup'
 import { PurchaseInspectionButton } from './purchase-inspection-dialog'
 import { PurchaseQualityPdfButton } from './purchase-quality-pdf'
-import { PurchasingProductImageButton } from '@/components/purchasing-product-image'
 import { PurchaseInspectionQuantityDisplay } from './purchase-inspection-quantity-display'
 import { PurchaseInspectionIssueButton } from './purchase-inspection-issues'
 import { PurchasePriceComparisonFields } from './purchase-price-comparison-fields'
@@ -952,14 +951,7 @@ export async function PurchasingOrdersView({
                         ) : null}
                       </td>
                       <td data-purchase-column="product" className="px-3 py-2 align-middle">
-                        {isMainOrders && item.id ? (
-                          <div className="flex min-w-0 items-center gap-2">
-                            <PurchaseQualityPdfButton id={item.id} productName={item.productName} />
-                            {['purchase_completed', 'inspecting', 'china_arrived'].includes(item.status) ? (
-                              <PurchasingProductImageButton purchaseItemId={item.id} productName={item.productName} imageData={productImages[item.id]} compact />
-                            ) : null}
-                          </div>
-                        ) : item.id && ['purchase_completed', 'inspecting', 'china_arrived'].includes(item.status)
+                        {item.id && ['purchase_completed', 'inspecting', 'china_arrived'].includes(item.status)
                           ? <PurchaseInspectionButton id={item.id} productName={item.productName} imageData={productImages[item.id]} mode="image" />
                           : <div data-no-translate className="truncate font-medium" title={item.productName}>{item.productName}</div>}
                         <div data-no-translate className="truncate text-xs text-muted-foreground" title={`${item.sku}${item.optionName ? ` · ${item.optionName}` : ''}`}>
@@ -968,20 +960,23 @@ export async function PurchasingOrdersView({
                       </td>
                       {showPurchaseUrlColumn ? (
                         <td data-purchase-column="url" className="px-2 py-2 text-center align-middle">
-                          {purchaseUrlHref ? (
-                            <a
-                              href={purchaseUrlHref}
-                              target="_blank"
-                              rel="noreferrer"
-                              title={item.purchaseUrl ?? undefined}
-                              className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium text-blue-700 hover:bg-blue-50"
-                            >
-                              URL
-                              <ExternalLink className="size-3" />
-                            </a>
-                          ) : (
-                            <span className="text-xs text-muted-foreground">-</span>
-                          )}
+                          <div className="inline-flex items-center justify-center gap-1 whitespace-nowrap">
+                            {purchaseUrlHref ? (
+                              <a
+                                href={purchaseUrlHref}
+                                target="_blank"
+                                rel="noreferrer"
+                                title={item.purchaseUrl ?? undefined}
+                                className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium text-blue-700 hover:bg-blue-50"
+                              >
+                                URL
+                                <ExternalLink className="size-3" />
+                              </a>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">-</span>
+                            )}
+                            {isMainOrders && item.id ? <PurchaseQualityPdfButton id={item.id} productName={item.productName} /> : null}
+                          </div>
                           {item.id ? <PurchaseUrlMatchField id={item.id} orderNumber={item.supplierOrderNumber}
                             productName={item.productName} rawData={item.rawData} /> : null}
                         </td>

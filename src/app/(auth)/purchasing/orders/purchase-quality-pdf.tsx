@@ -7,9 +7,9 @@ export function PurchaseQualityPdfButton({ id, productName }: { id: string; prod
   const [open, setOpen] = useState(false)
   return <>
     <button type="button" aria-haspopup="dialog" data-no-translate
-      title="품질표시 등록 PDF 보기"
-      className="min-w-0 truncate text-left font-medium text-blue-700 underline-offset-2 hover:underline"
-      onClick={() => setOpen(true)}>{productName}</button>
+      aria-label={`${productName} 품질표시 PDF 보기`} title="품질표시 등록 PDF 보기"
+      className="inline-flex h-7 items-center rounded-md border px-2 text-xs font-medium text-blue-700 hover:bg-blue-50"
+      onClick={() => setOpen(true)}>PDF</button>
     {open && <PurchaseQualityPdfDialog id={id} productName={productName} onClose={() => setOpen(false)} />}
   </>
 }

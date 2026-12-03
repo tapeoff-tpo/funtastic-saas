@@ -15,7 +15,7 @@ const ImportDocumentTable = memo(function ImportDocumentTable({ html, zoom }: { 
   return <div style={{ zoom, fontFamily: 'Dotum, Arial, sans-serif' }} dangerouslySetInnerHTML={{ __html: html.slice(html.indexOf('<table'), html.lastIndexOf('</table>') + 8) }} />
 })
 
-export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'document' }: { shipmentId: string; onDirtyChange: (dirty: boolean) => void; mode?: 'document' | 'cost' }) {
+export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'document' }: { shipmentId: string; onDirtyChange?: (dirty: boolean) => void; mode?: 'document' | 'cost' }) {
   const [merges, setMerges] = useState<Array<{ source: string; target: string }>>([])
   const [mergeChoice, setMergeChoice] = useState<{ source: string; target: string } | null>(null)
   const dragProduct = useRef<string | null>(null)
@@ -79,7 +79,7 @@ export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'docume
       setUnsaved(false)
       setSaveNotice(next.savedDocument ? (next.savedDocument.snapshot === next.snapshot ? '저장된 문서를 불러왔습니다.' : '저장된 문서정보를 불러왔습니다. 변경된 출고자료의 수량·규격을 확인해주세요.') : '')
       setData(next)
-      onDirtyChange(false)
+      onDirtyChange?.(false)
     } catch (cause) {
       if (!signal?.aborted) setError(cause instanceof Error ? cause.message : '인보이스·패킹리스트 정보를 불러오지 못했습니다.')
     } finally {
@@ -124,7 +124,7 @@ export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'docume
     if (!key || target.value === target.defaultValue) return
     const value = target.value
     for (const input of event.currentTarget.querySelectorAll<HTMLInputElement>('input[data-edit-key]')) if (input.dataset.editKey === key) { input.value = value; input.defaultValue = value }
-    setUnsaved(true); setSaveNotice(''); onDirtyChange(true)
+    setUnsaved(true); setSaveNotice(''); onDirtyChange?.(true)
     const product = key.match(/^product:(.+):(englishName|unitPriceCny|hsCode)$/)
     if (product) {
       setItems((current) => {
@@ -162,13 +162,13 @@ export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'docume
     if (!mergeChoice) return
     const source = target === mergeChoice.target ? mergeChoice.source : mergeChoice.target
     setMerges((current) => [...current, { source, target }])
-    setUnsaved(true); onDirtyChange(true); setMergeChoice(null)
+    setUnsaved(true); onDirtyChange?.(true); setMergeChoice(null)
   }
   async function saveDocument() {
     const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...JSON.parse(payload), intent: 'save-document', revision }) })
     const result = await response.json()
     if (!response.ok) throw new Error(result.error || '문서를 저장하지 못했습니다.')
-    setRevision(result.revision); setUnsaved(false); onDirtyChange(false); setSaveNotice('저장되었습니다.')
+    setRevision(result.revision); setUnsaved(false); onDirtyChange?.(false); setSaveNotice('저장되었습니다.')
   }
   async function save() {
     if (!data || busy) return
@@ -213,7 +213,7 @@ export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'docume
       {!data && !busy ? <button type="button" onClick={() => void load()} className="rounded border px-3 py-2">다시 확인 / 重试</button> : null}
       {data && <section aria-label="인보이스·패킹리스트 미리보기" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-semibold">INVOICE · PACKING LIST</h2><div role="group" aria-label="문서 양식" className="my-2 flex gap-4">{(['ssj', 'tapeoff'] as const).map((value) => <label key={value} className="flex items-center gap-2 text-sm"><input type="radio" name="import-template" value={value} checked={template === value} disabled={busy} onChange={() => { setPreviewHtml(''); setTemplate(value) }} />{value.toUpperCase()}용</label>)}</div><p className="text-xs text-muted-foreground">{template === 'tapeoff' ? 'TAPEOFF: 기준 단가 × 1.3 (현지 수수료 포함) · Measurement에 검역 문구 표시. 단가 수정은 SSJ용에서 하세요.' : 'SSJ: 기존 기준 단가 사용'}</p><p className="text-xs text-muted-foreground">파란 칸을 클릭해 수정 후 저장하세요. 수량·박스번호·합계는 자동 계산됩니다.</p></div><div className="flex items-center gap-2"><label className="text-xs">확대 <select aria-label="문서 미리보기 배율" value={previewZoom} onChange={(event) => setPreviewZoom(event.target.value)} className="rounded border bg-background px-2 py-2">{[['0.5', '50%'], ['0.65', '65%'], ['0.8', '80%'], ['1', '100%']].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><button type="button" disabled={busy} onClick={() => void save()} className="inline-flex items-center gap-2 rounded border px-3 py-2 text-sm disabled:opacity-50"><Save className="size-4" />{busy ? '처리 중…' : '저장'}</button><button type="button" disabled={busy || previewBusy} onClick={() => void download()} className="inline-flex items-center gap-2 rounded bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50"><Download className="size-4" />엑셀 다운로드</button></div></div>
-        {template === 'tapeoff' && <div className="flex items-center gap-3 text-xs"><span>상품 행을 다른 행으로 드래그하면 기준 상품을 선택해 합칠 수 있습니다.</span>{merges.length > 0 && <button type="button" className="rounded border px-2 py-1" onClick={() => { setMerges([]); setUnsaved(true); onDirtyChange(true) }}>병합 {merges.length}건 모두 해제</button>}</div>}
+        {template === 'tapeoff' && <div className="flex items-center gap-3 text-xs"><span>상품 행을 다른 행으로 드래그하면 기준 상품을 선택해 합칠 수 있습니다.</span>{merges.length > 0 && <button type="button" className="rounded border px-2 py-1" onClick={() => { setMerges([]); setUnsaved(true); onDirtyChange?.(true) }}>병합 {merges.length}건 모두 해제</button>}</div>}
         {mergeChoice && <div role="dialog" aria-modal="true" aria-label="병합 기준 상품 선택" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40"><div className="max-w-xl space-y-4 rounded-lg bg-background p-5 shadow-xl"><h3 className="font-semibold">어느 상품을 기준으로 합칠까요?</h3><p className="text-sm">선택한 상품의 이름·단가를 유지합니다. 수량·무게는 합산하고 금액은 기준 단가로 다시 계산합니다. 원본 출고 품목은 유지됩니다.</p><div className="flex gap-2">{[mergeChoice.target, mergeChoice.source].map((code) => <button key={code} type="button" className="rounded border px-3 py-2 text-sm" onClick={() => confirmMerge(code)}>{code} · {data.items.find((item) => importDocumentProductCode(item.sku) === code)?.productName ?? code} 기준<span className="mt-1 block text-xs text-muted-foreground">{mergeSummary(code)}</span></button>)}</div><button type="button" className="text-sm underline" onClick={() => setMergeChoice(null)}>취소</button></div></div>}
         {previewBusy && <p role="status" className="text-sm text-muted-foreground">양식 미리보기 불러오는 중…</p>}
         {previewError && <p role="alert" className="text-sm text-red-700">{previewError}</p>}
@@ -225,13 +225,14 @@ export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'docume
 
       </section>}
     </section>}
+    {mode === 'cost' && data?.costPacking && <ShipmentCostPanel key={data.snapshot} packing={data.costPacking} url={url} snapshot={data.snapshot}
+      prices={Object.fromEntries(Object.entries(items).map(([id, value]) => [id, value.unitPriceCny]))} />}
     {mode === 'cost' && <section aria-label="회차 원가 상품 단가" className="space-y-3 rounded-lg border bg-background p-4">
       {busy && !data && <p>회차 원가 정보를 불러오는 중…</p>}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {!data && !busy && <button type="button" onClick={() => void load()} className="rounded border px-3 py-2">다시 확인</button>}
-      {data && <><h2 className="font-semibold">상품 매입단가 (CNY)</h2><div className="max-h-64 overflow-auto rounded border"><table className="w-full text-left text-sm"><thead className="sticky top-0 bg-muted"><tr>{['품목코드', '상품명 / 옵션', '수량', '매입단가(CNY)'].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead><tbody>{data.items.map((item) => <tr key={item.id} className="border-t"><td className="p-2">{item.sku}</td><td className="p-2">{item.productName} {item.optionName}</td><td className="p-2">{item.quantity}</td><td className="p-2"><input aria-label={`${item.sku} 원가 계산 단가`} type="number" min="0" step="any" className={inputClass} value={items[item.id]?.unitPriceCny ?? ''} onChange={(event) => { onDirtyChange(true); setItems((current) => ({ ...current, [item.id]: { ...current[item.id], unitPriceCny: event.target.value } })) }} /></td></tr>)}</tbody></table></div></>}
+      {data && <><h2 className="font-semibold">상품 매입단가 (CNY)</h2><div className="max-h-64 overflow-auto rounded border"><table className="w-full text-left text-sm"><thead className="sticky top-0 bg-muted"><tr>{['품목코드', '상품명 / 옵션', '수량', '매입단가(CNY)'].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead><tbody>{data.items.map((item) => <tr key={item.id} className="border-t"><td className="p-2">{item.sku}</td><td className="p-2">{item.productName} {item.optionName}</td><td className="p-2">{item.quantity}</td><td className="p-2"><input aria-label={`${item.sku} 원가 계산 단가`} type="number" min="0" step="any" className={inputClass} value={items[item.id]?.unitPriceCny ?? ''} onChange={(event) => { onDirtyChange?.(true); setItems((current) => ({ ...current, [item.id]: { ...current[item.id], unitPriceCny: event.target.value } })) }} /></td></tr>)}</tbody></table></div></>}
     </section>}
-    {mode === 'cost' && data?.costPacking && <ShipmentCostPanel key={data.snapshot} packing={data.costPacking} url={url} snapshot={data.snapshot}
-      prices={Object.fromEntries(Object.entries(items).map(([id, value]) => [id, value.unitPriceCny]))} />}
+
   </div>
 }

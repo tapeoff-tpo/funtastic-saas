@@ -1,12 +1,13 @@
 import type { Metadata } from 'next'
+import Link from 'next/link'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { listChinaOutboundShipments } from '@/lib/purchasing/saas-china-outbound'
-import { ImportDocumentsWorkspace } from '../import-documents/import-documents-workspace'
+import { ImportDocumentEditor } from '../import-documents/import-document-editor'
 
 export const metadata: Metadata = { title: '원가계산' }
 
-export default async function ImportDocumentsPage({
+export default async function ShipmentCostsPage({
   searchParams,
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>
@@ -20,20 +21,30 @@ export default async function ImportDocumentsPage({
 
   return <div className="min-w-0 space-y-4">
     <h1 className="text-2xl font-semibold">원가계산</h1>
-    <ImportDocumentsWorkspace
-      mode="cost"
-      key={selected?.id ?? 'none'}
-      selectedShipmentId={selected?.id ?? ''}
-      invalidSelection={Boolean(selectedId && !selected)}
-      shipments={shipments.map((shipment) => ({
-        id: shipment.id,
-        label: [
-          shipment.displayName || shipment.shipmentNo,
-          shipment.displayName ? shipment.shipmentNo : null,
-          shipment.plannedOutboundDate,
-          shipment.destinationName,
-        ].filter(Boolean).join(' · '),
-      }))}
-    />
+    {selected ? <>
+      <Link href="/purchasing/shipment-costs" className="inline-flex text-sm underline">출고 목록으로</Link>
+      <div className="rounded-lg border bg-background p-4">
+        <h2 className="font-semibold">{selected.displayName || selected.shipmentNo}</h2>
+        <p className="mt-1 text-sm text-muted-foreground">{[selected.shipmentNo, selected.plannedOutboundDate, selected.destinationName].filter(Boolean).join(' · ')}</p>
+      </div>
+      <ImportDocumentEditor key={selected.id} mode="cost" shipmentId={selected.id} />
+    </> : <>
+      {selectedId && <p role="alert" className="text-sm text-red-700">출고작업을 찾을 수 없습니다.</p>}
+      <section aria-label="출고 건 목록" className="overflow-hidden rounded-lg border bg-background">
+        {shipments.length === 0 ? <p className="p-5 text-sm text-muted-foreground">등록된 중국출고 요청이 없습니다.</p> :
+          <ul className="divide-y">
+            {shipments.map((shipment) => <li key={shipment.id}>
+              <Link href={`/purchasing/shipment-costs?shipment=${encodeURIComponent(shipment.id)}`}
+                className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 hover:bg-muted">
+                <span className="font-medium">{shipment.displayName || shipment.shipmentNo}</span>
+                <span className="text-sm text-muted-foreground">{[
+                  shipment.displayName ? shipment.shipmentNo : null,
+                  shipment.plannedOutboundDate, shipment.destinationName,
+                ].filter(Boolean).join(' · ')}</span>
+              </Link>
+            </li>)}
+          </ul>}
+      </section>
+    </>}
   </div>
 }

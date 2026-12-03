@@ -16,6 +16,8 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
 }) {
   const costForm = useRef<HTMLFormElement>(null)
   const [invoice, setInvoice] = useState<Invoice | null>(null)
+  const [bl, setBl] = useState('')
+  const [date, setDate] = useState('')
   const [uploading, setUploading] = useState(false)
   const [preview, setPreview] = useState<{ result: ReturnType<typeof calculateShipmentCost>; inputs: Parameters<typeof calculateShipmentCost>[1]; prices: string; billedCbm: number | null }>()
   const priceSnapshot = JSON.stringify(prices)
@@ -67,6 +69,8 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
         const input = fields.elements.namedItem(name)
         if (input instanceof HTMLInputElement) input.value = String(value)
       }
+      setBl((value) => !value || value === invoice?.bl ? nextInvoice.bl : value)
+      setDate((value) => !value || value === invoice?.date ? nextInvoice.date : value)
       setInvoice(nextInvoice)
       setSaved(false)
       calculate(fields)
@@ -79,6 +83,7 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
 
   return <section className="space-y-3 rounded-lg border bg-background p-4">
     <h2 className="font-semibold">회차 원가 계산</h2>
+    <div className="grid gap-3 sm:grid-cols-3">
     <label className="inline-flex flex-wrap items-center gap-2 text-sm font-medium">
       남화해운 청구서 PDF
       <input type="file" accept="application/pdf,.pdf" disabled={uploading || saving}
@@ -88,6 +93,15 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
           if (file) void uploadInvoice(file)
         }} />
     </label>
+      <label className="grid gap-1 text-sm">B/L 번호
+        <input value={bl} onChange={(event) => setBl(event.target.value)} maxLength={500}
+          required form="confirm-shipment-cost" className="rounded border bg-background p-2" />
+      </label>
+      <label className="grid gap-1 text-sm">원가 기준일
+        <input value={date} onChange={(event) => setDate(event.target.value)} type="date"
+          required form="confirm-shipment-cost" className="rounded border bg-background p-2" />
+      </label>
+    </div>
     {uploading && <p role="status" className="text-sm">청구서를 읽는 중…</p>}
     {invoice && <p className="text-sm text-muted-foreground">
       청구서 {invoice.invoiceNo} · B/L {invoice.bl}
@@ -126,17 +140,16 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
         </tr>)}</tbody>
       </table></div>
       {saved ? <p role="status" className="text-sm">회차 원가를 확정했습니다. 품목리스트에서 확인할 수 있습니다.</p> :
-        <form key={invoice?.invoiceNo} className="flex flex-wrap items-end gap-2" onSubmit={async (event) => {
+        <form id="confirm-shipment-cost" className="flex flex-wrap items-end gap-2" onSubmit={async (event) => {
           event.preventDefault()
           if (!preview || saving || uploading) return
-          const form = new FormData(event.currentTarget)
           setSaving(true)
           setError('')
           try {
             const response = await fetch(url, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ intent: 'confirm-cost', snapshot, bl: form.get('bl'), date: form.get('date'), inputs: preview.inputs }),
+              body: JSON.stringify({ intent: 'confirm-cost', snapshot, bl, date, inputs: preview.inputs }),
             })
             if (!response.ok) throw new Error((await response.json()).error || '회차 원가를 저장하지 못했습니다.')
             setSaved(true)
@@ -146,8 +159,6 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
             setSaving(false)
           }
         }}>
-          <label className="grid gap-1 text-sm">B/L 번호<input name="bl" defaultValue={invoice?.bl} required maxLength={500} className="rounded border bg-background p-2" /></label>
-          <label className="grid gap-1 text-sm">원가 기준일<input name="date" type="date" defaultValue={invoice?.date} required className="rounded border bg-background p-2" /></label>
           <button type="submit" disabled={saving || uploading} className="rounded bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50">회차 원가 확정</button>
         </form>}
 

@@ -14,10 +14,7 @@
   min-width: 1080px;
   table-layout: fixed;
 }
-.nameColumn { width: 26%; }
-.emailColumn { width: 240px; }
-.accountColumn { width: 160px; }
-.actionsColumn { width: 72px; }
+.table col { width: calc(100% / 7); }
 .table.table th,
 .table.table td {
   padding: 0.7rem 0.5rem;

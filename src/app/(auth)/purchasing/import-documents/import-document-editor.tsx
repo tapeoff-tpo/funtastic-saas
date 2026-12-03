@@ -35,7 +35,7 @@ export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'docume
   const [previewError, setPreviewError] = useState('')
   const [previewBusy, setPreviewBusy] = useState(false)
   const [error, setError] = useState('')
-  const url = `/api/purchasing/china-shipments/${encodeURIComponent(shipmentId)}/import-documents`
+  const url = `/api/purchasing/china-shipments/${encodeURIComponent(shipmentId)}/import-documents${mode === 'cost' ? '?mode=cost' : ''}`
 
   const load = useCallback(async (signal?: AbortSignal) => {
     setBusy(true)

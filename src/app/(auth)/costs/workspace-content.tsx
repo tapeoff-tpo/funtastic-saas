@@ -24,7 +24,7 @@ export default async function CostsPage({
   if (!user) return null
 
   const access = await getUserMenuAccess(user.id, user)
-  const canCalculateShipmentCost = access && canUseMenu(access, '/purchasing/import-documents')
+  const canCalculateShipmentCost = access && canUseMenu(access, '/purchasing/shipment-costs')
   const userId = await getWorkspaceUserId(user.id)
   const { items, total } = await getPurchasingItems({
     userId,
@@ -46,7 +46,7 @@ export default async function CostsPage({
 
   return (
     <div className="space-y-4">
-      {canCalculateShipmentCost && <div className="flex justify-end"><Link href="/purchasing/import-documents/costs" className="rounded-md border bg-background px-3 py-2 text-sm">회차 원가 계산</Link></div>}
+      {canCalculateShipmentCost && <div className="flex justify-end"><Link href="/purchasing/shipment-costs" className="rounded-md border bg-background px-3 py-2 text-sm">회차 원가 계산</Link></div>}
       <CostsPageClient
         headers={ESA009M_HEADERS}
         rows={items.map((item) => ({

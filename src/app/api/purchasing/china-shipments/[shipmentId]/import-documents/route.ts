@@ -55,11 +55,12 @@ const costSchema = z.object({
 })
 type Context = { params: Promise<{ shipmentId: string }> }
 
-async function load(context: Context) {
+async function load(context: Context, costMode: boolean) {
   const user = await getCurrentUser()
   if (!user || user.mustChangePassword) return { response: NextResponse.json({ error: '인증이 필요합니다.' }, { status: 401 }) }
   const access = await getUserMenuAccess(user.id, user)
-  if (!access || !['/purchasing/china-shipments', '/purchasing/import-documents'].some((menu) => canUseMenu(access, menu))) {
+  const menus = costMode ? ['/purchasing/shipment-costs'] : ['/purchasing/china-shipments', '/purchasing/import-documents']
+  if (!access || !menus.some((menu) => canUseMenu(access, menu))) {
     return { response: NextResponse.json({ error: '인보이스·패킹리스트를 사용할 권한이 없습니다.' }, { status: 403 }) }
   }
   const { shipmentId } = await context.params
@@ -75,10 +76,11 @@ async function load(context: Context) {
 
 export async function GET(_request: Request, context: Context) {
   try {
-    const loaded = await load(context)
-    if (loaded.response) return loaded.response
     const query = new URL(_request.url).searchParams
-    if (query.get('document') === 'korea') {
+    const costMode = query.get('mode') === 'cost'
+    const loaded = await load(context, costMode)
+    if (loaded.response) return loaded.response
+    if (!costMode && query.get('document') === 'korea') {
       const locations = await getPurchasingItemLocationsBySku(loaded.userId, loaded.detail.items.map((item) => item.sku))
       const detail = { ...loaded.detail, items: loaded.detail.items.map((item) => ({ ...item, location: locations.get(item.sku) || item.location || '' })) }
       const buffer = await exportKoreaShippingDocument(detail, query.get('group') === 'box' ? 'box' : 'pallet')
@@ -86,7 +88,7 @@ export async function GET(_request: Request, context: Context) {
       return new NextResponse(new Uint8Array(buffer), { headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(loaded.prepared.shipmentNo + '_한국출고서류.xlsx')}`, 'Cache-Control': 'private, no-store' } })
     }
     const { shipmentId } = await context.params
-    const savedDocument = await getImportDocumentDraft(loaded.userId, shipmentId)
+    const savedDocument = costMode ? null : await getImportDocumentDraft(loaded.userId, shipmentId)
     return NextResponse.json({ ...loaded.prepared, savedDocument, snapshot: loaded.snapshot, costPacking: { shipment: loaded.detail.shipment, items: loaded.detail.items, boxes: loaded.detail.boxes, pallets: loaded.detail.pallets, boxItems: loaded.detail.boxItems } }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (error) {
     console.error('China import document preparation:', error)
@@ -96,7 +98,8 @@ export async function GET(_request: Request, context: Context) {
 
 export async function POST(request: Request, context: Context) {
   try {
-    const loaded = await load(context)
+    const costMode = new URL(request.url).searchParams.get('mode') === 'cost'
+    const loaded = await load(context, costMode)
     if (loaded.response) return loaded.response
     if (request.headers.get('content-type')?.startsWith('multipart/form-data')) {
       const form = await request.formData().catch(() => null)
@@ -124,6 +127,7 @@ export async function POST(request: Request, context: Context) {
       revalidatePath('/costs')
       return NextResponse.json({ saved: true })
     }
+    if (costMode) return NextResponse.json({ error: '원가 계산 요청을 확인해주세요.' }, { status: 400 })
     if (body?.intent === 'save-document') {
       const parsed = previewSchema.safeParse(body)
       const revision = z.number().int().nonnegative().safeParse(body.revision)

@@ -44,6 +44,12 @@ describe('import document export route', () => {
     expect(mocks.images).not.toHaveBeenCalled()
     expect(mocks.allItems).not.toHaveBeenCalled()
   })
+  it('allows a cost-only account to load cost data while restricting trade documents', async () => {
+    mocks.access.mockResolvedValue({ superAdmin: false, allowedMenus: ['/purchasing/shipment-costs'] })
+    expect((await GET(new Request('http://localhost?mode=cost'), context())).status).toBe(200)
+    expect((await GET(new Request('http://localhost?document=korea'), context())).status).toBe(403)
+    expect(mocks.draft).not.toHaveBeenCalled()
+  })
   it('recalculates on the server and records the confirmed cost under the workspace owner', async () => {
     const snapshot = (await (await GET(new Request('http://localhost'), context())).json()).snapshot
     const inputs = { charges: 2538506, vat: 1136460, exchangeRate: 200, prices: {}, mixedBoxCbm: {} }

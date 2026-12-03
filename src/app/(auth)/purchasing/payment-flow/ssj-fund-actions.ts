@@ -1,0 +1,54 @@
+'use server'
+
+import { revalidatePath } from 'next/cache'
+import { z } from 'zod'
+import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
+import { getCurrentUser } from '@/lib/auth/current-user'
+import { assertMenuAccess, getUserMenuAccess } from '@/lib/auth/menu-access'
+import { addSsjFundEvent } from '@/lib/purchasing/ssj-fund'
+
+const path = '/purchasing/payment-flow'
+const amount = z.coerce.number().finite().min(0).max(1_000_000_000)
+const schema = z.object({
+  kind: z.enum(['opening', 'advance', 'remittance']),
+  amount,
+  openingDebt: amount.optional(),
+  openingAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/).optional(),
+  eventId: z.string().uuid(),
+  memo: z.string().trim().max(500),
+})
+
+type ActionState = { error?: string; saved?: string }
+
+export async function saveSsjFundEvent(_state: ActionState, form: FormData): Promise<ActionState> {
+  await assertMenuAccess(path)
+  const user = await getCurrentUser()
+  if (!user) return { error: '로그인이 필요해요.' }
+  const parsed = schema.safeParse({
+    kind: form.get('kind'), amount: form.get('amount'), openingDebt: form.get('openingDebt') ?? undefined,
+    openingAt: form.get('openingAt') ?? undefined, eventId: form.get('eventId'), memo: form.get('memo') ?? '',
+  })
+  if (!parsed.success || !String(form.get('amount') ?? '').trim()) return { error: '금액과 기준 시각을 확인해 주세요.' }
+  const value = parsed.data
+  if (value.kind === 'opening') {
+    const access = await getUserMenuAccess(user.id, user)
+    if (!access?.superAdmin) return { error: '기초 정산값은 최고관리자가 등록할 수 있어요.' }
+    if (!value.openingAt || !String(form.get('openingDebt') ?? '').trim()
+      || !Number.isFinite(Date.parse(value.openingAt + '+09:00'))
+      || Date.parse(value.openingAt + '+09:00') > Date.now()) return { error: '마감 시각과 미상환 선충전금을 확인해 주세요.' }
+  } else if (value.amount < 0.01) return { error: '금액을 확인해 주세요.' }
+
+  try {
+    await addSsjFundEvent({
+      userId: await getWorkspaceUserId(user.id), actorId: user.id, eventId: value.eventId,
+      amount: value.amount, kind: value.kind, memo: value.memo || null,
+      openingAt: value.kind === 'opening' ? value.openingAt + '+09:00' : undefined,
+      openingDebt: value.openingDebt,
+    })
+  } catch (error) {
+    console.error('SSJ fund event registration failed', error instanceof Error ? error.name : 'unknown')
+    return { error: '거래를 저장하지 못했어요. 기초 정산 등록 상태를 확인해 주세요.' }
+  }
+  revalidatePath(path)
+  return { saved: value.eventId }
+}

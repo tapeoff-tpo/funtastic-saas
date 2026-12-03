@@ -4,8 +4,16 @@ import { BUNDLE_COMPONENT_LIMIT, BUNDLE_QUANTITY_LIMIT, isRegistrationDate, MONE
 const amount = z.number().finite().min(0).max(MONEY_LIMIT).nullable()
 const text = z.string().max(32767)
 const timestamp = z.string().datetime({ offset: true }).max(50)
+export const registrationProductProgressSchema = z.object({
+  id: z.string().min(1).max(100), name: z.string().min(1).max(500),
+  status: z.enum(['queued', 'running', 'login_required', 'attention_required', 'prepared', 'failed', 'cancelled']),
+  step: z.string().max(100).optional(), message: z.string().max(2000).optional(),
+  draftName: z.string().max(500).optional(), draftSavedAt: z.string().max(100).optional(),
+})
 export const submissionSchema = z.object({
-  status: z.enum(['queued', 'running', 'login_required', 'failed', 'succeeded']),
+  status: z.enum(['queued', 'running', 'login_required', 'attention_required', 'prepared', 'failed', 'cancelled', 'succeeded']),
+  mode: z.enum(['excel', 'individual']).optional(),
+  products: z.array(registrationProductProgressSchema).max(20).optional(),
   jobId: z.string().min(1).max(200).optional(), message: z.string().max(2000).optional(),
   requestedAt: timestamp.optional(), submittedAt: timestamp.optional(), completedAt: timestamp.optional(),
   receiptId: z.string().min(1).max(500).optional(),
@@ -27,6 +35,7 @@ const productMaster = z.object({
   noticeCountry: z.string().max(1000),
   noticeComponents: text.optional(),
   noticeCapacity: z.string().max(1000).optional(),
+  productKeywords: text.optional(),
   qualityPdf: z.object({ id: z.string().min(1).max(100), fileName: z.string().min(1).max(500), contentType: z.string().min(1).max(160) }).optional(),
 })
 export const rowSchema = z.object({
@@ -45,7 +54,7 @@ export const rowSchema = z.object({
     unitCost: amount, unitWholesale: amount,
   })).max(BUNDLE_COMPONENT_LIMIT).optional(),
   thumbnails: z.array(z.string().max(4000)).max(30), detailImages: z.array(z.string().max(4000)).max(100), label: z.string().max(4000), fields: z.record(z.string().max(500), text),
-  autoQualityLabel: z.object({ sourcePdfId: z.uuid(), value: z.string().max(4000) }).optional(),
+  autoQualityLabel: z.object({ sourcePdfId: z.uuid(), value: z.string().max(4000), rendererVersion: z.number().int().positive().optional() }).optional(),
   qualityLabelIssue: z.string().max(500).optional(),
   defaultedFields: z.record(z.string().max(500), text).optional(),
   productMaster: productMaster.optional(),

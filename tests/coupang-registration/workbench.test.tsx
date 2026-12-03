@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { CoupangRegistrationWorkbench } from '@/app/(auth)/operations/coupang-registration/workbench'
-import { blankDraft, confirmPricing, confirmRegistration, createRegistrationRow, registrationFieldKey, type RegistrationDraft, type TemplateSheet } from '@/lib/coupang-registration/model'
+import { AS_CONTACT_DEFAULT, AS_CONTACT_FIELD, blankDraft, confirmPricing, confirmRegistration, createRegistrationRow, registrationFieldKey, rowIssues, SEARCH_TAGS_FIELD, WARRANTY_DEFAULT, WARRANTY_FIELD, type RegistrationDraft, type RegistrationRow, type TemplateSheet } from '@/lib/coupang-registration/model'
 import { getSupplierCategoryTemplate, pingSupplierExtension, searchSupplierCategories, startSupplierRegistration, subscribeSupplierRegistration } from '@/lib/coupang-registration/supplier-bridge'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -19,6 +19,42 @@ describe('registration pricing workbench', () => {
     vi.mocked(pingSupplierExtension).mockResolvedValue({ connected: true })
     vi.mocked(startSupplierRegistration).mockResolvedValue({ started: true })
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => ({ ok: true, json: async () => url.includes('/drafts') ? init?.method === 'POST' ? { id: 'draft-1', revision: 1 } : { drafts: [] } : init?.method === 'POST' && url.endsWith('/catalog') ? { products: [source] } : url.includes('?code=') ? { product: source } : { products: [{ ...source, costCandidates: [] }] } })))
+  })
+  it('starts a blank pricing job beside saved work selection and preserves saved work when cancelled or reset in fullscreen', async () => {
+    const fixture = downloadFixture()
+    await openSavedWorkbench(fixture.draft)
+    const row = screen.getByRole('row', { name: `${fixture.first.name} 상품등록정보` })
+    const changedName = '아직 저장하지 않은 상품명'
+    fireEvent.change(within(row).getByLabelText('등록 상품명'), { target: { value: changedName } })
+    fireEvent.click(screen.getByRole('checkbox', { name: `${changedName} 선택` }))
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      const savedSelect = screen.getByLabelText('저장된 작업 불러오기')
+      const tools = savedSelect.closest('section')!
+      expect(screen.queryByRole('button', { name: '임시저장' })).not.toBeInTheDocument()
+      fireEvent.click(within(tools).getByRole('button', { name: '새 작업하기' }))
+      expect(confirm).toHaveBeenCalledWith('저장하지 않은 변경사항이 있습니다. 새 작업을 시작할까요?')
+      expect(savedSelect).toHaveValue('draft-1')
+      expect(within(row).getByLabelText('등록 상품명')).toHaveValue(changedName)
+      expect(screen.getByRole('checkbox', { name: `${changedName} 선택` })).toBeChecked()
+
+      fireEvent.click(screen.getByRole('button', { name: '크게 보기' }))
+      const dialog = await screen.findByRole('dialog', { name: '쿠팡상품등록 · 크게 보기' })
+      expect(within(dialog).queryByRole('button', { name: '임시저장' })).not.toBeInTheDocument()
+      confirm.mockReturnValue(true)
+      fireEvent.click(within(dialog).getByRole('button', { name: '새 작업하기' }))
+      expect(within(dialog).getByRole('tab', { name: /1단계 판매가설정/ })).toHaveAttribute('aria-selected', 'true')
+      expect(within(dialog).getByLabelText('저장된 작업 불러오기')).toHaveValue('')
+      for (const stage of ['1단계 판매가설정', '2단계 상품등록정보', '3단계 등록완료']) expect(within(dialog).getByRole('tab', { name: new RegExp(stage) })).toHaveTextContent('0개')
+      expect(savedBodies()).toHaveLength(0)
+
+      fireEvent.click(within(dialog).getByRole('button', { name: '닫기', exact: true }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: '쿠팡상품등록 · 크게 보기' })).not.toBeInTheDocument())
+      fireEvent.change(screen.getByLabelText('저장된 작업 불러오기'), { target: { value: 'draft-1' } })
+      const restored = await screen.findByRole('row', { name: `${fixture.first.name} 상품등록정보` })
+      expect(within(restored).getByLabelText('등록 상품명')).toHaveValue(fixture.first.name)
+      expect(screen.getByRole('checkbox', { name: `${fixture.first.name} 선택` })).not.toBeChecked()
+    } finally { confirm.mockRestore() }
   })
   it('edits a saved set through component search and saves its quantities', async () => {
     const bundle = { ...createRegistrationRow(), name: '저장된 세트', bundleComponents: [] }
@@ -48,7 +84,7 @@ describe('registration pricing workbench', () => {
     expect(screen.getByLabelText('마미백 3개입 쿠팡판매가')).toHaveValue(70000)
     fireEvent.click(screen.getByRole('button', { name: '공급가 자동계산' }))
     expect(supply).toHaveValue(45000)
-    fireEvent.click(screen.getByRole('button', { name: '임시저장' }))
+    await saveDraftFromInformation()
     await waitFor(() => {
       const call = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url).endsWith('/drafts') && init?.method === 'POST')
       expect(call).toBeDefined()
@@ -118,7 +154,7 @@ describe('registration pricing workbench', () => {
     fireEvent.click(screen.getByRole('button', { name: '마미백 플러스 베이지 판매가 자동계산' }))
     expect(sale).toHaveValue(30000)
     fireEvent.change(sale, { target: { value: '29000' } })
-    fireEvent.click(screen.getByRole('button', { name: '임시저장' }))
+    await saveDraftFromInformation()
     await waitFor(() => {
       const call = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url).endsWith('/drafts') && init?.method === 'POST')
       expect(call).toBeDefined()
@@ -221,7 +257,7 @@ describe('registration pricing workbench', () => {
     expect(screen.getByLabelText('마미백 플러스 베이지 쿠팡판매가')).toHaveValue(31000)
     expect(screen.getByLabelText('루멘 철제 사이드 테이블 블랙 원가')).toHaveValue(12000)
     expect(screen.getByLabelText('상품 검색어')).toHaveValue('')
-    fireEvent.click(screen.getByRole('button', { name: '임시저장' }))
+    await saveDraftFromInformation()
     await waitFor(() => expect(savedBodies()).toHaveLength(1))
     expect(savedBodies()[0].draft.rows).toEqual([
       expect.objectContaining({ sourceCode: source.code, manualSupplyPrice: 18000, manualSalePrice: 31000 }),
@@ -229,6 +265,7 @@ describe('registration pricing workbench', () => {
     ])
     await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
 
+    fireEvent.click(screen.getByRole('tab', { name: /1단계 판매가설정/ }))
     const reopened = await openCatalogSearch('마미백')
     expect(await within(reopened).findByLabelText('마미백 플러스 베이지 선택')).toBeDisabled()
   })
@@ -296,7 +333,7 @@ describe('registration pricing workbench', () => {
     expect(screen.getByText('선택 0개')).toBeInTheDocument()
     expect(screen.getByLabelText('등록 상품명')).toHaveValue('')
 
-    fireEvent.click(screen.getByRole('button', { name: '임시저장' }))
+    await saveDraftFromInformation()
     await waitFor(() => {
       const call = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url).endsWith('/drafts') && init?.method === 'POST')
       expect(call).toBeDefined()
@@ -321,7 +358,7 @@ describe('registration pricing workbench', () => {
     await screen.findByRole('option', { name: /단계 작업/ })
     fireEvent.change(screen.getByLabelText('저장된 작업 불러오기'), { target: { value: saved.id } })
     await screen.findByLabelText('마미백 플러스 베이지 쿠팡공급가')
-    expect(screen.queryByLabelText('브랜드 *')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('브랜드')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '엑셀로 출력' })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '마미백 플러스 베이지 가격설정 완료' }))
@@ -331,7 +368,7 @@ describe('registration pricing workbench', () => {
     expect(within(editor).getByLabelText('브랜드')).toHaveValue('생활살림')
     expect(within(editor).getByLabelText('제조국')).toHaveValue('중국')
     fireEvent.change(within(editor).getByLabelText('브랜드'), { target: { value: '생활살림' } })
-    expect(screen.queryByLabelText('고시명 *')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('고시명')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '등록정보 저장' }))
     await waitFor(() => {
       const saves = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith('/drafts') && init?.method === 'POST')
@@ -349,7 +386,7 @@ describe('registration pricing workbench', () => {
     expect(await screen.findByRole('button', { name: '마미백 플러스 베이지 가격설정 완료' })).toBeDisabled()
   })
 
-  it('shows each information product as an editable horizontal grid row without Hub automation or Excel output', async () => {
+  it('shows editable registration rows and offers both registration modes without submitting automatically', async () => {
     const first = confirmPricing(createRegistrationRow(source, '베이지'))
     const other = confirmPricing(createRegistrationRow(second, '블랙'))
     const saved = mockSavedDraft({ ...blankDraft(), rows: [first, other] })
@@ -365,7 +402,7 @@ describe('registration pricing workbench', () => {
     expect(within(firstCard).getByLabelText('등록 상품명').closest('td')).toHaveClass('sticky', 'left-10')
     expect(within(firstCard).getByLabelText('등록 상품명')).toHaveValue(first.name)
     expect(within(secondCard).getByLabelText('등록 상품명')).toHaveValue(other.name)
-    expect(within(firstCard).getByLabelText('브랜드')).toBeEnabled()
+    await waitFor(() => expect(within(firstCard).getByLabelText('브랜드')).toBeEnabled())
     expect(within(secondCard).getByLabelText('브랜드')).toBeEnabled()
     const firstBrand = within(firstCard).getByLabelText('브랜드')
     const secondBrand = within(secondCard).getByLabelText('브랜드')
@@ -376,10 +413,124 @@ describe('registration pricing workbench', () => {
     expect(secondBrand).toHaveFocus()
     expect(screen.queryByRole('button', { name: '등록정보 입력' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '상품등록' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /엑셀.*출력|엑셀.*생성|엑셀.*다운로드/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: /등록 확장|서플라이어허브/ })).not.toBeInTheDocument()
-    for (const command of [pingSupplierExtension, searchSupplierCategories, getSupplierCategoryTemplate, startSupplierRegistration, subscribeSupplierRegistration]) expect(command).not.toHaveBeenCalled()
-    expect(vi.mocked(fetch).mock.calls.some(([url]) => /\/(export|submit|submissions|category-template)(?:\?|$)/.test(String(url)))).toBe(false)
+    const tools = screen.getByRole('region', { name: '상품등록정보 도구' })
+    expect(within(tools).getByText('전체 2개')).toBeInTheDocument()
+    expect(within(tools).getByLabelText('등록완료일')).toBeInTheDocument()
+    expect(within(tools).getByRole('button', { name: '선택 0개 등록완료' })).toBeInTheDocument()
+    expect(within(tools).getByRole('button', { name: '등록정보 저장' })).toBeInTheDocument()
+    expect(within(tools).getByRole('button', { name: '엑셀 다운로드' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '일괄 카테고리' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '카테고리 적용' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('작업 이름')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('카테고리 엑셀 파일', { exact: true })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '품질표시 이미지 추가' })).not.toBeInTheDocument()
+    expect(within(firstCard).getByLabelText(`${first.name} 카테고리 엑셀 파일`)).toBeEnabled()
+    expect(screen.queryByRole('tablist', { name: '카테고리 시트' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '쿠팡 등록 확장 다운로드' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: '쿠팡 등록 방식' })).toHaveValue('excel')
+    expect(screen.getByRole('button', { name: '엑셀 대량등록' })).toBeDisabled()
+    fireEvent.change(screen.getByRole('combobox', { name: '쿠팡 등록 방식' }), { target: { value: 'individual' } })
+    expect(screen.getByRole('button', { name: '개별등록 준비' })).toBeDisabled()
+    for (const command of [pingSupplierExtension, searchSupplierCategories, getSupplierCategoryTemplate, startSupplierRegistration]) expect(command).not.toHaveBeenCalled()
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => /\/(export|submit|category-template)(?:\?|$)/.test(String(url)))).toBe(false)
+  })
+
+  it('backfills Product Management keywords into required fields and saves manual changes with packaging units', async () => {
+    const cachedMaster = {
+      itemId: 'existing-master', match: 'sku' as const, noticeSize: '25*12*41cm', noticeWeight: '400g',
+      noticeMaterial: '캔버스', noticeManufacturer: '제조공장', noticeCountry: '중국',
+    }
+    const row = confirmPricing(createRegistrationRow({ ...source, productMaster: cachedMaster }, '베이지'))
+    const saved = mockSavedDraft({ ...blankDraft(), rows: [row] })
+    const keywords = '수납가방,캔버스\n마미백'
+    const fallback = vi.mocked(fetch)
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url.endsWith('/catalog') && init?.method === 'POST'
+      ? { ok: true, json: async () => ({ products: [{ ...source, productMaster: { ...cachedMaster, productKeywords: keywords } }] }) }
+      : fallback(url, init)))
+    render(<CoupangRegistrationWorkbench />)
+    await screen.findByRole('option', { name: /단계 작업/ })
+    fireEvent.change(screen.getByLabelText('저장된 작업 불러오기'), { target: { value: saved.id } })
+    const information = await screen.findByRole('row', { name: `${row.name} 상품등록정보` })
+    await waitFor(() => expect(within(information).getByLabelText('검색태그')).toHaveValue(keywords))
+    await waitFor(() => expect(screen.getByRole('button', { name: '등록정보 저장' })).toBeEnabled())
+    expect(within(information).getByLabelText('품질보증기준')).toHaveValue('제품 이상 시 공정거래위원회 고시 소비자 분쟁해결기준에 의거 보상합니다')
+    expect(within(information).getByLabelText('A/S 책임자와 전화번호')).toHaveValue('1577-7011')
+    expect(screen.getByRole('columnheader', { name: '한 개 단품 포장 무게 (g)' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: '한 개 단품 포장 사이즈 (mm)' })).toBeInTheDocument()
+    expect(within(information).getByLabelText('한 개 단품 포장 무게')).toHaveValue('400')
+    expect(within(information).getByLabelText('한 개 단품 포장 사이즈')).toHaveValue('270*140*430')
+    expect(vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith('/catalog') && init?.method === 'POST')).toHaveLength(1)
+
+    fireEvent.change(within(information).getByLabelText('검색태그'), { target: { value: '직접 태그\n수납' } })
+    fireEvent.change(within(information).getByLabelText('품질보증기준'), { target: { value: '직접 확인한 보증기준' } })
+    fireEvent.click(screen.getByRole('button', { name: '등록정보 저장' }))
+    await waitFor(() => expect(savedBodies().at(-1)?.draft.rows[0]).toMatchObject({
+      fields: { 검색태그: '직접 태그\n수납', 품질보증기준: '직접 확인한 보증기준', 'A/S 책임자와 전화번호': '1577-7011' },
+      productMaster: { productKeywords: keywords },
+    }))
+  })
+
+  it('refreshes a fully cached selected option by its own SKU and fills search tags, duplicate colors and size without losing manual values', async () => {
+    const cachedMaster = {
+      itemId: 'cached-master', match: 'sku' as const, noticeSize: '20*10*30cm', noticeWeight: '400g',
+      noticeMaterial: '캔버스', noticeManufacturer: '제조공장', noticeCountry: '중국', productKeywords: '예전 검색태그',
+    }
+    const freshMaster = { ...cachedMaster, itemId: 'beige-master', noticeSize: '28*13*40cm', productKeywords: '기저귀가방,마미백\n캔버스' }
+    const sheet: TemplateSheet = { name: 'QF_101_기저귀가방', columns: [
+      { column: 1, label: '상품명', requirement: '필수', guide: '' },
+      { column: 2, label: '검색태그', requirement: '선택', guide: '' },
+      { column: 3, label: '색상', requirement: '필수', guide: '' },
+      { column: 4, label: '사이즈', requirement: '필수', guide: '' },
+      { column: 5, label: '색상', requirement: '선택', guide: '' },
+    ] }
+    const template = manualTemplate('beige-original', '기저귀가방_최신.xlsx', sheet.name, sheet.columns)
+    const initial = confirmPricing({
+      ...createRegistrationRow({ ...source, productMaster: cachedMaster }, '베이지'),
+      templateId: template.id, sheetName: sheet.name,
+      priceMode: 'manual', manualSupplyPrice: 17700, saleMode: 'manual', manualSalePrice: 29500,
+    })
+    const row = {
+      ...initial,
+      fields: { ...initial.fields, 검색태그: cachedMaster.productKeywords, 사이즈: cachedMaster.noticeSize },
+      defaultedFields: { ...initial.defaultedFields, 검색태그: cachedMaster.productKeywords, 사이즈: cachedMaster.noticeSize },
+    }
+    const saved = mockSavedDraft({ ...blankDraft(), rows: [row], templates: [template] })
+    const fallback = vi.mocked(fetch)
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url.endsWith('/catalog') && init?.method === 'POST'
+      ? { ok: true, json: async () => ({ products: [source], productMasters: { [row.id]: freshMaster } }) }
+      : fallback(url, init)))
+    render(<CoupangRegistrationWorkbench />)
+    await screen.findByRole('option', { name: /단계 작업/ })
+    fireEvent.change(screen.getByLabelText('저장된 작업 불러오기'), { target: { value: saved.id } })
+    let information = await screen.findByRole('row', { name: row.name + ' 상품등록정보' })
+    await waitFor(() => expect(within(information).getByLabelText('검색태그')).toHaveValue(freshMaster.productKeywords))
+    expect(within(information).getByLabelText('사이즈')).toHaveValue(freshMaster.noticeSize)
+    for (const color of within(information).getAllByLabelText('색상')) expect(color).toHaveValue('베이지')
+    expect(within(information).getByText('17,700원')).toBeInTheDocument()
+    expect(within(information).getByText('29,500원')).toBeInTheDocument()
+    const refreshes = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith('/catalog') && init?.method === 'POST')
+    expect(refreshes()).toHaveLength(1)
+    expect(JSON.parse(String(refreshes()[0][1]!.body))).toMatchObject({ names: [], codes: ['1471'], rows: [{ id: row.id, sourceCode: '1471', internalSku: '112361-0001', optionName: '베이지' }] })
+    await waitFor(() => expect(screen.getByRole('button', { name: '등록정보 저장' })).toBeEnabled())
+
+    const picker = await openCategoryPicker(information)
+    expect(within(picker).getByRole('button', { name: `${sheet.name} · ${template.name} 선택` })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(within(picker).getByRole('button', { name: '양식 선택 닫기' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '카테고리 엑셀 양식 선택' })).not.toBeInTheDocument())
+    fireEvent.change(within(information).getByLabelText('검색태그'), { target: { value: '내가 확인한 태그' } })
+    fireEvent.change(within(information).getByLabelText('사이즈'), { target: { value: '직접 확인한 치수' } })
+    fireEvent.click(screen.getByRole('button', { name: '등록정보 저장' }))
+    await waitFor(() => expect(savedBodies().at(-1)?.draft.rows[0]).toMatchObject({
+      internalSku: '112361-0001', manualSupplyPrice: 17700, manualSalePrice: 29500,
+      fields: { 검색태그: '내가 확인한 태그', 사이즈: '직접 확인한 치수' }, productMaster: freshMaster,
+    }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '등록정보 저장' })).toBeEnabled())
+    fireEvent.change(screen.getByLabelText('저장된 작업 불러오기'), { target: { value: saved.id } })
+    await waitFor(() => expect(refreshes()).toHaveLength(2))
+    await waitFor(() => expect(screen.getByRole('button', { name: '등록정보 저장' })).toBeEnabled())
+    information = screen.getByRole('row', { name: row.name + ' 상품등록정보' })
+    expect(within(information).getByLabelText('검색태그')).toHaveValue('내가 확인한 태그')
+    expect(within(information).getByLabelText('사이즈')).toHaveValue('직접 확인한 치수')
   })
 
   it('saves editable common information before an official file and renders only actual headers after upload', async () => {
@@ -405,12 +556,12 @@ describe('registration pricing workbench', () => {
     await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
     fireEvent.change(within(card).getByLabelText(`${row.name} 카테고리 엑셀 파일`), { target: { files: [new File(['official'], template.name)] } })
     await chooseUploadedSheet(row.name, template)
-    expect(await screen.findByLabelText('인증정보 *')).toHaveValue('')
+    expect(await screen.findByLabelText('인증정보')).toHaveValue('해당사항없음')
     card = screen.getByRole('row', { name: `${row.name} 상품등록정보` })
-    expect(within(card).queryByLabelText('제조국 *')).not.toBeInTheDocument()
-    expect(within(card).getByLabelText('브랜드 *')).toHaveValue('직접 입력한 브랜드')
-    expect(within(card).getByRole('list')).toHaveTextContent('인증정보 누락')
-    fireEvent.change(within(card).getByLabelText('인증정보 *'), { target: { value: '사용자 확인 정보' } })
+    expect(within(card).queryByLabelText('제조국')).not.toBeInTheDocument()
+    expect(within(card).getByLabelText('브랜드')).toHaveValue('직접 입력한 브랜드')
+    expect(within(card).queryByText('인증정보 누락')).not.toBeInTheDocument()
+    fireEvent.change(within(card).getByLabelText('인증정보'), { target: { value: '사용자 확인 정보' } })
     fireEvent.click(screen.getByRole('button', { name: '등록정보 저장' }))
     await waitFor(() => {
       const body = savedBodies().at(-1)
@@ -507,7 +658,7 @@ describe('registration pricing workbench', () => {
     expect(screen.getByRole('row', { name: `${row.name} 상품등록정보` })).toHaveTextContent('18,000원')
   })
 
-  it('saves a manual completion date, shows it in the enlarged third stage and restores an unchecked product', async () => {
+  it('saves a manual completion date and uses third-stage checkboxes only for selection before an explicit return', async () => {
     const first = confirmPricing({ ...createRegistrationRow(source, '베이지'), fields: { 브랜드: '직접 확인 브랜드' } })
     const other = confirmPricing(createRegistrationRow(second, '블랙'))
     const saved = mockSavedDraft({ ...blankDraft(), rows: [first, other] })
@@ -515,6 +666,7 @@ describe('registration pricing workbench', () => {
     await screen.findByRole('option', { name: /단계 작업/ })
     fireEvent.change(screen.getByLabelText('저장된 작업 불러오기'), { target: { value: saved.id } })
     await screen.findByRole('row', { name: `${first.name} 상품등록정보` })
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: `${first.name} 등록완료` })).toBeEnabled())
     fireEvent.change(screen.getByLabelText('등록완료일', { exact: true }), { target: { value: '2026-11-24' } })
     fireEvent.click(screen.getByRole('checkbox', { name: `${first.name} 등록완료` }))
     await waitFor(() => expect(savedBodies().at(-1)?.draft.rows[0]).toMatchObject({ id: first.id, stage: 'registered', registrationCompletedAt: '2026-11-24', fields: { 브랜드: '직접 확인 브랜드' } }))
@@ -525,17 +677,24 @@ describe('registration pricing workbench', () => {
     const dialog = await screen.findByRole('dialog', { name: '쿠팡상품등록 · 크게 보기' })
     fireEvent.click(within(dialog).getByRole('tab', { name: /3단계 등록완료/ }))
     const completed = within(dialog).getByRole('row', { name: `${first.name} 등록완료 정보` })
-    expect(within(completed).getByRole('checkbox', { name: `${first.name} 등록완료` })).toBeChecked()
+    const selectCompleted = within(completed).getByRole('checkbox', { name: `${first.name} 선택` })
+    expect(selectCompleted).not.toBeChecked()
     expect(within(completed).getByLabelText(`${first.name} 등록완료일`)).toHaveValue('2026-11-24')
     expect(within(dialog).queryByRole('link', { name: /허브/ })).not.toBeInTheDocument()
     fireEvent.change(within(completed).getByLabelText(`${first.name} 등록완료일`), { target: { value: '2026-11-23' } })
     await waitFor(() => expect(savedBodies().at(-1)?.draft.rows[0].registrationCompletedAt).toBe('2026-11-23'))
     await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
-    fireEvent.click(within(completed).getByRole('checkbox', { name: `${first.name} 등록완료` }))
+    const savesBeforeSelection = savedBodies().length
+    fireEvent.click(selectCompleted)
+    expect(selectCompleted).toBeChecked()
+    fireEvent.click(selectCompleted)
+    expect(selectCompleted).not.toBeChecked()
+    expect(savedBodies()).toHaveLength(savesBeforeSelection)
+    expect(within(dialog).getByRole('row', { name: `${first.name} 등록완료 정보` })).toBeInTheDocument()
+    fireEvent.click(within(completed).getByRole('button', { name: `${first.name} 2단계로 되돌리기` }))
     await waitFor(() => expect(savedBodies().at(-1)?.draft.rows[0]).toMatchObject({ id: first.id, stage: 'information', fields: { 브랜드: '직접 확인 브랜드' } }))
     expect(savedBodies().at(-1)?.draft.rows[0].registrationCompletedAt).toBeUndefined()
     await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
-    fireEvent.click(within(dialog).getByRole('tab', { name: /2단계 상품등록정보/ }))
     const restored = within(dialog).getByRole('row', { name: `${first.name} 상품등록정보` })
     expect(within(restored).getByLabelText('브랜드')).toHaveValue('직접 확인 브랜드')
     expect(within(restored).getByRole('checkbox', { name: `${first.name} 등록완료` })).not.toBeChecked()
@@ -559,10 +718,14 @@ describe('registration pricing workbench', () => {
     ]))
     await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
     fireEvent.click(screen.getByRole('tab', { name: /3단계 등록완료/ }))
-    expect(within(screen.getByRole('table', { name: '등록완료 목록' })).getAllByRole('checkbox')).toHaveLength(2)
+    const completedTable = screen.getByRole('table', { name: '등록완료 목록' })
+    expect(within(completedTable).getAllByRole('checkbox')).toHaveLength(2)
+    expect(screen.getByRole('checkbox', { name: '등록완료 상품 전체 선택' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: `${first.name} 선택` })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: `${other.name} 선택` })).not.toBeChecked()
   })
 
-  it('filters each stage by its own date using the shared start and end dates', async () => {
+  it('shows every dated product in its stage without date query controls', async () => {
     const earlier = { ...createRegistrationRow(source, '베이지'), name: '먼저 추가한 상품', addedAt: '2026-11-15T00:00:00.000Z' }
     const later = { ...createRegistrationRow(source, '베이지'), name: '나중 추가한 상품', addedAt: '2026-11-20T00:00:00.000Z' }
     const earlyInfo = confirmPricing({ ...createRegistrationRow(source, '베이지'), name: '먼저 가격확정한 상품' }, 1, '2026-11-10T00:00:00.000Z')
@@ -573,20 +736,17 @@ describe('registration pricing workbench', () => {
     await screen.findByRole('option', { name: /단계 작업/ })
     fireEvent.change(screen.getByLabelText('저장된 작업 불러오기'), { target: { value: saved.id } })
     await screen.findByLabelText(`${later.name} 쿠팡공급가`)
-    fireEvent.change(screen.getByLabelText('시작일'), { target: { value: '2026-11-19' } })
-    fireEvent.change(screen.getByLabelText('종료일'), { target: { value: '2026-11-21' } })
-    expect(screen.queryByLabelText(`${earlier.name} 쿠팡공급가`)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('시작일')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('종료일')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '전체 날짜' })).not.toBeInTheDocument()
+    expect(screen.getByLabelText(`${earlier.name} 쿠팡공급가`)).toBeInTheDocument()
     expect(screen.getByLabelText(`${later.name} 쿠팡공급가`)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: /2단계 상품등록정보/ }))
     expect(await screen.findByRole('row', { name: `${laterInfo.name} 상품등록정보` })).toBeInTheDocument()
-    expect(screen.queryByRole('row', { name: `${earlyInfo.name} 상품등록정보` })).not.toBeInTheDocument()
+    expect(screen.getByRole('row', { name: `${earlyInfo.name} 상품등록정보` })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: /3단계 등록완료/ }))
-    expect(screen.queryByRole('row', { name: `${completed.name} 등록완료 정보` })).not.toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText('종료일'), { target: { value: '2026-11-22' } })
     expect(screen.getByRole('row', { name: `${completed.name} 등록완료 정보` })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '전체 날짜' }))
-    expect(screen.getByLabelText('시작일')).toHaveValue('')
-    expect(screen.getByLabelText('종료일')).toHaveValue('')
+    expect(screen.getByLabelText(`${completed.name} 등록완료일`)).toHaveValue('2026-11-22')
     fireEvent.click(screen.getByRole('tab', { name: /1단계 판매가설정/ }))
     expect(screen.getByLabelText(`${earlier.name} 쿠팡공급가`)).toBeInTheDocument()
     expect(screen.getByLabelText(`${later.name} 쿠팡공급가`)).toBeInTheDocument()
@@ -652,18 +812,19 @@ describe('registration pricing workbench', () => {
     fireEvent.change(screen.getByLabelText('저장된 작업 불러오기'), { target: { value: saved.id } })
     let firstCard = await screen.findByRole('row', { name: `${first.name} 상품등록정보` })
     let otherCard = screen.getByRole('row', { name: `${other.name} 상품등록정보` })
+    await waitFor(() => expect(within(firstCard).getByLabelText(`${first.name} 카테고리 엑셀 파일`)).toBeEnabled())
     fireEvent.change(within(firstCard).getByLabelText(`${first.name} 카테고리 엑셀 파일`), { target: { files: [new File(['first'], firstTemplate.name)] } })
     await chooseUploadedSheet(first.name, firstTemplate)
-    expect(await screen.findByLabelText('가방종류 *')).toHaveValue('')
+    expect(await screen.findByLabelText('가방종류')).toHaveValue('')
     firstCard = screen.getByRole('row', { name: `${first.name} 상품등록정보` })
     otherCard = screen.getByRole('row', { name: `${other.name} 상품등록정보` })
-    expect(within(otherCard).queryByLabelText('가방종류 *')).not.toBeInTheDocument()
+    expect(within(otherCard).queryByLabelText('가방종류')).not.toBeInTheDocument()
     fireEvent.change(within(otherCard).getByLabelText(`${other.name} 카테고리 엑셀 파일`), { target: { files: [new File(['other'], otherTemplate.name)] } })
     await chooseUploadedSheet(other.name, otherTemplate)
-    expect(await screen.findByLabelText('가구재질 *')).toHaveValue('')
+    expect(await screen.findByLabelText('가구재질')).toHaveValue('')
     firstCard = screen.getByRole('row', { name: `${first.name} 상품등록정보` })
     otherCard = screen.getByRole('row', { name: `${other.name} 상품등록정보` })
-    expect(within(firstCard).queryByLabelText('가구재질 *')).not.toBeInTheDocument()
+    expect(within(firstCard).queryByLabelText('가구재질')).not.toBeInTheDocument()
     const bagTable = firstCard.closest('table')!
     const furnitureTable = otherCard.closest('table')!
     expect(bagTable).not.toBe(furnitureTable)
@@ -671,8 +832,8 @@ describe('registration pricing workbench', () => {
     expect(within(bagTable).queryByRole('columnheader', { name: /^가구재질/ })).not.toBeInTheDocument()
     expect(within(furnitureTable).getByRole('columnheader', { name: /^가구재질/ })).toBeInTheDocument()
     expect(within(furnitureTable).queryByRole('columnheader', { name: /^가방종류/ })).not.toBeInTheDocument()
-    fireEvent.change(within(firstCard).getByLabelText('가방종류 *'), { target: { value: '숄더백' } })
-    fireEvent.change(within(otherCard).getByLabelText('가구재질 *'), { target: { value: '철제' } })
+    fireEvent.change(within(firstCard).getByLabelText('가방종류'), { target: { value: '숄더백' } })
+    fireEvent.change(within(otherCard).getByLabelText('가구재질'), { target: { value: '철제' } })
     fireEvent.click(screen.getByRole('button', { name: '등록정보 저장' }))
     await waitFor(() => {
       const body = savedBodies().at(-1)
@@ -687,20 +848,23 @@ describe('registration pricing workbench', () => {
     })
   })
 
-  it('treats the global category upload as metadata only and requires an explicit row assignment', async () => {
+  it('treats a product category upload as metadata only and requires an explicit sheet assignment', async () => {
     const row = confirmPricing(createRegistrationRow(source, '베이지'))
     const saved = mockSavedDraft({ ...blankDraft(), rows: [row] })
-    const template = manualTemplate('global-template', '전체연결원본.xlsx', 'QF_3_가방', [{ column: 1, label: '상품명', requirement: '필수', guide: '' }, { column: 2, label: '전용정보', requirement: '필수', guide: '' }])
+    const template = manualTemplate('product-template', '상품연결원본.xlsx', 'QF_3_가방', [{ column: 1, label: '상품명', requirement: '필수', guide: '' }, { column: 2, label: '전용정보', requirement: '필수', guide: '' }])
     const fallback = vi.mocked(fetch)
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url.endsWith('/template') ? { ok: true, json: async () => ({ template, rows: [createRegistrationRow(second, '파일 속 예시')] }) } : fallback(url, init)))
     render(<CoupangRegistrationWorkbench />)
     await screen.findByRole('option', { name: /단계 작업/ })
     fireEvent.change(screen.getByLabelText('저장된 작업 불러오기'), { target: { value: saved.id } })
     await screen.findByRole('row', { name: `${row.name} 상품등록정보` })
-    await waitFor(() => expect(screen.getByLabelText('카테고리 엑셀 파일', { exact: true })).toBeEnabled())
-    fireEvent.change(screen.getByLabelText('카테고리 엑셀 파일', { exact: true }), { target: { files: [new File(['global'], template.name)] } })
-    await screen.findAllByRole('option', { name: new RegExp(template.name.replace('.', '\\.')) })
-    expect(screen.queryByLabelText('전용정보 *')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByLabelText(`${row.name} 카테고리 엑셀 파일`)).toBeEnabled())
+    fireEvent.change(screen.getByLabelText(`${row.name} 카테고리 엑셀 파일`), { target: { files: [new File(['product'], template.name)] } })
+    const picker = await openCategoryPicker(screen.getByRole('row', { name: `${row.name} 상품등록정보` }))
+    expect(await within(picker).findByRole('button', { name: `${template.sheets[0].name} · ${template.name} 선택` })).toBeEnabled()
+    fireEvent.click(within(picker).getByRole('button', { name: '양식 선택 닫기' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '카테고리 엑셀 양식 선택' })).not.toBeInTheDocument())
+    expect(screen.queryByLabelText('전용정보')).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('button', { name: '등록정보 저장' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: '등록정보 저장' }))
     await waitFor(() => {
@@ -711,7 +875,28 @@ describe('registration pricing workbench', () => {
     })
   })
 
-  it('uses every original worksheet header in its own category table and preserves edits while changing sheet filters', async () => {
+  it('distinguishes identically named category sheets by their original file in the popup and saves the chosen file', async () => {
+    const sheetName = 'QF_2379_가구_수납가구_선반'
+    const older = manualTemplate('older-file', '선반_20261120.xlsx', sheetName, [{ column: 1, label: '상품명', requirement: '필수', guide: '' }])
+    const latest = manualTemplate('latest-file', '선반_20261126.xlsx', sheetName, [{ column: 1, label: '상품명', requirement: '필수', guide: '' }, { column: 2, label: '새 양식 입력항목', requirement: '선택', guide: '' }])
+    const row = { ...confirmPricing(createRegistrationRow(source, '베이지')), sourceCode: '', templateId: older.id, sheetName }
+    mockSavedDraft({ ...blankDraft(), rows: [row], templates: [older, latest] })
+    await loadSavedWorkbench()
+    const picker = await openCategoryPicker(screen.getByRole('row', { name: row.name + ' 상품등록정보' }))
+    expect(within(picker).getByRole('button', { name: `${sheetName} · ${older.name} 선택` })).toBeInTheDocument()
+    expect(within(picker).getByRole('button', { name: `${sheetName} · ${latest.name} 선택` })).toBeInTheDocument()
+    fireEvent.change(within(picker).getByRole('textbox', { name: '카테고리 양식 검색' }), { target: { value: '20261126' } })
+    expect(within(picker).queryByRole('button', { name: `${sheetName} · ${older.name} 선택` })).not.toBeInTheDocument()
+    fireEvent.click(within(picker).getByRole('button', { name: `${sheetName} · ${latest.name} 선택` }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '카테고리 엑셀 양식 선택' })).not.toBeInTheDocument())
+    expect(await screen.findByLabelText('새 양식 입력항목')).toHaveValue('')
+    await waitFor(() => expect(screen.getByRole('button', { name: '등록정보 저장' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: '등록정보 저장' }))
+    await waitFor(() => expect(savedBodies().at(-1)?.draft.rows[0]).toMatchObject({ id: row.id, templateId: latest.id, sheetName }))
+    expect(savedBodies().at(-1)?.draft.templates).toEqual([older, latest])
+  })
+
+  it('shows every original worksheet in its own category table and preserves edits while saving and reloading', async () => {
     const firstSheet: TemplateSheet = { name: 'QF_101_가방', columns: [
       { column: 1, label: '상품명', requirement: '필수', guide: '' },
       { column: 2, label: '가방종류', requirement: '필수', guide: '' },
@@ -732,6 +917,7 @@ describe('registration pricing workbench', () => {
     fireEvent.change(screen.getByLabelText('저장된 작업 불러오기'), { target: { value: saved.id } })
     const bagGroup = await screen.findByRole('region', { name: '가방 입력표' })
     const furnitureGroup = screen.getByRole('region', { name: '가구 입력표' })
+    await waitFor(() => expect(screen.getByRole('button', { name: '등록정보 저장' })).toBeEnabled())
     expect(within(bagGroup).getByRole('row', { name: `${first.name} 상품등록정보` })).toBeInTheDocument()
     expect(within(bagGroup).getByRole('row', { name: `${sameSheet.name} 상품등록정보` })).toBeInTheDocument()
     expect(within(bagGroup).getAllByRole('table')).toHaveLength(1)
@@ -740,16 +926,11 @@ describe('registration pricing workbench', () => {
     const optional = within(within(bagGroup).getByRole('row', { name: `${first.name} 상품등록정보` })).getByLabelText('가방선택정보')
     expect(optional).toHaveValue('')
     fireEvent.change(optional, { target: { value: '선택항목도 입력' } })
-    const sheetTabs = screen.getByRole('tablist', { name: '카테고리 시트' })
-    fireEvent.click(within(sheetTabs).getByRole('tab', { name: /^가구\s*1개$/ }))
-    expect(screen.queryByRole('region', { name: '가방 입력표' })).not.toBeInTheDocument()
-    const visibleFurniture = screen.getByRole('region', { name: '가구 입력표' })
-    const installation = within(visibleFurniture).getByLabelText('설치방식')
+    expect(screen.queryByRole('tablist', { name: '카테고리 시트' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: '상품등록정보 도구' })).getByText('전체 3개')).toBeInTheDocument()
+    const installation = within(furnitureGroup).getByLabelText('설치방식')
     fireEvent.change(installation, { target: { value: '고객 조립' } })
-    fireEvent.click(within(sheetTabs).getByRole('tab', { name: /^가방\s*2개$/ }))
-    const restoredBag = screen.getByRole('region', { name: '가방 입력표' })
-    expect(within(within(restoredBag).getByRole('row', { name: `${first.name} 상품등록정보` })).getByLabelText('가방선택정보')).toHaveValue('선택항목도 입력')
-    fireEvent.click(within(sheetTabs).getByRole('tab', { name: '전체 3개' }))
+    expect(within(within(bagGroup).getByRole('row', { name: `${first.name} 상품등록정보` })).getByLabelText('가방선택정보')).toHaveValue('선택항목도 입력')
     expect(screen.getAllByRole('table', { name: '상품등록정보 입력표' })).toHaveLength(2)
     fireEvent.click(screen.getByRole('button', { name: '등록정보 저장' }))
     await waitFor(() => {
@@ -759,6 +940,12 @@ describe('registration pricing workbench', () => {
       expect(rows?.[1]).toMatchObject({ id: sameSheet.id, fields: { 가방종류: '토트백' } })
       expect(rows?.[2]).toMatchObject({ id: furniture.id, fields: { 가구재질: '철제', 설치방식: '고객 조립' } })
     })
+    await waitFor(() => expect(screen.getByRole('button', { name: '등록정보 저장' })).toBeEnabled())
+    fireEvent.change(screen.getByLabelText('저장된 작업 불러오기'), { target: { value: saved.id } })
+    const restoredBag = await screen.findByRole('region', { name: '가방 입력표' })
+    expect(within(within(restoredBag).getByRole('row', { name: `${first.name} 상품등록정보` })).getByLabelText('가방선택정보')).toHaveValue('선택항목도 입력')
+    expect(within(screen.getByRole('region', { name: '가구 입력표' })).getByLabelText('설치방식')).toHaveValue('고객 조립')
+    expect(screen.getAllByRole('table', { name: '상품등록정보 입력표' })).toHaveLength(2)
   })
 
   it('automatically connects only the precise Funtastic category and remembers a manual ambiguous choice for the next draft', async () => {
@@ -790,17 +977,17 @@ describe('registration pricing workbench', () => {
     const rendered = render(<CoupangRegistrationWorkbench />)
     await screen.findByRole('option', { name: /단계 작업/ })
     fireEvent.change(screen.getByLabelText('저장된 작업 불러오기'), { target: { value: saved.id } })
-    await screen.findByLabelText('선반단수 *')
+    await screen.findByLabelText('선반단수')
     const automatic = screen.getByRole('row', { name: first.name + ' 상품등록정보' })
-    expect(within(automatic).getByLabelText('업로드한 카테고리 양식')).toHaveValue(template.id + ':' + shelf)
+    expect(within(automatic).getByRole('button', { name: '업로드한 카테고리 양식' })).toHaveTextContent(shelf.replace(/^QF_\d+_/, ''))
     const ambiguous = screen.getByRole('row', { name: other.name + ' 상품등록정보' })
-    expect(within(ambiguous).getByLabelText('업로드한 카테고리 양식')).toHaveValue('')
+    expect(within(ambiguous).getByRole('button', { name: '업로드한 카테고리 양식' })).toHaveTextContent('업로드한 양식 선택')
     expect(within(ambiguous).getByText(/후보 여러 개/)).toBeInTheDocument()
-    fireEvent.change(within(ambiguous).getByLabelText('업로드한 카테고리 양식'), { target: { value: template.id + ':' + cabinet } })
+    await chooseUploadedSheet(other.name, template, cabinet)
     await waitFor(() => expect(mappings).toHaveLength(1))
     expect(mappings[0]).toMatchObject({ sourceCode: other.sourceCode, targetSheetName: cabinet })
     await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
-    fireEvent.change(screen.getByLabelText('서랍단수 *'), { target: { value: '3' } })
+    fireEvent.change(screen.getByLabelText('서랍단수'), { target: { value: '3' } })
     fireEvent.click(screen.getByRole('button', { name: '등록정보 저장' }))
     await waitFor(() => expect(savedBodies().at(-1)?.draft.rows[1].fields).toMatchObject({ 서랍단수: '3' }))
     rendered.unmount()
@@ -815,8 +1002,8 @@ describe('registration pricing workbench', () => {
     render(<CoupangRegistrationWorkbench />)
     await screen.findByRole('option', { name: /단계 작업/ })
     fireEvent.change(screen.getByLabelText('저장된 작업 불러오기'), { target: { value: fresh.id } })
-    await screen.findByLabelText('서랍단수 *')
-    expect(screen.getByLabelText('업로드한 카테고리 양식')).toHaveValue('new-download-hash:' + cabinet)
+    await screen.findByLabelText('서랍단수')
+    expect(screen.getByRole('button', { name: '업로드한 카테고리 양식' })).toHaveTextContent(cabinet.replace(/^QF_\d+_/, ''))
     expect(vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith('/sheet-mappings') && init?.method === 'POST')).toHaveLength(0)
   })
 
@@ -832,13 +1019,14 @@ describe('registration pricing workbench', () => {
     await screen.findByRole('option', { name: /단계 작업/ })
     fireEvent.change(screen.getByLabelText('저장된 작업 불러오기'), { target: { value: saved.id } })
     const card = await screen.findByRole('row', { name: `${row.name} 상품등록정보` })
+    await waitFor(() => expect(within(card).getByLabelText(`${row.name} 카테고리 엑셀 파일`)).toBeEnabled())
     const liveFiles: File[] = [new File(['official'], template.name)]
     fireEvent.change(within(card).getByLabelText(`${row.name} 카테고리 엑셀 파일`), { target: { files: liveFiles } })
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/template'))).toBe(true))
     liveFiles.length = 0
     finish({ ok: true, json: async () => ({ template, rows: [] }) })
     await chooseUploadedSheet(row.name, template)
-    expect(await screen.findByLabelText('공식필수값 *')).toHaveValue('')
+    expect(await screen.findByLabelText('공식필수값')).toHaveValue('')
     fireEvent.click(screen.getByRole('button', { name: '등록정보 저장' }))
     await waitFor(() => expect(savedBodies().at(-1)?.draft.rows[0]).toMatchObject({ id: row.id, templateId: template.id, sheetName: template.sheets[0].name }))
   })
@@ -866,7 +1054,7 @@ describe('registration pricing workbench', () => {
     const installation = within(card).getByLabelText('설치지원방식 (조건부)')
     expect(assembly).toHaveValue('완전 조립')
     expect(installation).toHaveValue('고객직접설치')
-    const colors = within(card).getAllByLabelText('색상 *')
+    const colors = within(card).getAllByLabelText('색상')
     expect(colors.map(element => (element as HTMLSelectElement).value)).toEqual(['검정', '검정'])
     fireEvent.change(assembly, { target: { value: '조립 필요' } })
     expect(installation).toHaveValue('고객직접설치')
@@ -883,8 +1071,292 @@ describe('registration pricing workbench', () => {
     const restored = await screen.findByRole('row', { name: `${row.name} 상품등록정보` })
     expect(within(restored).getByLabelText('설치지원방식', { exact: true })).toHaveValue('조립 필요')
     expect(within(restored).getByLabelText('설치지원방식 (조건부)')).toHaveValue('방문설치')
-    expect(within(restored).getAllByLabelText('색상 *')[0]).toHaveValue('')
-    expect(within(restored).getAllByLabelText('색상 *')[1]).toHaveValue('흰색')
+    expect(within(restored).getAllByLabelText('색상')[0]).toHaveValue('')
+    expect(within(restored).getAllByLabelText('색상')[1]).toHaveValue('흰색')
+  })
+  describe('completed rows and saved official downloads', () => {
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    })
+
+    it('returns a completed product to stage two inside fullscreen without losing saved information', async () => {
+      const fixture = downloadFixture()
+      const completed = confirmRegistration(fixture.first, '2026-11-24')
+      const other = confirmRegistration(fixture.other, '2026-11-23')
+      const initial = { ...fixture.draft, rows: [completed, other] }
+      const saved = await openSavedWorkbench(initial)
+      fireEvent.click(screen.getByRole('button', { name: '크게 보기' }))
+      const dialog = await screen.findByRole('dialog', { name: '쿠팡상품등록 · 크게 보기' })
+      fireEvent.click(within(dialog).getByRole('button', { name: `${completed.name} 2단계로 되돌리기` }))
+
+      const restored = await within(dialog).findByRole('row', { name: `${completed.name} 상품등록정보` })
+      await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+      expect(within(dialog).getByRole('tab', { name: /2단계 상품등록정보/ })).toHaveAttribute('aria-selected', 'true')
+      expect(within(restored).getByText('17,700원')).toBeInTheDocument()
+      expect(within(restored).getByText('29,500원')).toBeInTheDocument()
+      expect(within(restored).getByLabelText('품질표시 파일명 또는 공개 URL')).toHaveValue(completed.label)
+      const body = savedBodies().at(-1)!
+      expect(body.draft.rows[0]).toEqual({ ...completed, stage: 'information', registrationCompletedAt: undefined })
+      expect(body.draft.rows[1]).toEqual(other)
+      expect(body.draft.labels).toEqual(initial.labels)
+      expect(body.draft.templates).toEqual(initial.templates)
+      expect(screen.getByRole('dialog', { name: '쿠팡상품등록 · 크게 보기' })).toBe(dialog)
+      expect(saved.id).toBe('draft-1')
+    })
+
+    it('selects completed products without saving and returns only selected products in one save', async () => {
+      const fixture = downloadFixture()
+      const first = confirmRegistration(fixture.first, '2026-11-24')
+      const other = confirmRegistration(fixture.other, '2026-11-23')
+      const untouched = confirmRegistration({ ...fixture.other, id: crypto.randomUUID(), name: '선택하지 않은 완료 상품' }, '2026-11-22')
+      const initial = { ...fixture.draft, rows: [first, other, untouched] }
+      const pending = deferSavedDraft(initial)
+      await loadSavedWorkbench()
+      const all = screen.getByRole('checkbox', { name: '등록완료 상품 전체 선택' })
+      expect(all).not.toBeChecked()
+      expect(screen.getByRole('button', { name: '선택 0개 2단계로 되돌리기' })).toBeDisabled()
+      fireEvent.click(all)
+      for (const row of initial.rows) expect(screen.getByRole('checkbox', { name: `${row.name} 선택` })).toBeChecked()
+      fireEvent.click(all)
+      for (const row of initial.rows) expect(screen.getByRole('checkbox', { name: `${row.name} 선택` })).not.toBeChecked()
+      expect(savedBodies()).toHaveLength(0)
+      fireEvent.click(screen.getByRole('checkbox', { name: `${first.name} 선택` }))
+      fireEvent.click(screen.getByRole('checkbox', { name: `${other.name} 선택` }))
+      fireEvent.click(screen.getByRole('button', { name: '선택 2개 2단계로 되돌리기' }))
+
+      expect(screen.getByRole('tab', { name: /2단계 상품등록정보/ })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByRole('row', { name: `${first.name} 상품등록정보` })).toBeInTheDocument()
+      expect(screen.getByRole('row', { name: `${other.name} 상품등록정보` })).toBeInTheDocument()
+      expect(screen.getByRole('tab', { name: /3단계 등록완료/ })).toHaveTextContent('1개')
+      await waitFor(() => expect(savedBodies()).toHaveLength(1))
+      expect(savedBodies()[0].draft.rows).toEqual([
+        { ...first, stage: 'information', registrationCompletedAt: undefined },
+        { ...other, stage: 'information', registrationCompletedAt: undefined },
+        untouched,
+      ])
+      expect(savedBodies()[0].draft.templates).toEqual(initial.templates)
+      expect(savedBodies()[0].draft.labels).toEqual(initial.labels)
+      pending.release()
+      await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+      fireEvent.click(screen.getByRole('tab', { name: /3단계 등록완료/ }))
+      expect(screen.getByRole('row', { name: `${untouched.name} 등록완료 정보` })).toBeInTheDocument()
+      expect(screen.queryByRole('row', { name: `${first.name} 등록완료 정보` })).not.toBeInTheDocument()
+    })
+
+    it('restores completed products and their completion dates when a bulk return cannot be saved', async () => {
+      const fixture = downloadFixture()
+      const first = confirmRegistration(fixture.first, '2026-11-24')
+      const other = confirmRegistration(fixture.other, '2026-11-23')
+      const pending = deferSavedDraft({ ...fixture.draft, rows: [first, other] }, true)
+      await loadSavedWorkbench()
+      fireEvent.click(screen.getByRole('checkbox', { name: '등록완료 상품 전체 선택' }))
+      fireEvent.click(screen.getByRole('button', { name: '선택 2개 2단계로 되돌리기' }))
+      expect(screen.getByRole('row', { name: `${first.name} 상품등록정보` })).toBeInTheDocument()
+      expect(screen.getByRole('row', { name: `${other.name} 상품등록정보` })).toBeInTheDocument()
+      await waitFor(() => expect(savedBodies()).toHaveLength(1))
+      pending.release()
+      await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+      expect(screen.getByRole('tab', { name: /3단계 등록완료/ })).toHaveAttribute('aria-selected', 'true')
+      for (const row of [first, other]) {
+        const restored = screen.getByRole('row', { name: `${row.name} 등록완료 정보` })
+        expect(within(restored).getByLabelText(`${row.name} 등록완료일`)).toHaveValue(row.registrationCompletedAt)
+        expect(within(restored).getByText('17,700원')).toBeInTheDocument()
+        expect(within(restored).getByText('29,500원')).toBeInTheDocument()
+      }
+    })
+
+    it.each([false, true])('shows price confirmation immediately and preserves entered prices when save fails: %s', async fail => {
+      const fixture = downloadFixture()
+      const pricing = { ...fixture.first, stage: 'pricing' as const, priceConfirmedAt: undefined, manualSupplyPrice: 18000, manualSalePrice: 31000 }
+      const pending = deferSavedDraft({ ...fixture.draft, rows: [pricing] }, fail)
+      await loadSavedWorkbench()
+      fireEvent.click(screen.getByRole('button', { name: `${pricing.name} 가격설정 완료` }))
+      expect(screen.getByRole('tab', { name: /2단계 상품등록정보/ })).toHaveAttribute('aria-selected', 'true')
+      const information = screen.getByRole('row', { name: `${pricing.name} 상품등록정보` })
+      expect(within(information).getByText('18,000원')).toBeInTheDocument()
+      expect(within(information).getByText('31,000원')).toBeInTheDocument()
+      await waitFor(() => expect(savedBodies()).toHaveLength(1))
+      expect(screen.getByRole('status')).toBeInTheDocument()
+      const listsBefore = draftListRequests().length
+      pending.release()
+      await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+      expect(draftListRequests()).toHaveLength(listsBefore)
+      if (fail) {
+        expect(screen.getByRole('tab', { name: /1단계 판매가설정/ })).toHaveAttribute('aria-selected', 'true')
+        expect(screen.getByLabelText(`${pricing.name} 쿠팡공급가`)).toHaveValue(18000)
+        expect(screen.getByLabelText(`${pricing.name} 쿠팡판매가`)).toHaveValue(31000)
+      } else {
+        expect(screen.getByRole('tab', { name: /2단계 상품등록정보/ })).toHaveAttribute('aria-selected', 'true')
+        expect(screen.getByRole('row', { name: `${pricing.name} 상품등록정보` })).toHaveTextContent('31,000원')
+      }
+    })
+
+    it.each([false, true])('updates completion immediately and restores information after a failed save: %s', async fail => {
+      const fixture = downloadFixture()
+      const pending = deferSavedDraft(fixture.draft, fail)
+      await loadSavedWorkbench()
+      fireEvent.click(screen.getByRole('checkbox', { name: `${fixture.first.name} 등록완료` }))
+      expect(screen.getByRole('tab', { name: /2단계 상품등록정보/ })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.queryByRole('row', { name: `${fixture.first.name} 상품등록정보` })).not.toBeInTheDocument()
+      expect(screen.getByRole('row', { name: `${fixture.other.name} 상품등록정보` })).toBeInTheDocument()
+      expect(screen.getByRole('tab', { name: /3단계 등록완료/ })).toHaveTextContent('1개')
+      await waitFor(() => expect(savedBodies()).toHaveLength(1))
+      expect(savedBodies()[0].draft.rows[0]).toMatchObject({ stage: 'registered', fields: fixture.first.fields, manualSupplyPrice: 17700, manualSalePrice: 29500 })
+      pending.release()
+      await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+      if (fail) {
+        const restored = screen.getByRole('row', { name: `${fixture.first.name} 상품등록정보` })
+        expect(within(restored).getByLabelText('검색태그')).toHaveValue(fixture.first.fields[SEARCH_TAGS_FIELD])
+        expect(within(restored).getByText('17,700원')).toBeInTheDocument()
+        expect(within(restored).getByText('29,500원')).toBeInTheDocument()
+        expect(screen.getByRole('tab', { name: /3단계 등록완료/ })).toHaveTextContent('0개')
+      } else {
+        fireEvent.click(screen.getByRole('tab', { name: /3단계 등록완료/ }))
+        expect(screen.getByRole('row', { name: `${fixture.first.name} 등록완료 정보` })).toBeInTheDocument()
+      }
+    })
+
+    it('deletes only the confirmed completed row, persists explicit deletion metadata and keeps it deleted after reloading', async () => {
+      const fixture = downloadFixture()
+      const completed = confirmRegistration(fixture.first, '2026-11-24')
+      const retained = confirmRegistration({ ...fixture.other, name: '남길 완료 상품' }, '2026-11-23')
+      const initial = { ...fixture.draft, rows: [completed, retained, fixture.other] }
+      const saved = await openSavedWorkbench(initial)
+      fireEvent.click(screen.getByRole('tab', { name: /3단계 등록완료/ }))
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+      fireEvent.click(screen.getByRole('button', { name: `${completed.name} 등록완료 목록에서 삭제` }))
+      await waitFor(() => expect(screen.queryByRole('row', { name: `${completed.name} 등록완료 정보` })).not.toBeInTheDocument())
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining(completed.name))
+      expect(savedBodies().at(-1)).toMatchObject({ deleteCompletedRowIds: [completed.id] })
+      expect(savedBodies().at(-1)!.draft.rows).toEqual([retained, fixture.other])
+      expect(savedBodies().at(-1)!.draft.labels).toEqual(initial.labels)
+      expect(savedBodies().at(-1)!.draft.templates).toEqual(initial.templates)
+      await waitFor(() => expect(screen.getByRole('button', { name: '새 작업하기', exact: true })).toBeEnabled())
+      fireEvent.click(screen.getByRole('button', { name: '새 작업하기', exact: true }))
+      fireEvent.change(screen.getByLabelText('저장된 작업 불러오기'), { target: { value: saved.id } })
+      await screen.findByRole('row', { name: `${fixture.other.name} 상품등록정보` })
+      fireEvent.click(screen.getByRole('tab', { name: /3단계 등록완료/ }))
+      expect(screen.queryByRole('row', { name: `${completed.name} 등록완료 정보` })).not.toBeInTheDocument()
+      expect(screen.getByRole('row', { name: `${retained.name} 등록완료 정보` })).toBeInTheDocument()
+    })
+
+    it('keeps a completed row without posting when its deletion is cancelled', async () => {
+      const fixture = downloadFixture()
+      const completed = confirmRegistration(fixture.first, '2026-11-24')
+      await openSavedWorkbench({ ...fixture.draft, rows: [completed] })
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+      fireEvent.click(screen.getByRole('button', { name: `${completed.name} 등록완료 목록에서 삭제` }))
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(savedBodies()).toHaveLength(0)
+      expect(screen.getByRole('row', { name: `${completed.name} 등록완료 정보` })).toBeInTheDocument()
+    })
+
+    it('keeps the completed list intact when deletion cannot be saved', async () => {
+      const fixture = downloadFixture()
+      const completed = confirmRegistration(fixture.first, '2026-11-24')
+      const other = confirmRegistration(fixture.other, '2026-11-23')
+      mockSavedDraft({ ...fixture.draft, rows: [completed, other] })
+      const fallback = vi.mocked(fetch)
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url.endsWith('/drafts') && init?.method === 'POST'
+        ? { ok: false, status: 409, json: async () => ({ error: '새로운 저장 내용이 있습니다.' }) }
+        : fallback(url, init)))
+      await loadSavedWorkbench()
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      fireEvent.click(screen.getByRole('button', { name: `${completed.name} 등록완료 목록에서 삭제` }))
+      await waitFor(() => expect(savedBodies()).toHaveLength(1))
+      await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+      expect(screen.getByRole('row', { name: `${completed.name} 등록완료 정보` })).toBeInTheDocument()
+      expect(screen.getByRole('row', { name: `${other.name} 등록완료 정보` })).toBeInTheDocument()
+    })
+
+    it('disables completed-row deletion for a verified legacy Supplier Hub receipt', async () => {
+      const fixture = downloadFixture()
+      const completed = {
+        ...confirmRegistration(fixture.first, '2026-11-24'),
+        submission: { status: 'succeeded' as const, completedAt: '2026-11-24T01:00:00.000Z', receiptId: 'verified-receipt' },
+      }
+      await openSavedWorkbench({ ...fixture.draft, rows: [completed] })
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+      const button = screen.getByRole('button', { name: `${completed.name} 등록완료 목록에서 삭제` })
+      expect(button).toBeDisabled()
+      fireEvent.click(button)
+      expect(confirm).not.toHaveBeenCalled()
+      expect(savedBodies()).toHaveLength(0)
+    })
+
+    it('waits for save and downloads all stage-two products from the server-saved draft, excluding other stages', async () => {
+      const fixture = downloadFixture()
+      const otherInformation = { ...fixture.other, priceConfirmedAt: '2026-11-21T00:00:00.000Z' }
+      const completed = confirmRegistration({ ...fixture.other, id: crypto.randomUUID(), name: '완료된 별도 상품' }, '2026-11-20')
+      const pricing = { ...createRegistrationRow(second, '블랙'), name: '가격 설정 중 상품' }
+      const initial = { ...fixture.draft, rows: [fixture.first, otherInformation, completed, pricing] }
+      mockSavedDraft(initial)
+      const fallback = vi.mocked(fetch)
+      let releaseSave!: () => void
+      const pendingSave = new Promise<void>(resolve => { releaseSave = resolve })
+      const serverName = '서버가 저장한 작업 이름'
+      const filename = '쿠팡등록_원본.xlsx'
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/export')) return downloadResponse(filename)
+        if (url.endsWith('/drafts') && init?.method === 'POST') {
+          await pendingSave
+          const response = await fallback(url, init)
+          const body = await response.json()
+          return { ...response, json: async () => ({ ...body, payload: { ...body.payload, name: serverName } }) }
+        }
+        return fallback(url, init)
+      }))
+      const browser = mockDownloadBrowser()
+      await loadSavedWorkbench()
+      fireEvent.click(screen.getByRole('tab', { name: /2단계 상품등록정보/ }))
+      expect(await screen.findByRole('row', { name: `${otherInformation.name} 상품등록정보` })).toBeInTheDocument()
+      expect(screen.queryByRole('row', { name: `${completed.name} 상품등록정보` })).not.toBeInTheDocument()
+      expect(screen.queryByRole('row', { name: `${pricing.name} 상품등록정보` })).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: '엑셀 다운로드' }))
+      await waitFor(() => expect(savedBodies()).toHaveLength(1))
+      expect(exportBodies()).toHaveLength(0)
+      expect(browser.createObjectURL).not.toHaveBeenCalled()
+      releaseSave()
+      await waitFor(() => expect(browser.clicks).toHaveLength(1))
+      expect(exportBodies()).toEqual([{ draft: { ...savedBodies()[0].draft, name: serverName }, rowIds: [fixture.first.id, otherInformation.id] }])
+      expect(savedBodies()[0].draft.rows.map(row => row.id)).toEqual(initial.rows.map(row => row.id))
+      expect(browser.clicks[0]).toEqual({ download: filename, href: 'blob:official-download' })
+      expect(browser.revokeObjectURL).toHaveBeenCalledWith('blob:official-download')
+    })
+
+    it('exports only selected stage-two row IDs and uses a ZIP filename returned by the server', async () => {
+      const fixture = downloadFixture()
+      mockSavedDraft(fixture.draft)
+      const fallback = vi.mocked(fetch)
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url.endsWith('/export') ? downloadResponse('카테고리별_엑셀.zip', true) : fallback(url, init)))
+      const browser = mockDownloadBrowser()
+      await loadSavedWorkbench()
+      fireEvent.click(screen.getByRole('checkbox', { name: `${fixture.other.name} 선택` }))
+      fireEvent.click(screen.getByRole('button', { name: '선택 1개 엑셀 다운로드' }))
+      await waitFor(() => expect(browser.clicks).toHaveLength(1))
+      expect(exportBodies()).toHaveLength(1)
+      expect(exportBodies()[0].rowIds).toEqual([fixture.other.id])
+      expect(exportBodies()[0].draft.rows).toHaveLength(2)
+      expect(browser.clicks[0].download).toBe('카테고리별_엑셀.zip')
+    })
+
+    it('does not export or create a download when saving the draft fails with a revision conflict', async () => {
+      const fixture = downloadFixture()
+      mockSavedDraft(fixture.draft)
+      const fallback = vi.mocked(fetch)
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url.endsWith('/drafts') && init?.method === 'POST'
+        ? { ok: false, status: 409, json: async () => ({ error: '새로운 저장 내용이 있습니다.' }) }
+        : fallback(url, init)))
+      const browser = mockDownloadBrowser()
+      await loadSavedWorkbench()
+      fireEvent.click(screen.getByRole('button', { name: '엑셀 다운로드' }))
+      await waitFor(() => expect(savedBodies()).toHaveLength(1))
+      await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+      expect(exportBodies()).toHaveLength(0)
+      expect(browser.createObjectURL).not.toHaveBeenCalled()
+      expect(screen.getByRole('row', { name: `${fixture.first.name} 상품등록정보` })).toBeInTheDocument()
+    })
   })
 })
 
@@ -892,8 +1364,85 @@ function manualTemplate(id: string, name: string, sheetName: string, columns: Te
   return { id, name, file: { name, data: '' }, sheets: [{ name: sheetName, columns }] }
 }
 
-function savedBodies(): Array<{ draft: RegistrationDraft }> {
+function savedBodies(): Array<{ draft: RegistrationDraft; deleteCompletedRowIds?: string[] }> {
   return vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith('/drafts') && init?.method === 'POST').map(([, init]) => JSON.parse(String(init!.body)))
+}
+
+function draftListRequests() {
+  return vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith('/drafts') && init?.method !== 'POST')
+}
+
+async function saveDraftFromInformation() {
+  fireEvent.click(screen.getByRole('tab', { name: /2단계 상품등록정보/ }))
+  const save = screen.getByRole('button', { name: '등록정보 저장' })
+  await waitFor(() => expect(save).toBeEnabled())
+  fireEvent.click(save)
+}
+
+function deferSavedDraft(initial: RegistrationDraft, fail = false) {
+  mockSavedDraft(initial)
+  const fallback = vi.mocked(fetch)
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/drafts') && init?.method === 'POST') {
+      await pending
+      if (fail) return { ok: false, status: 409, json: async () => ({ error: '새로운 저장 내용이 있습니다.' }) }
+    }
+    return fallback(url, init)
+  }))
+  return { release }
+}
+
+function downloadFixture() {
+  const template = manualTemplate('download-template', '저장한_원본.xlsx', 'QF_99_저장양식', [
+    { column: 1, label: '상품명', requirement: '필수', guide: '' },
+    { column: 2, label: '공급가', requirement: '필수', guide: '' },
+    { column: 3, label: '쿠팡 판매가', requirement: '필수', guide: '' },
+  ])
+  template.file.data = 'b3JpZ2luYWw='
+  const makeRow = (name: string): RegistrationRow => ({
+    ...confirmPricing({ ...createRegistrationRow(source, '베이지'), name, sourceCode: '', priceMode: 'manual', manualSupplyPrice: 17700, saleMode: 'manual', manualSalePrice: 29500 }, 1, '2026-11-20T00:00:00.000Z'),
+    templateId: template.id, sheetName: template.sheets[0].name, label: '보존할_품질표시.jpg',
+    fields: { 브랜드: '보존할 브랜드', [SEARCH_TAGS_FIELD]: '보존할 검색태그', [WARRANTY_FIELD]: WARRANTY_DEFAULT, [AS_CONTACT_FIELD]: AS_CONTACT_DEFAULT },
+  })
+  const first = makeRow('먼저 완료할 상품')
+  const other = makeRow('다른 상품')
+  const draft = { ...blankDraft(), name: '다운로드할 작업', rows: [first, other], templates: [template], labels: [{ name: '보존할_품질표시.jpg', data: 'aW1hZ2U=' }] }
+  expect(rowIssues(first, draft)).toEqual([])
+  expect(rowIssues(other, draft)).toEqual([])
+  return { draft, first, other }
+}
+
+async function openSavedWorkbench(initial: RegistrationDraft) {
+  const saved = mockSavedDraft(initial)
+  await loadSavedWorkbench()
+  return saved
+}
+
+async function loadSavedWorkbench() {
+  render(<CoupangRegistrationWorkbench />)
+  await screen.findByRole('option', { name: /단계 작업/ })
+  fireEvent.change(screen.getByLabelText('저장된 작업 불러오기'), { target: { value: 'draft-1' } })
+  await waitFor(() => expect(screen.getByRole('button', { name: '새 작업으로 저장' })).toBeEnabled())
+}
+
+function exportBodies(): Array<{ draft: RegistrationDraft; rowIds: string[] }> {
+  return vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith('/export') && init?.method === 'POST').map(([, init]) => JSON.parse(String(init!.body)))
+}
+
+function downloadResponse(filename: string, zip = false) {
+  const type = zip ? 'application/zip' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  return { ok: true, headers: new Headers({ 'Content-Type': type, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}` }), blob: async () => new Blob(['official-download-bytes'], { type }) }
+}
+
+function mockDownloadBrowser() {
+  const createObjectURL = vi.fn(() => 'blob:official-download')
+  const revokeObjectURL = vi.fn()
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }))
+  const clicks: Array<{ download: string; href: string }> = []
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function(this: HTMLAnchorElement) { clicks.push({ download: this.download, href: this.href }) })
+  return { clicks, createObjectURL, revokeObjectURL }
 }
 
 async function openCatalogSearch(query: string) {
@@ -904,10 +1453,18 @@ async function openCatalogSearch(query: string) {
   return screen.findByRole('dialog', { name: 'B2B 상품 검색' })
 }
 
-async function chooseUploadedSheet(name: string, template: RegistrationDraft['templates'][number]) {
-  await screen.findAllByRole('option', { name: new RegExp(template.name.replace('.', '\\.')) })
-  await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
-  fireEvent.change(within(screen.getByRole('row', { name: name + ' 상품등록정보' })).getByLabelText('업로드한 카테고리 양식'), { target: { value: template.id + ':' + template.sheets[0].name } })
+async function openCategoryPicker(row: HTMLElement) {
+  const trigger = within(row).getByRole('button', { name: '업로드한 카테고리 양식' })
+  await waitFor(() => expect(trigger).toBeEnabled())
+  fireEvent.click(trigger)
+  return screen.findByRole('dialog', { name: '카테고리 엑셀 양식 선택' })
+}
+
+async function chooseUploadedSheet(name: string, template: RegistrationDraft['templates'][number], sheetName = template.sheets[0].name) {
+  const picker = await openCategoryPicker(screen.getByRole('row', { name: name + ' 상품등록정보' }))
+  fireEvent.change(within(picker).getByRole('textbox', { name: '카테고리 양식 검색' }), { target: { value: template.name } })
+  fireEvent.click(await within(picker).findByRole('button', { name: `${sheetName} · ${template.name} 선택` }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '카테고리 엑셀 양식 선택' })).not.toBeInTheDocument())
   await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
 }
 

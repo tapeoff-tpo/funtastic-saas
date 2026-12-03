@@ -1,0 +1,83 @@
+import { readFile } from 'node:fs/promises'
+import { beforeAll, afterAll, expect, it, vi } from 'vitest'
+
+const memory = vi.hoisted(() => ({ client: null as unknown as import('@electric-sql/pglite').PGlite }))
+vi.mock('@/lib/db', async () => {
+  const { PGlite } = await import('@electric-sql/pglite')
+  const { drizzle } = await import('drizzle-orm/pglite')
+  memory.client = new PGlite()
+  const database = drizzle(memory.client)
+  return { db: {
+    execute: async (query: Parameters<typeof database.execute>[0]) => (await database.execute(query)).rows,
+    transaction: (callback: (tx: { execute: typeof database.execute }) => Promise<unknown>) =>
+      database.transaction((tx) => callback({
+        execute: (async (query: Parameters<typeof database.execute>[0]) => (await tx.execute(query)).rows) as unknown as typeof database.execute,
+      })),
+  } }
+})
+
+import { db } from '@/lib/db'
+import { addSsjFundEvent, getSsjFundData, recordSsjBulkPayments } from './ssj-fund'
+
+const workspace = '00000000-0000-4000-8000-000000000001'
+const bulk = '00000000-0000-4000-8000-000000000002'
+const regular = '00000000-0000-4000-8000-000000000003'
+const event = (tail: string) => '00000000-0000-4000-8000-0000000000' + tail
+const actor = { userId: workspace, actorId: workspace, memo: null }
+
+beforeAll(async () => {
+  await memory.client.exec(`
+    CREATE ROLE anon;
+    CREATE ROLE authenticated;
+    CREATE TABLE products (user_id uuid, internal_sku text, metadata jsonb);
+    CREATE TABLE purchase_request_items (id uuid, user_id uuid, status text, sku text,
+      product_name text, purchase_management_code text, requested_quantity integer,
+      actual_purchase_quantity integer, bulk_payment_pending boolean, bulk_payment_due_date date,
+      bulk_payment_deposit_cny numeric, bulk_payment_deposit_paid_at date, payment_paid_at timestamptz, payment_status text);
+    CREATE TABLE purchase_fund_entries (id uuid, user_id uuid, entry_type text,
+      occurred_on date, created_at timestamptz, details jsonb, voided_at timestamptz);
+  `)
+  await memory.client.exec(await readFile('supabase/migrations/20261130000000_ssj_fund_events.sql', 'utf8'))
+})
+
+afterAll(async () => memory.client.close())
+
+it('preserves old debits, charges an older carried request, and persists a bulk payment after the source is removed', async () => {
+  await memory.client.query(`INSERT INTO products VALUES ($1, 'A', '{"esa009m":{"신규원가(元)":"25"}}')`, [workspace])
+  await memory.client.query(`INSERT INTO purchase_request_items VALUES
+    ($1,$3,'purchase_completed','A','테스트 상품','bulk',120,120,true,'2026-12-10',0,null,null,'pending'),
+    ($2,$3,'purchased','A','테스트 상품','regular',1,null,false,null,0,null,null,'pending')
+  `, [bulk, regular, workspace])
+  const lines = (id: string, code: string, amount: number, quantity: number) => JSON.stringify({
+    lines: [{ sourcePurchaseItemId: id, purchaseManagementCode: code, sku: 'A', productName: '테스트 상품', quantity, totalCostYuan: amount }],
+  })
+  await memory.client.query(`INSERT INTO purchase_fund_entries VALUES
+    ($1,$2,'purchase_debit','2026-11-23','2026-11-23T00:00Z',$3,null),
+    ($4,$2,'purchase_debit','2026-11-20','2026-11-20T00:00Z',$5,null)
+  `, [event('11'), workspace, lines(bulk, 'bulk', 3000, 120), event('12'), lines(event('13'), 'old', 1000, 10)])
+
+  expect((await getSsjFundData(workspace)).balanceCents).toBeNull()
+  await addSsjFundEvent({ ...actor, eventId: event('10'), kind: 'opening', amount: 20_000, openingDebt: 60_000, openingAt: '2026-11-30T17:30:00+09:00' })
+  expect((await getSsjFundData(workspace)).balanceCents).toBe(2_000_000)
+  const add = { ...actor, eventId: event('20'), kind: 'advance' as const, amount: 30_000 }
+  await addSsjFundEvent(add)
+  await addSsjFundEvent(add)
+  expect((await getSsjFundData(workspace)).debtCents).toBe(9_000_000)
+
+  await memory.client.query("UPDATE purchase_request_items SET status='purchase_completed' WHERE id=$1", [regular])
+  await memory.client.query(`INSERT INTO purchase_fund_entries VALUES
+    ($1,$2,'purchase_debit','2026-11-29','2026-12-01T00:00Z',$3,null)
+  `, [event('14'), workspace, lines(regular, 'regular', 25, 1)])
+  expect((await getSsjFundData(workspace)).balanceCents).toBe(4_997_500)
+
+  await memory.client.query("UPDATE purchase_request_items SET bulk_payment_pending=false, payment_status='paid', payment_paid_at='2026-12-10T00:00Z' WHERE id=$1", [bulk])
+  await recordSsjBulkPayments(db, workspace, [bulk])
+  await memory.client.query('DELETE FROM purchase_request_items WHERE id=$1', [bulk])
+  const settled = await getSsjFundData(workspace)
+  expect(settled.pending).toHaveLength(0)
+  expect(settled.balanceCents).toBe(4_697_500)
+  await addSsjFundEvent({ ...actor, eventId: event('21'), kind: 'remittance', amount: 100_000 })
+  const remitted = await getSsjFundData(workspace)
+  expect(remitted.balanceCents).toBe(5_697_500)
+  expect(remitted.debtCents).toBe(0)
+})

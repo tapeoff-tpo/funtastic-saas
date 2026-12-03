@@ -1,0 +1,109 @@
+.listOptions,
+.pageSize,
+.pagination,
+.pageButtons,
+.loadError {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.page.page {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding-top: 1.25rem;
+}
+.searchFilters,
+.groupFilter {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.searchFilters { flex-wrap: wrap; }
+.searchFilters > label:first-child { width: min(420px, 100%); }
+.groupFilter { gap: 0.45rem; white-space: nowrap; }
+.groupFilter select { min-width: 175px; }
+.download {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 36px;
+  padding: 0.5rem 0.8rem;
+  border: 1px solid #d9dee8;
+  border-radius: 7px;
+  color: #353c48;
+  background: #fff;
+  font-size: 0.83rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+.download:hover { background: #f8f9fb; }
+
+.filters,
+.listOptions { flex-wrap: wrap; }
+.table.table {
+  min-width: 1080px;
+  table-layout: fixed;
+}
+.table col { width: calc(100% / 7); }
+.table.table th,
+.table.table td {
+  padding: 0.7rem 0.5rem;
+  text-align: center;
+  vertical-align: middle;
+}
+.table.table td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.table.table td:last-child > div { justify-content: center; }
+.pageSize { gap: 0.45rem; white-space: nowrap; }
+.pageSize select {
+  min-height: 34px;
+  padding: 0.35rem 1.8rem 0.35rem 0.65rem;
+  border: 1px solid #d9dee8;
+  border-radius: 7px;
+  background: #fff;
+  color: #16181d;
+  font: inherit;
+}
+
+.loadingStatus {
+  min-height: 30px;
+  padding: 0 1rem 0.5rem;
+  color: #697386;
+  font-size: 0.8rem;
+}
+
+.pagination {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 0.85rem 1rem;
+  border-top: 1px solid #e5e7eb;
+  font-size: 0.84rem;
+  color: #697386;
+}
+
+.pageButtons { flex-wrap: wrap; gap: 0.35rem; }
+.pageButtons button { min-width: 34px; }
+.pageButtons button:disabled { cursor: default; opacity: 0.5; }
+.ellipsis { padding: 0 0.2rem; }
+.loadError {
+  justify-content: space-between;
+  margin: 0 1rem 0.75rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid #ffd0d0;
+  border-radius: 7px;
+  background: #fff4f4;
+  color: #bd2d2d;
+  font-size: 0.85rem;
+}
+
+@media (max-width: 640px) {
+  .searchFilters { width: 100%; }
+  .listOptions { width: 100%; justify-content: space-between; }
+  .pagination { justify-content: center; }
+  .pageButtons { justify-content: center; }
+}

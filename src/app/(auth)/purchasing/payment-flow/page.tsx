@@ -1,6 +1,10 @@
 import Link from 'next/link'
 import type { Metadata } from 'next'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
+import { getUserMenuAccess } from '@/lib/auth/menu-access'
+import { getSsjPurchaseRankings } from '@/lib/purchasing/ssj-purchase-rankings'
+import { getSsjFundData } from '@/lib/purchasing/ssj-fund'
+import { SsjFundPanel } from './ssj-fund-panel'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import {
@@ -26,7 +30,12 @@ export default async function PurchasePaymentFlowPage() {
     userId: workspaceUserId,
     fallbackExchangeRateKrw: exchangeRateReference.rate,
   })
-  const fundLedger = await getPurchaseFundLedgerData(workspaceUserId, 100, exchangeRateReference.rate)
+  const [fundLedger, ssjFund, access, rawRankings] = await Promise.all([
+    getPurchaseFundLedgerData(workspaceUserId, 100, exchangeRateReference.rate),
+    getSsjFundData(workspaceUserId),
+    getUserMenuAccess(user.id, user),
+    getSsjPurchaseRankings(workspaceUserId).catch(() => null),
+  ])
 
   return (
     <div className="space-y-5">
@@ -43,7 +52,12 @@ export default async function PurchasePaymentFlowPage() {
         </Link>
       </header>
 
-      <PurchaseFundLedgerPanel data={fundLedger} exchangeRateReference={exchangeRateReference} />
+      <SsjFundPanel data={ssjFund} rate={exchangeRateReference} canOpen={Boolean(access?.superAdmin)}
+        rawRankings={rawRankings} />
+      <details className="space-y-3 rounded-lg border p-4">
+        <summary className="cursor-pointer text-sm font-medium">기존 발주 차감·입금 장부</summary>
+        <PurchaseFundLedgerPanel data={fundLedger} exchangeRateReference={exchangeRateReference} />
+      </details>
     </div>
   )
 }

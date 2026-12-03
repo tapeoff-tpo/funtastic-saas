@@ -19,7 +19,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { PURCHASE_ARRIVAL_WAREHOUSES } from '@/lib/purchasing/purchase-arrival-warehouse'
+import { PURCHASE_ARRIVAL_WAREHOUSES, type PurchaseArrivalWarehouse } from '@/lib/purchasing/purchase-arrival-warehouse'
 import {
   PURCHASE_PAYMENT_STATUSES,
   PURCHASE_PAYMENT_STATUS_LABELS,
@@ -1772,6 +1772,7 @@ function PurchaseReviewStatusFilterControl({
 export function PurchasePaginationControls({
   basePath,
   status,
+  arrivalWarehouse,
   search,
   outboundDates,
   showCosts,
@@ -1785,6 +1786,7 @@ export function PurchasePaginationControls({
   idSuffix = 'default',
 }: {
   basePath: string
+  arrivalWarehouse?: PurchaseArrivalWarehouse
   status: PurchaseRequestStatus | undefined
   search: string | undefined
   outboundDates: string[]
@@ -1804,6 +1806,7 @@ export function PurchasePaginationControls({
   function href(nextPage: number, nextPageSize: number) {
     const params = new URLSearchParams()
     if (status) params.set('status', status)
+    if (arrivalWarehouse) params.set('arrivalWarehouse', arrivalWarehouse)
     if (search) params.set('search', search)
     outboundDates.forEach((date) => params.append('outboundDate', date))
     if (showCosts) params.set('showCosts', '1')

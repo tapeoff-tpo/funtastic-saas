@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PgDialect } from 'drizzle-orm/pg-core'
 
 const mocks = vi.hoisted(() => ({
   execute: vi.fn(),
@@ -7,14 +8,15 @@ const mocks = vi.hoisted(() => ({
   chinaInventory: vi.fn(),
   stockList: vi.fn(),
   latestUpload: vi.fn(),
+  roundUploads: vi.fn(),
 }))
 vi.mock('@/lib/db', () => ({ db: { execute: mocks.execute, select: () => ({ from: () => ({ where: mocks.purchaseWhere }) }) } }))
 vi.mock('@/lib/purchasing/items', () => ({ getSkuOutgoingMetrics: mocks.outgoing }))
 vi.mock('@/lib/purchasing/saas-china-outbound', () => ({ getSaasChinaInventory: mocks.chinaInventory }))
 vi.mock('./short-meeting-stock-list', () => ({ getShortMeetingStockList: mocks.stockList }))
-vi.mock('./short-meeting-uploads', () => ({ getLatestShortMeetingUpload: mocks.latestUpload, todayInSeoul: () => '2026-11-11' }))
+vi.mock('./short-meeting-uploads', () => ({ getLatestShortMeetingUpload: mocks.latestUpload, getShortMeetingRoundUploads: mocks.roundUploads, todayInSeoul: () => '2026-11-11' }))
 
-import { getShortMeetingData, summarizeMeetingPurchases } from './short-meeting'
+import { buildShortMeetingDayTotal, buildShortMeetingSnapshot, getShortMeetingData, summarizeMeetingPurchases } from './short-meeting'
 
 describe('short meeting data assembly', () => {
   beforeEach(() => {
@@ -98,10 +100,139 @@ describe('short meeting data assembly', () => {
   it('does not fall back to unrelated SaaS orders when no file was applied for the selected date', async () => {
     mocks.latestUpload.mockResolvedValueOnce(null)
     const data = await getShortMeetingData('workspace-owner', '2026-11-12')
-    expect(mocks.latestUpload).toHaveBeenCalledWith('workspace-owner', '2026-11-12')
+    expect(mocks.latestUpload).toHaveBeenCalledWith('workspace-owner', '2026-11-12', { round: 1 })
     expect(data).toMatchObject({ meetingDate: '2026-11-12', upload: null, rows: [] })
     expect(mocks.execute).not.toHaveBeenCalled()
     expect(mocks.outgoing).not.toHaveBeenCalled()
+  })
+
+  it('keeps earlier unclassified uploads in their own legacy view', async () => {
+    await getShortMeetingData('workspace-owner', '2026-11-11', 'legacy')
+    expect(mocks.latestUpload).toHaveBeenCalledWith('workspace-owner', '2026-11-11', { round: null })
+  })
+
+  it('loads a specifically selected legacy upload without applying its id to other rounds', async () => {
+    await getShortMeetingData('workspace-owner', '2026-11-11', 'legacy', 'previous-upload-id')
+    expect(mocks.latestUpload).toHaveBeenLastCalledWith('workspace-owner', '2026-11-11', { round: null, uploadId: 'previous-upload-id' })
+    await getShortMeetingData('workspace-owner', '2026-11-11', '1', 'previous-upload-id')
+    expect(mocks.latestUpload).toHaveBeenLastCalledWith('workspace-owner', '2026-11-11', { round: 1 })
+  })
+
+  it('uses the saved snapshot for each round without re-reading present stock, purchases, or sheet', async () => {
+    const snapshot = {
+      rows: [{ sku: 'A', productName: '상품', optionName: '단품', todayOutbound: 4, currentStock: 12, stockAfterOutbound: 8, averageDailyOutbound: 30, monthOutbound: 7, stockStatus: 'normal', outOfStock: '품절', chinaStock: 5, chinaShipmentDate: null, chinaOrderDate: null, chinaOrderStatus: null, location: '-' }],
+      sheetStatus: 'available', summary: { productCount: 1, todayOutbound: 4, outOfStockCount: 0, riskCount: 0 }, capturedAt: '2026-11-11T01:00:00.000Z',
+    }
+    mocks.latestUpload.mockResolvedValueOnce({ fileName: 'morning.xlsx', rowCount: 1, appliedAt: '2026-11-11 01:00:00+00', rawAvailable: true, items: [], snapshot })
+    const data = await getShortMeetingData('workspace-owner', '2026-11-11', '1')
+    expect(mocks.latestUpload).toHaveBeenCalledWith('workspace-owner', '2026-11-11', { round: 1 })
+    expect(data).toMatchObject({ rows: snapshot.rows, sheetStatus: 'available', snapshotStatus: 'captured', snapshotAt: snapshot.capturedAt })
+    expect(mocks.execute).not.toHaveBeenCalled()
+    expect(mocks.stockList).not.toHaveBeenCalled()
+    expect(mocks.chinaInventory).not.toHaveBeenCalled()
+  })
+
+  it('queries the selected second round and marks older uncaptured uploads as live data', async () => {
+    const data = await getShortMeetingData('workspace-owner', '2026-11-11', '2')
+    expect(mocks.latestUpload).toHaveBeenCalledWith('workspace-owner', '2026-11-11', { round: 2 })
+    expect(data.snapshotStatus).toBe('live-legacy')
+    expect(data.snapshotAt).toBeNull()
+    expect(data.rows.find((row) => row.sku === 'A')?.currentStock).toBe(10)
+  })
+
+  it('keeps morning and afternoon quantities and captured stock independent', async () => {
+    const row = { sku: 'A', productName: '상품', optionName: '단품', todayOutbound: 4, currentStock: 20, stockAfterOutbound: 16, averageDailyOutbound: 30, monthOutbound: 7, stockStatus: 'normal', outOfStock: null, chinaStock: 5, chinaShipmentDate: null, chinaOrderDate: null, chinaOrderStatus: null, location: '-' }
+    const summary = { productCount: 1, todayOutbound: 4, outOfStockCount: 0, riskCount: 0 }
+    mocks.latestUpload.mockImplementation(async (_user, _date, options) => options.round === 1
+      ? { fileName: 'morning.xlsx', rowCount: 1, appliedAt: 'morning', rawAvailable: true, snapshot: { rows: [row], sheetStatus: 'available', summary, capturedAt: '2026-11-11T00:00:00.000Z' } }
+      : { fileName: 'afternoon.xlsx', rowCount: 1, appliedAt: 'afternoon', rawAvailable: true, snapshot: { rows: [{ ...row, todayOutbound: 3, currentStock: 10, stockAfterOutbound: 7 }], sheetStatus: 'available', summary: { ...summary, todayOutbound: 3 }, capturedAt: '2026-11-11T06:00:00.000Z' } })
+    const first = await getShortMeetingData('workspace-owner', '2026-11-11', '1')
+    const second = await getShortMeetingData('workspace-owner', '2026-11-11', '2')
+    expect(first.rows[0]).toMatchObject({ todayOutbound: 4, currentStock: 20, stockAfterOutbound: 16 })
+    expect(second.rows[0]).toMatchObject({ todayOutbound: 3, currentStock: 10, stockAfterOutbound: 7 })
+    expect(first.snapshotAt).toBe('2026-11-11T00:00:00.000Z')
+    expect(second.snapshotAt).toBe('2026-11-11T06:00:00.000Z')
+    expect(mocks.execute).not.toHaveBeenCalled()
+    expect(mocks.stockList).not.toHaveBeenCalled()
+  })
+
+  it('captures a sheet connection failure instead of treating it as an empty list', async () => {
+    mocks.stockList.mockRejectedValueOnce(new Error('unavailable'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const snapshot = await buildShortMeetingSnapshot('workspace-owner', '2026-11-11', [{ sku: 'A', productName: '상품', optionName: '', quantity: 4 }])
+    expect(snapshot.sheetStatus).toBe('unavailable')
+    expect(snapshot.capturedAt).toBe('2026-11-11T03:00:00.000Z')
+    expect(snapshot.rows.find((row) => row.sku === 'A')).toMatchObject({ outOfStock: null, chinaStock: 13 })
+  })
+
+  it('enriches the union of both rounds from current stock without mutating inventory', async () => {
+    mocks.roundUploads.mockResolvedValueOnce({
+      first: { items: [{ sku: 'A', productName: '상품 A', optionName: '옵션', quantity: 4 }, { sku: 'B', productName: '상품 B', optionName: '', quantity: 1 }] },
+      second: { items: [{ sku: 'A', productName: '상품 A', optionName: '옵션', quantity: 3 }, { sku: 'C', productName: '상품 C', optionName: '', quantity: 2 }] },
+      legacy: { items: [{ sku: 'A', quantity: 999 }] },
+    })
+    mocks.execute.mockResolvedValueOnce({ rows: [
+      { sku: 'A', productName: '상품 A', optionName: '옵션', todayOutbound: '7', currentStock: '10', location: 'A-1' },
+      { sku: 'B', productName: '상품 B', optionName: '', todayOutbound: '1', currentStock: '8', location: 'B-1' },
+      { sku: 'C', productName: '상품 C', optionName: '', todayOutbound: '2', currentStock: '7', location: 'C-1' },
+    ] })
+    const result = await buildShortMeetingDayTotal('workspace-owner', '2026-11-11')
+    expect(mocks.roundUploads).toHaveBeenCalledWith('workspace-owner', '2026-11-11')
+    expect(result).toMatchObject({ firstAvailable: true, secondAvailable: true, sheetStatus: 'available', calculatedAt: '2026-11-11T03:00:00.000Z', quantities: {
+      A: { firstQuantity: 4, secondQuantity: 3 }, B: { firstQuantity: 1, secondQuantity: 0 }, C: { firstQuantity: 0, secondQuantity: 2 },
+    } })
+    expect(result.rows.find((row) => row.sku === 'A')).toMatchObject({ todayOutbound: 7, currentStock: 10, stockAfterOutbound: 3, chinaStock: 13, outOfStock: '일시품절', monthOutbound: 17 })
+    expect(result.rows.find((row) => row.sku === 'B')).toMatchObject({ todayOutbound: 1, currentStock: 8, stockAfterOutbound: 7 })
+    expect(result.rows.find((row) => row.sku === 'C')).toMatchObject({ todayOutbound: 2, currentStock: 7, stockAfterOutbound: 5 })
+    const query = new PgDialect().sqlToQuery(mocks.execute.mock.calls[0][0])
+    expect(query.sql.trimStart()).toMatch(/^WITH\b/i)
+    expect(query.sql).not.toMatch(/\b(INSERT|UPDATE|DELETE)\b/i)
+    expect(query.params).toContain(JSON.stringify([
+      { sku: 'A', productName: '상품 A', optionName: '옵션', quantity: 7 },
+      { sku: 'B', productName: '상품 B', optionName: '', quantity: 1 },
+      { sku: 'C', productName: '상품 C', optionName: '', quantity: 2 },
+    ]))
+  })
+
+  it('marks the combined total incomplete when one round is missing', async () => {
+    mocks.roundUploads.mockResolvedValueOnce({ first: null, second: { items: [{ sku: 'A', productName: '상품', optionName: '', quantity: 5 }] }, legacy: null })
+    const result = await buildShortMeetingDayTotal('workspace-owner', '2026-11-11')
+    expect(result.firstAvailable).toBe(false)
+    expect(result.secondAvailable).toBe(true)
+    expect(result.quantities.A).toEqual({ firstQuantity: null, secondQuantity: 5 })
+    expect(result.calculatedAt).toBe('2026-11-11T03:00:00.000Z')
+  })
+
+  it('does not query stock or the external sheet when neither round is available', async () => {
+    mocks.roundUploads.mockResolvedValueOnce({ first: null, second: null, legacy: null })
+    const result = await buildShortMeetingDayTotal('workspace-owner', '2026-11-11')
+    expect(result).toEqual({ rows: [], quantities: {}, firstAvailable: false, secondAvailable: false, sheetStatus: 'unavailable', calculatedAt: null })
+    expect(mocks.execute).not.toHaveBeenCalled()
+    expect(mocks.stockList).not.toHaveBeenCalled()
+  })
+
+  it('handles arbitrary SKU keys as own properties without altering object prototypes', async () => {
+    mocks.roundUploads.mockResolvedValueOnce({ first: { items: [{ sku: '__proto__', productName: '상품', optionName: '', quantity: 1 }] }, second: null, legacy: null })
+    const result = await buildShortMeetingDayTotal('workspace-owner', '2026-11-11')
+    expect(Object.getPrototypeOf(result.quantities)).toBe(Object.prototype)
+    expect(Object.hasOwn(result.quantities, '__proto__')).toBe(true)
+    expect(result.quantities['__proto__']).toEqual({ firstQuantity: 1, secondQuantity: null })
+  })
+
+  it('distinguishes missing domestic inventory from an actual zero balance in the combined view', async () => {
+    mocks.roundUploads.mockResolvedValueOnce({
+      first: { items: [{ sku: 'A', productName: '미등록', optionName: '', quantity: 1 }, { sku: 'B', productName: '실제 0', optionName: '', quantity: 1 }] },
+      second: { items: [] }, legacy: null,
+    })
+    mocks.execute.mockResolvedValueOnce({ rows: [
+      { sku: 'A', productName: '미등록', optionName: '', todayOutbound: '1', currentStock: '0', inventoryKnown: false, location: '-' },
+      { sku: 'B', productName: '실제 0', optionName: '', todayOutbound: '1', currentStock: '0', inventoryKnown: true, location: '-' },
+    ] })
+    const result = await buildShortMeetingDayTotal('workspace-owner', '2026-11-11')
+    expect(result.rows.find((row) => row.sku === 'A')).toMatchObject({ inventoryKnown: false, stockStatus: 'normal' })
+    expect(result.rows.find((row) => row.sku === 'B')).toMatchObject({ inventoryKnown: true, currentStock: 0, stockAfterOutbound: -1, stockStatus: 'out' })
+    const query = new PgDialect().sqlToQuery(mocks.execute.mock.calls[0][0])
+    expect(query.sql).toContain('(inv.sku IS NOT NULL) AS "inventoryKnown"')
   })
 })
 

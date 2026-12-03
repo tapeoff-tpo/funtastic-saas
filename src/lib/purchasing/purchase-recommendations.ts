@@ -2,6 +2,7 @@
 import { db } from '@/lib/db'
 import {
   chinaWarehouseInventory,
+  chinaWarehouseInventoryMovements,
   inventory,
   products,
   purchaseBudgetComparisons,
@@ -9,15 +10,17 @@ import {
   purchaseRequestItems,
 } from '@/lib/db/schema'
 import { calculatePurchaseCosts } from './purchase-costs'
+import { listScheduledDomesticInbound, type ScheduledDomesticInbound } from './inbound-board-store'
 import {
   getSkuOutgoingMetrics,
   type PurchasingItemOutgoingMetrics,
   type PurchasingSpecialBulkOutgoingAdjustment,
 } from './items'
 import { isDiscontinuedPurchasingStatus } from './purchase-delay'
-import { cleanupExpiredEcountPurchaseOrderRows } from './purchase-order-retention'
+import { cleanupExpiredEcountPurchaseOrderRows, getPurchaseOrderRetentionCutoffDate } from './purchase-order-retention'
 import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { buildPurchaseBudgetComparison } from './purchase-budget-comparison'
+import { getHistoricalBulkCandidates, type HistoricalBulkAdjustment } from './historical-bulk-outbound'
 import { ensurePurchaseBudgetComparisonSchema } from './purchase-budget-comparison-store'
 
 type ProductGroupMoqRule = {
@@ -41,6 +44,24 @@ const PRODUCT_GROUP_MOQ_RULES: readonly ProductGroupMoqRule[] = [
   { productName: '린블 아기옷 원형 건조대', minimumOrderQuantity: 200, roundingUnit: 10 },
   { productName: '미니스텝퍼', sku: '101542-0001', minimumOrderQuantity: 300, roundingUnit: 10, reorderStockPercent: 60 },
 ] as const
+
+const CHAMBERT_SET_BUDGET_GROUP = '112226 세트 발주'
+const CHAMBERT_SET_DEMAND_SKU = '112226-0001'
+const CHAMBERT_SET_COMPONENTS = new Map<string, number>([
+  [CHAMBERT_SET_DEMAND_SKU, 1],
+  ['112226-0002', 1],
+  ['112226-0003', 1],
+  ['112226-0004', 1],
+  ['112226-0005', 1],
+  ['112226-0006', 1],
+  ['112226-0007', 6],
+])
+export const CHAMBERT_FIXED_SET_SKUS: ReadonlySet<string> = new Set(CHAMBERT_SET_COMPONENTS.keys())
+
+type FixedSetPurchaseBasis = { unitsPerSet: number } & (
+  | { incomplete: true }
+  | { availableSets: number; targetSets: number; recommendedSets: number; averageMonthlyOutgoingSets: number }
+)
 
 const DOMESTIC_PURCHASE_PRODUCT_KEYWORDS = [
   '\uC138\uC81C',
@@ -661,25 +682,77 @@ export function calculatePurchaseRecommendationWithSpikeGuard(
   }
 }
 
-export async function generatePurchaseRecommendations(input: {
+type PurchaseRecommendationRunInput = {
   userId: string
   requestedByUserId: string
   targetStockMonths: number
   budgetKrw?: number | null
   now?: Date
-}) {
+  /** Present only for a read-only short-meeting forecast. */
+  previewOutbound?: ReadonlyMap<string, number>
+  previewUncertainSkus?: ReadonlySet<string>
+}
+
+export type ShortMeetingPurchaseRecommendation = {
+  sku: string
+  productName: string
+  optionName: string | null
+  recommendedQuantity: number
+  domesticAvailableStock: number
+  chinaAvailableStock: number
+  pipelineQuantity: number
+  availableStockWithPipeline: number
+  targetStockQuantity: number
+  averageMonthlyOutgoing: number
+  effectiveMonthlyOutgoing: number
+  relatedOption: boolean
+  inventoryUncertain: boolean
+  incompleteSet: boolean
+  rawData: Record<string, unknown>
+}
+
+export async function generatePurchaseRecommendations(input: Omit<PurchaseRecommendationRunInput, 'previewOutbound' | 'previewUncertainSkus'>) {
+  return runPurchaseRecommendations(input)
+}
+
+/** Evaluate the exact recommendation pipeline without deleting or saving operational records. */
+export async function previewShortMeetingPurchaseRecommendations(input: {
+  userId: string
+  targetStockMonths: number
+  outgoingBySku: ReadonlyMap<string, number>
+  uncertainSkus?: ReadonlySet<string>
+  now?: Date
+}): Promise<ShortMeetingPurchaseRecommendation[]> {
+  for (const quantity of input.outgoingBySku.values()) {
+    if (!Number.isSafeInteger(quantity) || quantity < 0) throw new Error('당일 출고수량이 올바르지 않습니다.')
+  }
+  const result = await runPurchaseRecommendations({
+    userId: input.userId, requestedByUserId: input.userId, targetStockMonths: input.targetStockMonths,
+    now: input.now, previewOutbound: input.outgoingBySku, previewUncertainSkus: input.uncertainSkus,
+  })
+  return 'previewRows' in result ? result.previewRows ?? [] : []
+}
+
+async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput) {
   const targetStockMonths = clampTargetMonths(input.targetStockMonths)
   const budgetKrw = input.budgetKrw == null
     ? null
     : Math.max(0, Math.trunc(finiteNumber(input.budgetKrw)))
   const now = input.now ?? new Date()
+  const today = formatSeoulDate(now)
+  const domesticInboundBySku = new Map<string, ScheduledDomesticInbound[]>()
+  for (const arrival of await listScheduledDomesticInbound(input.userId, today)) {
+    const arrivals = domesticInboundBySku.get(arrival.sku) ?? []
+    arrivals.push(arrival)
+    domesticInboundBySku.set(arrival.sku, arrivals)
+  }
 
   if (budgetKrw !== null) await ensurePurchaseBudgetComparisonSchema()
 
   // Expired order rows must not inflate the in-progress pipeline quantity.
   const [exchangeRateReference] = await Promise.all([
     getLatestCnyKrwReferenceRate(),
-    cleanupExpiredEcountPurchaseOrderRows({ userId: input.userId, now }),
+    input.previewOutbound ? Promise.resolve() : cleanupExpiredEcountPurchaseOrderRows({ userId: input.userId, now }),
   ])
 
   const [[domesticInventoryRows, chinaInventoryRows], canonicalProductRows, newestInventoryRows] = await Promise.all([
@@ -751,15 +824,17 @@ export async function generatePurchaseRecommendations(input: {
       chinaAvailableStock: row.availableStock,
     })
   }
-  const outgoingMetricsBySku = await getSkuOutgoingMetrics(
-    input.userId,
-    canonicalProductRows.map((row) => row.sku),
-    now,
-  )
+  const [outgoingMetricsBySku, historicalBulkCandidates] = await Promise.all([
+    getSkuOutgoingMetrics(input.userId, canonicalProductRows.map((row) => row.sku), now, 'full', CHAMBERT_FIXED_SET_SKUS),
+    getHistoricalBulkCandidates(input.userId, now),
+  ])
   const inventoryRows = includeDemandOnlyRecommendationInventoryRows({
     inventoryRows: [...inventoryBySku.values()],
     productRows: canonicalProductRows,
     outgoingMetricsBySku,
+  }).map((row) => {
+    const outgoing = input.previewOutbound?.get(row.sku) ?? 0
+    return outgoing ? { ...row, availableStock: row.availableStock - outgoing, domesticAvailableStock: row.domesticAvailableStock - outgoing } : row
   })
 
   if (inventoryRows.length === 0) {
@@ -790,15 +865,26 @@ export async function generatePurchaseRecommendations(input: {
   const assessedRows = recommendationInventoryRows.map((row) => {
     const outgoingMetrics = outgoingMetricsBySku.get(row.sku)
     const currentMonthOutgoing = outgoingMetrics?.currentMonthOutgoing ?? 0
-    const averageMonthlyOutgoing = outgoingMetrics?.threeMonthAverageOutgoing ?? 0
+    const originalMonthlyOutgoing = outgoingMetrics?.threeMonthAverageOutgoing ?? 0
     const specialBulkOutgoingAdjustment = outgoingMetrics?.specialBulkOutgoingAdjustment ?? null
+    // A saved special-bulk adjustment may have already excluded this demand.
+    // Only replace a baseline that agrees with this exact ledger window.
+    const historicalBulk = specialBulkOutgoingAdjustment ? undefined : historicalBulkCandidates.get(row.sku)
+    const historicalBulkAdjustment = historicalBulk ? {
+      ...historicalBulk,
+      applied: historicalBulk.originalAverage === originalMonthlyOutgoing,
+    } : null
+    const averageMonthlyOutgoing = historicalBulkAdjustment?.applied
+      ? historicalBulkAdjustment.adjustedAverage : originalMonthlyOutgoing
     const productCosts = productCostsBySku.get(row.sku)
     const isNewProduct = newestInventorySkus.has(row.sku)
     const stableOutgoingBeforeSeason = calculateStableMonthlyOutgoing({
       currentMonthOutgoing,
       threeMonthAverageOutgoing: averageMonthlyOutgoing,
       isNewProduct,
-      recentCompletedMonthOutgoing: outgoingMetrics?.recentCompletedMonthOutgoing,
+      recentCompletedMonthOutgoing: historicalBulkAdjustment?.applied
+        ? historicalBulkAdjustment.adjustedRecentCompletedMonths
+        : outgoingMetrics?.recentCompletedMonthOutgoing,
       currentMonthOrderCount: outgoingMetrics?.currentMonthOrderCount,
       currentMonthLargestOrderQuantity: outgoingMetrics?.currentMonthLargestOrderQuantity,
     })
@@ -839,6 +925,7 @@ export async function generatePurchaseRecommendations(input: {
       currentMonthLargestOrderQuantity: outgoingMetrics?.currentMonthLargestOrderQuantity ?? null,
       oneOffCurrentMonthSpikeDetected,
       specialBulkOutgoingAdjustment,
+      historicalBulkAdjustment,
       stableOutgoing,
       calculation,
       unitCostYuan: costs.unitCostYuan,
@@ -864,6 +951,7 @@ export async function generatePurchaseRecommendations(input: {
         requestedQuantity: purchaseRequestItems.requestedQuantity,
         actualPurchaseQuantity: purchaseRequestItems.actualPurchaseQuantity,
         chinaReceivedQuantity: purchaseRequestItems.chinaReceivedQuantity,
+        outboundDate: purchaseRequestItems.outboundExpectedDate,
         costExchangeRateKrw: purchaseRequestItems.costExchangeRateKrw,
         rawData: purchaseRequestItems.rawData,
       })
@@ -888,13 +976,14 @@ export async function generatePurchaseRecommendations(input: {
             sql`${purchaseRequestItems.rawData}->>'pendingChinaInventorySnapshot' = 'true'`,
           ),
         )!,
+        input.previewOutbound ? excludeExpiredEcountRowsFromPreview(input.userId, now) : undefined,
       ))
 
     const autoReviewRows = activeRequestRows.filter(
       (row) => row.status === 'requested' && isAutoPurchaseRecommendation(row.rawData),
     )
     const eligibleRecommendationSkus = new Set(recommendationInventoryRows.map((row) => row.sku))
-    for (const row of autoReviewRows) {
+    for (const row of input.previewOutbound ? [] : autoReviewRows) {
       if (eligibleRecommendationSkus.has(row.sku)) continue
       await tx
         .update(purchaseRequestItems)
@@ -910,13 +999,24 @@ export async function generatePurchaseRecommendations(input: {
     for (const row of autoReviewRows) {
       if (!autoReviewRowBySku.has(row.sku)) autoReviewRowBySku.set(row.sku, row)
     }
+    const explicitlyScheduledSkus = new Set(domesticInboundBySku.keys())
     const pipelineQuantityBySku = new Map<string, number>()
     for (const row of activeRequestRows) {
       if (autoReviewIds.has(row.id)) continue
+      const quantity = purchasePipelineQuantity(row)
       pipelineQuantityBySku.set(
         row.sku,
-        (pipelineQuantityBySku.get(row.sku) ?? 0) + purchasePipelineQuantity(row),
+        (pipelineQuantityBySku.get(row.sku) ?? 0) + quantity,
       )
+      if (row.status !== 'completed' || quantity <= 0 || explicitlyScheduledSkus.has(row.sku)) continue
+      const daysUntilArrival = estimateDomesticInboundDays(row.outboundDate, today)
+      if (daysUntilArrival === null) continue
+      const arrivals = domesticInboundBySku.get(row.sku) ?? []
+      arrivals.push({ sku: row.sku, daysUntilArrival, quantity })
+      domesticInboundBySku.set(row.sku, arrivals)
+    }
+    for (const arrivals of domesticInboundBySku.values()) {
+      arrivals.sort((left, right) => left.daysUntilArrival - right.daysUntilArrival)
     }
     const adjustedRows = assessedRows.map((item) => {
       const pipelineQuantity = pipelineQuantityBySku.get(item.row.sku) ?? 0
@@ -949,9 +1049,25 @@ export async function generatePurchaseRecommendations(input: {
       productMoqAdjustedRows,
       targetStockMonths,
     )
-    const allRecommendationRows = applyPurchaseMinimumQuantities(
-      applySiblingOptionPurchaseBundles(nearTargetAdjustedRows, targetStockMonths),
-    )
+    const allRecommendationRows = applyChambertSetRecommendation(
+      applyPurchaseMinimumQuantities(
+        applySiblingOptionPurchaseBundles(nearTargetAdjustedRows, targetStockMonths),
+      ),
+      targetStockMonths,
+    ).map((item) => {
+      const arrivals = domesticInboundBySku.get(item.sku) ?? []
+      const domesticInboundQuantity = arrivals.reduce((total, arrival) => total + arrival.quantity, 0)
+      const target = item.calculation.targetStockQuantity
+      const domesticInboundCoversTarget = target > 0 && domesticInboundQuantity >= target
+        && item.row.domesticAvailableStock + domesticInboundQuantity >= target
+      return {
+        ...item,
+        domesticInboundQuantity,
+        domesticInboundCoversTarget,
+        firstDomesticInboundDays: arrivals[0]?.daysUntilArrival ?? null,
+        recommendedQuantity: domesticInboundCoversTarget ? 0 : item.recommendedQuantity,
+      }
+    })
     const recommendationCandidates = allRecommendationRows.filter((item) => item.recommendedQuantity > 0)
     const allocation = budgetKrw === null
       ? {
@@ -974,10 +1090,22 @@ export async function generatePurchaseRecommendations(input: {
       allocation.items.map((item) => [item.row.sku, item.allocatedQuantity]),
     )
     const reviewRows = allRecommendationRows
+      .map((item) => ({
+        ...item,
+        domesticStockout: calculateDomesticStockout(
+          item.row.domesticAvailableStock,
+          item.effectiveMonthlyOutgoing,
+          domesticInboundBySku.get(item.row.sku),
+        ),
+      }))
       .filter((item) => (
         autoReviewRowBySku.has(item.row.sku)
         || allocatedQuantityBySku.has(item.row.sku)
+        || item.domesticStockout !== null
+        || item.domesticInboundCoversTarget
         || item.moqStockReview?.deferred
+        || item.fixedSetPurchase !== null
+        || item.historicalBulkAdjustment !== null
         || (item.isNewProduct && item.currentMonthOutgoing > 0)
         || item.oneOffCurrentMonthSpikeDetected
       ))
@@ -985,6 +1113,42 @@ export async function generatePurchaseRecommendations(input: {
         ...item,
         allocatedQuantity: allocatedQuantityBySku.get(item.row.sku) ?? 0,
       }))
+
+    if (input.previewOutbound) {
+      const meetingSkus = new Set(input.previewOutbound.keys())
+      const meetingProducts = new Set(allRecommendationRows.filter((item) => meetingSkus.has(item.sku)).map((item) => item.row.productName.trim()))
+      const moqGroups = new Set(allRecommendationRows.filter((item) => meetingSkus.has(item.sku) && item.moqProductGroupName).map((item) => item.moqProductGroupName))
+      const includeFixedSet = Array.from(meetingSkus).some((sku) => CHAMBERT_FIXED_SET_SKUS.has(sku))
+      const uncertainProducts = new Set(allRecommendationRows.filter((item) => input.previewUncertainSkus?.has(item.sku)).map((item) => item.row.productName.trim()))
+      const uncertainMoqGroups = new Set(allRecommendationRows.filter((item) => input.previewUncertainSkus?.has(item.sku) && item.moqProductGroupName).map((item) => item.moqProductGroupName))
+      const uncertainFixedSet = Array.from(input.previewUncertainSkus ?? []).some((sku) => CHAMBERT_FIXED_SET_SKUS.has(sku))
+      const previewRows: ShortMeetingPurchaseRecommendation[] = allRecommendationRows
+        .filter((item) => !item.domesticInboundCoversTarget && (item.recommendedQuantity > 0 || item.fixedSetPurchase?.incomplete === true) && (
+          meetingSkus.has(item.sku)
+          || (item.moqProductGroupName !== null && moqGroups.has(item.moqProductGroupName))
+          || (item.siblingOptionBundleGroupName !== null && meetingProducts.has(item.siblingOptionBundleGroupName.trim()))
+          || (includeFixedSet && CHAMBERT_FIXED_SET_SKUS.has(item.sku))
+        ))
+        .map((item) => {
+          const domesticStockout = calculateDomesticStockout(item.row.domesticAvailableStock, item.effectiveMonthlyOutgoing, domesticInboundBySku.get(item.sku))
+          const rawData = buildAutoRecommendationRawData({ item: { ...item, allocatedQuantity: item.recommendedQuantity, domesticStockout }, targetStockMonths, budgetKrw: null, now })
+          return {
+            sku: item.sku, productName: item.row.productName, optionName: item.row.optionName,
+            recommendedQuantity: item.recommendedQuantity, domesticAvailableStock: item.row.domesticAvailableStock,
+            chinaAvailableStock: item.row.chinaAvailableStock, pipelineQuantity: item.pipelineQuantity,
+            availableStockWithPipeline: item.availableStockWithPipeline, targetStockQuantity: item.calculation.targetStockQuantity,
+            averageMonthlyOutgoing: item.averageMonthlyOutgoing, effectiveMonthlyOutgoing: item.effectiveMonthlyOutgoing,
+            relatedOption: !meetingSkus.has(item.sku),
+            inventoryUncertain: Boolean(input.previewUncertainSkus?.has(item.sku))
+              || uncertainProducts.has(item.row.productName.trim())
+              || (item.moqProductGroupName !== null && uncertainMoqGroups.has(item.moqProductGroupName))
+              || (uncertainFixedSet && CHAMBERT_FIXED_SET_SKUS.has(item.sku)),
+            incompleteSet: item.fixedSetPurchase?.incomplete === true,
+            rawData,
+          }
+        })
+      return { created: 0, skipped: 0, evaluated: inventoryRows.length, targetStockMonths, previewRows }
+    }
 
     let updated = 0
     for (const item of reviewRows) {
@@ -1118,6 +1282,27 @@ export async function generatePurchaseRecommendations(input: {
   })
 }
 
+/** Match the cleanup's candidates without deleting or changing those records. */
+function excludeExpiredEcountRowsFromPreview(userId: string, now: Date) {
+  const cutoff = getPurchaseOrderRetentionCutoffDate(now)
+  const retentionDate = sql`CASE WHEN ${purchaseRequestItems.status} = 'outbound_requested'
+    THEN COALESCE(${purchaseRequestItems.outboundExpectedDate}, ${purchaseRequestItems.requestDate})
+    ELSE COALESCE(${purchaseRequestItems.requestDate}, ${purchaseRequestItems.outboundExpectedDate}) END`
+  return sql`NOT COALESCE((
+    ${purchaseRequestItems.userId} = ${userId}::uuid
+    AND NULLIF(BTRIM(COALESCE(${purchaseRequestItems.supplierOrderNumber}, '')), '') IS NOT NULL
+    AND COALESCE(${purchaseRequestItems.bulkPaymentPending}, false) = false
+    AND COALESCE(${purchaseRequestItems.purchaseInspection}->>'hasReportedIssue', 'false') <> 'true'
+    AND NOT (${purchaseRequestItems.status} = 'inspecting' AND COALESCE(${purchaseRequestItems.rawData} ? 'ecountInspectionMismatchQuantity', false))
+    AND ${purchaseRequestItems.status} <> 'completed'
+    AND (starts_with(COALESCE(${purchaseRequestItems.rawData}->>'source', ''), 'ecount_purchasing_snapshot_')
+      OR ${purchaseRequestItems.rawData}->>'source' = 'ecount_purchasing_replacement')
+    AND ${retentionDate} IS NOT NULL AND ${retentionDate} < ${cutoff}::date
+    AND NOT EXISTS (SELECT 1 FROM ${chinaWarehouseInventoryMovements}
+      WHERE ${chinaWarehouseInventoryMovements.purchaseRequestItemId} = ${purchaseRequestItems.id})
+  ), false)`
+}
+
 function buildAssessedPurchaseRow(input: {
   row: {
     sku: string
@@ -1134,6 +1319,7 @@ function buildAssessedPurchaseRow(input: {
   currentMonthLargestOrderQuantity: number | null
   oneOffCurrentMonthSpikeDetected: boolean
   specialBulkOutgoingAdjustment: PurchasingSpecialBulkOutgoingAdjustment | null
+  historicalBulkAdjustment: HistoricalBulkAdjustment | null
   stableOutgoing: ReturnType<typeof calculateStableMonthlyOutgoing>
   calculation: SpikeGuardPurchaseRecommendationCalculation
   unitCostYuan: number | null
@@ -1150,6 +1336,7 @@ function buildAssessedPurchaseRow(input: {
     currentMonthLargestOrderQuantity: input.currentMonthLargestOrderQuantity,
     oneOffCurrentMonthSpikeDetected: input.oneOffCurrentMonthSpikeDetected,
     specialBulkOutgoingAdjustment: input.specialBulkOutgoingAdjustment,
+    historicalBulkAdjustment: input.historicalBulkAdjustment,
     ...input.stableOutgoing,
     calculation: input.calculation,
     unitCostYuan: input.unitCostYuan,
@@ -1160,6 +1347,34 @@ function buildAssessedPurchaseRow(input: {
     recommendedQuantity: input.calculation.recommendedQuantity,
     stockCoverageMonths: input.calculation.stockCoverageMonths,
   }
+}
+
+function estimateDomesticInboundDays(outboundDate: string | null, today: string) {
+  if (!outboundDate || outboundDate > today) return null
+  const millisecondsPerDay = 86_400_000
+  const daysUntilArrival = 5 + (Date.parse(outboundDate) - Date.parse(today)) / millisecondsPerDay
+  return Number.isInteger(daysUntilArrival) && daysUntilArrival >= 0 ? daysUntilArrival : null
+}
+
+export function calculateDomesticStockout(
+  domesticStock: number,
+  effectiveMonthlyOutgoing: number,
+  arrivals: readonly ScheduledDomesticInbound[] = [],
+) {
+  if (!Number.isFinite(domesticStock) || !Number.isFinite(effectiveMonthlyOutgoing) || effectiveMonthlyOutgoing <= 0) {
+    return null
+  }
+  const dailyOutgoing = effectiveMonthlyOutgoing / 30
+  let days = Math.max(0, domesticStock) / dailyOutgoing
+  for (const arrival of arrivals) {
+    if (days > 7) return null
+    if (arrival.daysUntilArrival > days) {
+      const stockoutDays = Math.floor(days)
+      return { days: stockoutDays, gapDays: arrival.daysUntilArrival - stockoutDays }
+    }
+    days += arrival.quantity / dailyOutgoing
+  }
+  return days <= 7 ? { days: Math.floor(days), gapDays: null } : null
 }
 
 function buildAutoRecommendationRawData(input: {
@@ -1179,10 +1394,15 @@ function buildAutoRecommendationRawData(input: {
     siblingOptionBundleGroupName: string | null
     siblingOptionBundleQuantity: number | null
     siblingOptionBundleAddedQuantity: number
+    fixedSetPurchase: FixedSetPurchaseBasis | null
     purchaseMinimumQuantity: number
     purchaseRoundingUnit: number
     purchaseMinimumAdjustedQuantity: number
     allocatedQuantity: number
+    domesticStockout: ReturnType<typeof calculateDomesticStockout>
+    domesticInboundQuantity: number
+    domesticInboundCoversTarget: boolean
+    firstDomesticInboundDays: number | null
   }
   targetStockMonths: number
   budgetKrw: number | null
@@ -1220,9 +1440,20 @@ function buildAutoRecommendationRawData(input: {
     currentMonthLargestOrderQuantity: input.item.currentMonthLargestOrderQuantity,
     oneOffCurrentMonthSpikeDetected: input.item.oneOffCurrentMonthSpikeDetected,
     specialBulkOutgoingAdjustment: input.item.specialBulkOutgoingAdjustment,
+    ...(input.item.historicalBulkAdjustment ? { historicalBulkAdjustment: input.item.historicalBulkAdjustment } : {}),
     salesAnomalyDetected: input.item.salesAnomalyDetected,
     salesTrend: input.item.salesTrend,
     domesticAvailableStock: input.item.row.domesticAvailableStock,
+    domesticInboundQuantity: input.item.domesticInboundQuantity,
+    domesticInboundCoversTarget: input.item.domesticInboundCoversTarget,
+    ...(input.item.firstDomesticInboundDays === null ? {} : {
+      domesticInboundDate: formatSeoulDate(new Date(input.now.getTime() + input.item.firstDomesticInboundDays * 86_400_000)),
+    }),
+    ...(input.item.domesticStockout ? {
+      domesticStockoutDays: input.item.domesticStockout.days,
+      domesticStockoutGapDays: input.item.domesticStockout.gapDays,
+      domesticStockoutCalculatedOn: formatSeoulDate(input.now),
+    } : {}),
     chinaAvailableStock: input.item.row.chinaAvailableStock,
     availableStock: input.item.row.availableStock,
     pipelineQuantity: input.item.pipelineQuantity,
@@ -1242,6 +1473,7 @@ function buildAutoRecommendationRawData(input: {
     siblingOptionBundleGroupName: input.item.siblingOptionBundleGroupName,
     siblingOptionBundleQuantity: input.item.siblingOptionBundleQuantity,
     siblingOptionBundleAddedQuantity: input.item.siblingOptionBundleAddedQuantity,
+    ...(input.item.fixedSetPurchase ? { fixedSetPurchase: input.item.fixedSetPurchase } : {}),
     purchaseMinimumQuantity: input.item.purchaseMinimumQuantity,
     purchaseRoundingUnit: input.item.purchaseRoundingUnit,
     purchaseMinimumAdjustedQuantity: input.item.purchaseMinimumAdjustedQuantity,
@@ -1386,7 +1618,8 @@ function applySiblingOptionPurchaseBundles<T extends AssessedPurchaseRow & {
   moqProductGroupName: string | null
   nearTargetDeferred: boolean
 }>(items: T[], targetStockMonths: number) {
-  const bundleSkus = getSiblingOptionBundleSkus(items.map((item) => ({
+  const genericBundleItems = items.filter((item) => !CHAMBERT_FIXED_SET_SKUS.has(item.sku))
+  const bundleSkus = getSiblingOptionBundleSkus(genericBundleItems.map((item) => ({
     sku: item.row.sku,
     productName: item.row.productName,
     isNewProduct: item.isNewProduct,
@@ -1452,6 +1685,118 @@ function applyPurchaseMinimumQuantities<T extends {
       purchaseRoundingUnit: item.isNewProduct ? 1 : DEFAULT_PURCHASE_ROUNDING_UNIT,
       purchaseMinimumAdjustedQuantity,
       recommendedQuantity: purchaseMinimumAdjustedQuantity,
+    }
+  })
+}
+
+function applyChambertSetRecommendation<T extends AssessedPurchaseRow & {
+  availableStockWithPipeline: number
+  baseRecommendedQuantity: number
+  moqAdjustedQuantity: number
+  nearTargetDeferred: boolean
+  nearTargetShortfallQuantity: number
+  nearTargetDeferThreshold: number | null
+  siblingOptionBundleGroupName: string | null
+  siblingOptionBundleQuantity: number | null
+  siblingOptionBundleAddedQuantity: number
+  purchaseMinimumQuantity: number
+  purchaseRoundingUnit: number
+  purchaseMinimumAdjustedQuantity: number
+}>(items: T[], targetStockMonths: number) {
+  const components = items.flatMap((item) => {
+    const unitsPerSet = CHAMBERT_SET_COMPONENTS.get(item.sku)
+    return unitsPerSet === undefined ? [] : [{ item, unitsPerSet }]
+  })
+  const reference = components.find(({ item }) => item.sku === CHAMBERT_SET_DEMAND_SKU)?.item
+  if (!reference || components.length !== CHAMBERT_SET_COMPONENTS.size) {
+    return items.map((item) => {
+      const unitsPerSet = CHAMBERT_SET_COMPONENTS.get(item.sku)
+      if (unitsPerSet === undefined) return { ...item, fixedSetPurchase: null }
+      return {
+        ...item,
+        recommendedQuantity: 0,
+        moqAdjustedQuantity: 0,
+        siblingOptionBundleGroupName: null,
+        siblingOptionBundleQuantity: null,
+        siblingOptionBundleAddedQuantity: 0,
+        purchaseMinimumAdjustedQuantity: 0,
+        fixedSetPurchase: { unitsPerSet, incomplete: true } satisfies FixedSetPurchaseBasis,
+      }
+    })
+  }
+
+  // One reference envelope is shipped per set. The limiting component
+  // determines how many sets can be filled from stock and counted pipeline.
+  const availableSets = Math.min(...components.map(({ item, unitsPerSet }) => (
+    Math.floor(item.availableStockWithPipeline / unitsPerSet)
+  )))
+  const calculation = calculatePurchaseRecommendationWithSpikeGuard({
+    averageMonthlyOutgoing: reference.averageMonthlyOutgoing,
+    effectiveMonthlyOutgoing: reference.effectiveMonthlyOutgoing,
+    currentMonthOutgoing: reference.currentMonthOutgoing,
+    availableStock: availableSets,
+    targetStockMonths,
+  })
+  const shortfallSets = calculation.recommendedQuantity
+  const nearTargetDeferred = shouldDeferNearTargetPurchaseRecommendation({
+    shortfallQuantity: shortfallSets,
+    effectiveMonthlyOutgoing: reference.effectiveMonthlyOutgoing,
+    availableStockWithPipeline: availableSets,
+    targetStockMonths,
+    isNewProduct: reference.isNewProduct,
+    hasProductGroupMoq: false,
+  })
+  const unitCostKrw = components.reduce((total, { item, unitsPerSet }) => (
+    total + (item.unitCostKrw ?? 0) * unitsPerSet
+  ), 0)
+  const purchaseMinimumOptions = {
+    isNewProduct: reference.isNewProduct,
+    unitCostKrw,
+  }
+  const minimumSets = reference.isNewProduct && shortfallSets > 3
+    ? shortfallSets
+    : applyPurchaseMinimumQuantity(1, purchaseMinimumOptions)
+  const recommendedSets = nearTargetDeferred ? 0 : applyPurchaseMinimumQuantity(shortfallSets, purchaseMinimumOptions)
+  const roundingSets = reference.isNewProduct ? 1 : DEFAULT_PURCHASE_ROUNDING_UNIT
+
+  return items.map((item) => {
+    const unitsPerSet = CHAMBERT_SET_COMPONENTS.get(item.sku)
+    if (unitsPerSet === undefined) return { ...item, fixedSetPurchase: null }
+    const recommendedQuantity = recommendedSets * unitsPerSet
+    return {
+      ...item,
+      calculation: {
+        ...calculation,
+        targetStockQuantity: calculation.targetStockQuantity * unitsPerSet,
+        recommendedQuantity: shortfallSets * unitsPerSet,
+        originalRecommendedQuantity: calculation.originalRecommendedQuantity * unitsPerSet,
+      },
+      stockCoverageMonths: calculation.stockCoverageMonths,
+      salesTrend: reference.salesTrend,
+      effectiveMonthlyOutgoing: roundToOneDecimal(reference.effectiveMonthlyOutgoing * unitsPerSet),
+      baseRecommendedQuantity: shortfallSets * unitsPerSet,
+      moqAdjustedQuantity: recommendedQuantity,
+      nearTargetDeferred,
+      nearTargetShortfallQuantity: shortfallSets * unitsPerSet,
+      nearTargetDeferThreshold: nearTargetDeferred
+        ? getNearTargetDeferShortfallThreshold(reference.effectiveMonthlyOutgoing) * unitsPerSet
+        : null,
+      // Use the existing atomic budget grouping without the generic sibling
+      // minimum/rounding, which has already been replaced by set rounding.
+      siblingOptionBundleGroupName: CHAMBERT_SET_BUDGET_GROUP,
+      siblingOptionBundleQuantity: null,
+      siblingOptionBundleAddedQuantity: 0,
+      purchaseMinimumQuantity: minimumSets * unitsPerSet,
+      purchaseRoundingUnit: roundingSets * unitsPerSet,
+      purchaseMinimumAdjustedQuantity: recommendedQuantity,
+      recommendedQuantity,
+      fixedSetPurchase: {
+        unitsPerSet,
+        availableSets,
+        targetSets: calculation.targetStockQuantity,
+        recommendedSets,
+        averageMonthlyOutgoingSets: reference.averageMonthlyOutgoing,
+      } satisfies FixedSetPurchaseBasis,
     }
   })
 }

@@ -40,7 +40,7 @@ describe('POST /api/analytics/short-meeting/original', () => {
     expect(response.status).toBe(200)
     expect(response.headers.get('Cache-Control')).toBe('private, no-store')
     expect(mocks.owner).toHaveBeenCalledWith('actor')
-    expect(mocks.upload).toHaveBeenCalledWith('shared-owner', '2026-11-12', { includeRaw: true })
+    expect(mocks.upload).toHaveBeenCalledWith('shared-owner', '2026-11-12', { round: null, includeRaw: true })
     const body = await response.json()
     expect(body).toMatchObject({ rawAvailable: true, totalRows: 2, filteredRows: 2, totalPages: 1, appliedAt: '2026-11-12T01:00:00Z' })
     expect(body.rows.map((row: { rowNumber: number }) => row.rowNumber)).toEqual([3, 2])
@@ -52,10 +52,24 @@ describe('POST /api/analytics/short-meeting/original', () => {
     await expect(response.json()).resolves.toMatchObject({ rawAvailable: false, rows: [], appliedAt: '2026-11-12T01:00:00Z' })
   })
 
+  it.each([['1', 1], ['2', 2], ['legacy', null]] as const)('reads original data only from selected round %s', async (round, expectedRound) => {
+    const response = await POST(request({ date: '2026-11-12', round }))
+    expect(response.status).toBe(200)
+    expect(mocks.upload).toHaveBeenCalledWith('shared-owner', '2026-11-12', { round: expectedRound, includeRaw: true })
+  })
+
+  it('allows an explicit legacy history ID only within the same workspace/date/legacy selection', async () => {
+    const uploadId = '01234567-89ab-cdef-0123-456789abcdef'
+    const response = await POST(request({ date: '2026-11-12', round: 'legacy', uploadId }))
+    expect(response.status).toBe(200)
+    expect(mocks.upload).toHaveBeenCalledWith('shared-owner', '2026-11-12', { round: null, includeRaw: true, uploadId })
+  })
+
   it.each([
     { date: '2026-02-30' }, { date: '2026-11-12', page: 0 }, { date: '2026-11-12', sort: -1 },
     { date: '2026-11-12', direction: 'sideways' }, { date: '2026-11-12', sort: 2 },
-    { date: '2026-11-12', search: ['sensitive'] }, null,
+    { date: '2026-11-12', search: ['sensitive'] }, { date: '2026-11-12', round: 'total' }, { date: '2026-11-12', round: 1 },
+    { date: '2026-11-12', round: 'legacy', uploadId: 'bad-id' }, { date: '2026-11-12', round: '1', uploadId: '01234567-89ab-cdef-0123-456789abcdef' }, null,
   ])('rejects invalid parameters: %s', async (body) => {
     expect((await POST(request(body))).status).toBe(400)
   })

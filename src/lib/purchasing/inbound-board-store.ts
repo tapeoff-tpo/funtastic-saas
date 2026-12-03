@@ -48,6 +48,53 @@ export async function getInboundPost(userId: string, id: string) {
   const [post] = await db.execute<InboundPost>(sql`SELECT ${columns}, detail FROM purchasing_inbound_posts WHERE user_id=${userId} AND id=${id}`)
   return post ?? null
 }
+
+async function listDomesticReceiptsByPurchaseId(userId: string, purchaseIds: readonly string[]) {
+  if (!purchaseIds.length || !await exists()) return []
+
+  const ids = sql.join(purchaseIds.map((id) => sql`${id}::uuid`), sql`, `)
+  return db.execute<{ purchaseId: string; receivedDate: string; quantity: number }>(sql`
+    SELECT link.purchase_request_item_id AS "purchaseId", MAX(post.received_date)::text AS "receivedDate",
+      SUM(allocation.dispatched_quantity)::int AS quantity
+    FROM saas_china_purchase_links link
+    JOIN saas_china_shipment_purchase_allocations allocation
+      ON allocation.user_id = link.user_id AND allocation.purchase_link_id = link.id
+    JOIN purchasing_inbound_posts post
+      ON post.user_id = link.user_id AND post.shipment_id = allocation.shipment_id
+    WHERE link.user_id = ${userId} AND link.purchase_request_item_id IN (${ids})
+      AND allocation.dispatched_quantity > 0 AND post.received_date IS NOT NULL
+    GROUP BY link.purchase_request_item_id
+  `)
+}
+
+export async function getDomesticReceivedDatesByPurchaseId(userId: string, purchaseIds: readonly string[]) {
+  const rows = await listDomesticReceiptsByPurchaseId(userId, purchaseIds)
+  return new Map(rows.map((row) => [row.purchaseId, row.receivedDate]))
+}
+
+export async function getDomesticReceivedQuantitiesByPurchaseId(userId: string, purchaseIds: readonly string[]) {
+  const rows = await listDomesticReceiptsByPurchaseId(userId, purchaseIds)
+  return new Map(rows.map((row) => [row.purchaseId, row.quantity]))
+}
+
+export type ScheduledDomesticInbound = { sku: string; daysUntilArrival: number; quantity: number }
+
+export async function listScheduledDomesticInbound(userId: string, today: string) {
+  if (!await exists()) return []
+  return db.execute<ScheduledDomesticInbound>(sql`
+    SELECT item->>'sku' AS sku, (post.expected_date - ${today}::date) AS "daysUntilArrival",
+      SUM((box_line->>'quantity')::integer)::integer AS quantity
+    FROM purchasing_inbound_posts post
+    CROSS JOIN LATERAL jsonb_array_elements(post.detail->'boxItems') AS box_line
+    JOIN LATERAL jsonb_array_elements(post.detail->'items') AS item
+      ON item->>'id' = box_line->>'shipmentItemId'
+    WHERE post.user_id = ${userId} AND post.received_date IS NULL
+      AND post.expected_date >= ${today}::date
+      AND (box_line->>'quantity')::integer > 0
+    GROUP BY item->>'sku', post.expected_date
+    ORDER BY post.expected_date
+  `)
+}
 export async function publishInboundPost(input: {
   userId: string; actorId: string; shipmentId: string; title: string; expectedDate: string; receivedDate: string | null; note: string; detail: ImportDocumentDetail
 }) {

@@ -34,6 +34,7 @@ vi.mock('./purchase-requests', () => ({
       return {
         id: typeof row.id === 'string' ? row.id : null,
         reviewStatus: Number(row.requestedQuantity ?? 0) > 0 ? 'review' : 'not_required',
+        orderProgressLabel: typeof row.orderProgressLabel === 'string' ? row.orderProgressLabel : '진행 발주 없음',
         status: 'requested',
         sku: String(row.sku ?? ''),
         productName: String(row.productName ?? ''),
@@ -139,6 +140,7 @@ describe('exportPurchaseRequestsExcel', () => {
   it('발주검토 다운로드 B열에 화면과 같은 추천근거를 넣고 ID를 유지한다', async () => {
     mocks.rows = [{
       id: 'review-id', status: 'requested', sku: '100001-0001', productName: '테스트', requestedQuantity: 20,
+      orderProgressLabel: '발주 진행 · 발주일 2026-11-26',
       rawData: {
         source: 'auto_purchase_recommendation', targetStockQuantity: 128, stockCoverageMonths: 0.8,
         salesTrend: 'increasing', effectiveMonthlyOutgoing: 65.5,
@@ -146,6 +148,7 @@ describe('exportPurchaseRequestsExcel', () => {
         currentMonthLargestOrderQuantity: 80, currentMonthOrderCount: 1,
         moqProductGroupName: '테스트', moqMinimumOrderQuantity: 200, baseRecommendedQuantity: 20,
         moqAdjustedQuantity: 200, allocatedQuantity: 100,
+        domesticStockoutDays: 2, domesticStockoutGapDays: 5,
       },
     }]
     mocks.metrics = new Map([['100001-0001', {
@@ -159,8 +162,14 @@ describe('exportPurchaseRequestsExcel', () => {
     const sheet = workbook.getWorksheet('발주')!
     expect(sheet.getCell('A1').value).toBe('ID')
     expect(sheet.getCell('B1').value).toBe('추천근거')
+    expect(sheet.getCell('C1').value).toBe('국내 재고 소진 예상')
+    expect(sheet.getCell('C2').value).toBe('국내 재고 2일 후 소진 예상 · 국내 입고까지 5일 공백')
+    expect(sheet.getCell('C2').alignment.wrapText).toBe(true)
+    expect(sheet.getCell('D1').value).toBe('발주여부')
+    expect(sheet.getCell('D2').value).toBe('발주 진행 · 발주일 2026-11-26')
     expect(sheet.getCell('A2').value).toBe('review-id')
     const basis = String(sheet.getCell('B2').value)
+    expect(basis).not.toContain('소진 예상')
     expect(basis).not.toContain('총 현재고')
     expect(basis).not.toContain('목표수량')
     expect(basis).not.toContain('최근 발주수량')

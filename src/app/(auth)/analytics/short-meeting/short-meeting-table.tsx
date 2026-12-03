@@ -5,8 +5,13 @@ import { Dialog } from '@base-ui/react/dialog'
 import { ArrowDown, ArrowUp, ArrowUpDown, Maximize2, Search, X } from 'lucide-react'
 import type { ShortMeetingRow } from '@/lib/analytics/short-meeting'
 
-type SortKey = 'sku' | 'productName' | 'todayOutbound' | 'currentStock' | 'stockAfterOutbound' | 'averageDailyOutbound' | 'monthOutbound' | 'outOfStock' | 'chinaStock' | 'chinaShipmentDate' | 'chinaOrderStatus' | 'chinaOrderDate'
+type SortKey = 'sku' | 'productName' | 'firstQuantity' | 'secondQuantity' | 'todayOutbound' | 'currentStock' | 'stockAfterOutbound' | 'averageDailyOutbound' | 'monthOutbound' | 'outOfStock' | 'chinaStock' | 'chinaShipmentDate' | 'chinaOrderStatus' | 'chinaOrderDate'
 type SortDirection = 'ascending' | 'descending'
+export type ShortMeetingTotalDetails = {
+  quantities: Record<string, { firstQuantity: number | null; secondQuantity: number | null }>
+  firstAvailable: boolean
+  secondAvailable: boolean
+}
 const collator = new Intl.Collator('ko-KR', { numeric: true, sensitivity: 'base' })
 const SORT_OPTIONS: Array<{ key: SortKey; label: string }> = [
   { key: 'sku', label: '품목코드' }, { key: 'productName', label: '상품명 / 옵션' },
@@ -17,8 +22,11 @@ const SORT_OPTIONS: Array<{ key: SortKey; label: string }> = [
   { key: 'chinaOrderStatus', label: '발주 상태' }, { key: 'chinaOrderDate', label: '발주날짜' },
 ]
 
-function sortValue(row: ShortMeetingRow, key: SortKey, sheetStatus: 'available' | 'unavailable'): string | number | null {
+function sortValue(row: ShortMeetingRow, key: SortKey, sheetStatus: 'available' | 'unavailable', totalDetails?: ShortMeetingTotalDetails): string | number | null {
   if (key === 'productName') return `${row.productName} ${row.optionName}`
+  if (key === 'firstQuantity' || key === 'secondQuantity') return totalDetails?.quantities[row.sku]?.[key] ?? null
+  if (totalDetails && row.inventoryKnown === false && (key === 'currentStock' || key === 'stockAfterOutbound')) return null
+  if (totalDetails && (!totalDetails.firstAvailable || !totalDetails.secondAvailable) && (key === 'todayOutbound' || key === 'stockAfterOutbound')) return null
   if (key === 'outOfStock' && sheetStatus === 'unavailable') return null
   const value = row[key]
   if (typeof value === 'string' && (!value.trim() || value.trim() === '-')) return null
@@ -29,23 +37,40 @@ function sortValue(row: ShortMeetingRow, key: SortKey, sheetStatus: 'available' 
   return value
 }
 
-export function ShortMeetingTable({ rows, sheetStatus }: { rows: ShortMeetingRow[]; sheetStatus: 'available' | 'unavailable' }) {
+export function ShortMeetingTable({ rows, sheetStatus, totalDetails }: { rows: ShortMeetingRow[]; sheetStatus: 'available' | 'unavailable'; totalDetails?: ShortMeetingTotalDetails }) {
   const [search, setSearch] = useState('')
   const [riskOnly, setRiskOnly] = useState(false)
   const [sort, setSort] = useState<{ key: SortKey; direction: SortDirection } | null>(null)
+  const incomplete = Boolean(totalDetails && (!totalDetails.firstAvailable || !totalDetails.secondAvailable))
+  const hasUnknownInventory = Boolean(totalDetails && rows.some((row) => row.inventoryKnown === false))
+  function needsAverageReview(row: ShortMeetingRow) {
+    return Boolean(totalDetails && !incomplete && row.inventoryKnown !== false && row.stockAfterOutbound > 0 && row.averageDailyOutbound <= 0 && row.todayOutbound > 0)
+  }
   const filtered = useMemo(() => {
     const term = search.trim().toLocaleLowerCase()
-    const result = rows.filter((row) => (!riskOnly || row.stockStatus !== 'normal') && (!term || [row.sku, row.productName, row.optionName].some((value) => value.toLocaleLowerCase().includes(term))))
+    const result = rows.filter((row) => (!riskOnly || incomplete || (totalDetails && row.inventoryKnown === false) || (totalDetails && sheetStatus === 'available' && row.outOfStock) || (totalDetails && row.inventoryKnown !== false && row.stockAfterOutbound > 0 && row.averageDailyOutbound <= 0 && row.todayOutbound > 0) || row.stockStatus !== 'normal') && (!term || [row.sku, row.productName, row.optionName].some((value) => value.toLocaleLowerCase().includes(term))))
     if (!sort) return result
     return result.sort((a, b) => {
-      const left = sortValue(a, sort.key, sheetStatus)
-      const right = sortValue(b, sort.key, sheetStatus)
+      const left = sortValue(a, sort.key, sheetStatus, totalDetails)
+      const right = sortValue(b, sort.key, sheetStatus, totalDetails)
       if (left == null) return right == null ? 0 : 1
       if (right == null) return -1
       const compared = typeof left === 'number' && typeof right === 'number' ? left - right : collator.compare(String(left), String(right))
       return sort.direction === 'ascending' ? compared : -compared
     })
-  }, [rows, search, riskOnly, sort, sheetStatus])
+  }, [rows, search, riskOnly, sort, sheetStatus, totalDetails, incomplete])
+
+  const sortOptions = totalDetails ? [
+    ...SORT_OPTIONS.slice(0, 2),
+    { key: 'firstQuantity' as const, label: '1차 출고수량' },
+    { key: 'secondQuantity' as const, label: '2차 출고수량' },
+    ...SORT_OPTIONS.slice(2),
+  ] : SORT_OPTIONS
+
+  function roundQuantity(row: ShortMeetingRow, key: 'firstQuantity' | 'secondQuantity') {
+    const quantity = totalDetails?.quantities[row.sku]?.[key]
+    return quantity == null ? '확인 필요' : formatQuantity(quantity)
+  }
 
   function changeSort(key: SortKey) {
     setSort((previous) => ({ key, direction: previous?.key === key && previous.direction === 'ascending' ? 'descending' : 'ascending' }))
@@ -65,17 +90,18 @@ export function ShortMeetingTable({ rows, sheetStatus }: { rows: ShortMeetingRow
     return (
       <table className={expanded ? 'w-full min-w-[1050px] table-fixed border-separate border-spacing-0 text-sm [&_tbody_td]:border-b' : 'w-full table-fixed text-xs'}>
         <colgroup>
-          <col className="w-[8%]" /><col className="w-[17%]" /><col className="w-[6%]" /><col className="w-[6%]" /><col className="w-[7%]" /><col className="w-[7%]" /><col className="w-[7%]" /><col className="w-[10%]" /><col className="w-[6%]" /><col className="w-[10%]" /><col className="w-[8%]" /><col className="w-[8%]" />
+          {totalDetails ? <><col className="w-[8%]" /><col className="w-[16%]" /><col className="w-[5%]" /><col className="w-[5%]" /><col className="w-[6%]" /><col className="w-[6%]" /><col className="w-[6%]" /><col className="w-[6%]" /><col className="w-[6%]" /><col className="w-[10%]" /><col className="w-[5%]" /><col className="w-[8%]" /><col className="w-[6%]" /><col className="w-[7%]" /></> : <><col className="w-[8%]" /><col className="w-[17%]" /><col className="w-[6%]" /><col className="w-[6%]" /><col className="w-[7%]" /><col className="w-[7%]" /><col className="w-[7%]" /><col className="w-[10%]" /><col className="w-[6%]" /><col className="w-[10%]" /><col className="w-[8%]" /><col className="w-[8%]" /></>}
         </colgroup>
         <thead className={expanded ? 'sticky top-0 z-10 bg-muted text-muted-foreground shadow-sm' : 'bg-muted/50 text-muted-foreground'}><tr>
-          {sortable('sku', '품목코드')}{sortable('productName', '상품명 / 옵션')}{sortable('todayOutbound', '당일 출고수량', 'right')}{sortable('currentStock', '국내 현재고', 'right')}{sortable('stockAfterOutbound', '출고 후 재고', 'right')}{sortable('averageDailyOutbound', <>평균 출고수량<br />(월평균)</>, 'right')}{sortable('monthOutbound', '당월 출고수량', 'right')}{sortable('outOfStock', '품절리스트')}{sortable('chinaStock', '중국재고', 'right')}{sortable('chinaShipmentDate', '중국출고날짜')}{sortable('chinaOrderStatus', '발주 상태')}{sortable('chinaOrderDate', '발주날짜')}
+          {sortable('sku', '품목코드')}{sortable('productName', '상품명 / 옵션')}{totalDetails && sortable('firstQuantity', '1차', 'right')}{totalDetails && sortable('secondQuantity', '2차', 'right')}{sortable('todayOutbound', '당일 출고수량', 'right')}{sortable('currentStock', '국내 현재고', 'right')}{sortable('stockAfterOutbound', totalDetails ? '예상 출고 후 재고' : '출고 후 재고', 'right')}{sortable('averageDailyOutbound', <>평균 출고수량<br />(월평균)</>, 'right')}{sortable('monthOutbound', '당월 출고수량', 'right')}{sortable('outOfStock', '품절리스트')}{sortable('chinaStock', '중국재고', 'right')}{sortable('chinaShipmentDate', '중국출고날짜')}{sortable('chinaOrderStatus', '발주 상태')}{sortable('chinaOrderDate', '발주날짜')}
         </tr></thead>
         <tbody>
-          {filtered.length === 0 ? <tr><td className="px-3 py-12 text-center text-muted-foreground" colSpan={12}>{rows.length ? '검색 조건에 맞는 상품이 없습니다.' : '반영된 주문서에 표시할 상품이 없습니다.'}</td></tr> : filtered.map((row) => (
+          {filtered.length === 0 ? <tr><td className="px-3 py-12 text-center text-muted-foreground" colSpan={totalDetails ? 14 : 12}>{rows.length ? '검색 조건에 맞는 상품이 없습니다.' : '반영된 주문서에 표시할 상품이 없습니다.'}</td></tr> : filtered.map((row) => (
             <tr className="border-t" key={row.sku}>
               <td data-no-translate className={`break-words px-0.5 py-2 font-mono font-medium [overflow-wrap:anywhere] sm:px-1 ${expanded ? 'text-sm' : 'text-xs'}`}>{row.sku}</td>
               <td className="break-words px-0.5 py-2 [overflow-wrap:anywhere] sm:px-1"><div data-no-translate className="font-medium">{row.productName}</div><div data-no-translate className={`${expanded ? 'text-sm' : 'text-xs'} text-muted-foreground`}>{row.optionName}</div></td>
-              <Td>{formatQuantity(row.todayOutbound)}</Td><Td>{formatQuantity(row.currentStock)}</Td><Td className={row.stockAfterOutbound <= 0 ? 'font-semibold text-red-600' : ''}>{formatQuantity(row.stockAfterOutbound)}</Td><Td>{formatQuantity(row.averageDailyOutbound)}</Td><Td>{formatQuantity(row.monthOutbound)}</Td>
+              {totalDetails && <Td>{roundQuantity(row, 'firstQuantity')}</Td>}{totalDetails && <Td>{roundQuantity(row, 'secondQuantity')}</Td>}
+              <Td>{incomplete ? '확인 필요' : formatQuantity(row.todayOutbound)}</Td><Td>{totalDetails && row.inventoryKnown === false ? '확인 필요' : formatQuantity(row.currentStock)}</Td><Td className={!incomplete && (!totalDetails || row.inventoryKnown !== false) && row.stockAfterOutbound <= 0 ? 'font-semibold text-red-600' : ''}>{incomplete || (totalDetails && row.inventoryKnown === false) ? '확인 필요' : <>{formatQuantity(row.stockAfterOutbound)}{needsAverageReview(row) && <span className="block text-xs font-medium text-amber-700">평균 확인 필요</span>}</>}</Td><Td>{formatQuantity(row.averageDailyOutbound)}</Td><Td>{formatQuantity(row.monthOutbound)}</Td>
               <td className="whitespace-pre-line break-words px-0.5 py-2 [overflow-wrap:anywhere] sm:px-1">{sheetStatus === 'unavailable' ? <span className="text-amber-700">확인 불가</span> : row.outOfStock ? <span className="font-medium text-red-700">{row.outOfStock}</span> : null}</td>
               <Td>{row.chinaStock == null ? '자료 없음' : formatQuantity(row.chinaStock)}</Td>
               <td className="whitespace-pre-line break-words px-0.5 py-2 [overflow-wrap:anywhere] sm:px-1">{row.chinaShipmentDate || '-'}</td><td className="whitespace-pre-line break-words px-0.5 py-2 [overflow-wrap:anywhere] sm:px-1">{row.chinaOrderStatus || '-'}</td><td className="whitespace-pre-line break-words px-0.5 py-2 [overflow-wrap:anywhere] sm:px-1">{row.chinaOrderDate || '-'}</td>
@@ -91,12 +117,12 @@ export function ShortMeetingTable({ rows, sheetStatus }: { rows: ShortMeetingRow
     <section className="w-full min-w-0 rounded-lg border bg-card">
       <div className="flex flex-wrap items-end justify-between gap-3 border-b px-4 py-3">
         <div>
-          <h2 className="text-base font-semibold">기준일 상품별 출고 현황</h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">반영한 주문서 전체를 품목별로 합산합니다. 평균 출고수량은 발주 화면과 같은 최근 3개월 월평균 기준입니다.</p>
+          <h2 className="text-base font-semibold">{totalDetails ? '당일 합계 상품별 현황' : '기준일 상품별 출고 현황'}</h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">{totalDetails ? '1차와 2차 추가 주문을 품목별로 합산합니다.' : '반영한 주문서 전체를 품목별로 합산합니다.'} 평균 출고수량은 발주 화면과 같은 최근 3개월 월평균 기준입니다.</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <Dialog.Trigger render={(props) => <button {...props} type="button" className="inline-flex items-center gap-1.5 rounded-md border bg-background px-3 py-2 text-sm font-medium hover:bg-muted"><Maximize2 aria-hidden="true" className="size-4" />크게 보기</button>} />
-          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={riskOnly} onChange={(event) => setRiskOnly(event.target.checked)} /> 재고 위험만 보기</label>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={riskOnly && !incomplete} disabled={incomplete} onChange={(event) => setRiskOnly(event.target.checked)} /> 재고 위험만 보기{incomplete ? <span className="text-xs text-muted-foreground">(두 차수 반영 후 가능)</span> : hasUnknownInventory && <span className="text-xs text-muted-foreground">(재고 확인 필요 포함)</span>}</label>
           <label className="flex items-center gap-2 rounded-md border bg-background px-3 py-2 text-sm"><Search className="size-4 text-muted-foreground" /><span className="sr-only">상품 검색</span><input className="w-48 bg-transparent outline-none" placeholder="품목코드, 상품명, 옵션 검색" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
         </div>
       </div>
@@ -106,7 +132,7 @@ export function ShortMeetingTable({ rows, sheetStatus }: { rows: ShortMeetingRow
           <label className="grid min-w-0 flex-1 gap-1 text-xs">정렬 기준
             <select value={sort?.key ?? ''} onChange={(event) => setSort(event.target.value ? { key: event.target.value as SortKey, direction: sort?.direction ?? 'ascending' } : null)} className="min-w-0 rounded-md border bg-background px-2 py-2 text-sm">
               <option value="">기본순</option>
-              {SORT_OPTIONS.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
+              {sortOptions.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
             </select>
           </label>
           <button type="button" disabled={!sort} onClick={() => setSort((previous) => previous ? { ...previous, direction: previous.direction === 'ascending' ? 'descending' : 'ascending' } : null)} className="rounded-md border px-3 py-2 text-sm disabled:opacity-50" aria-label="정렬 방향">{sort?.direction === 'descending' ? '내림차순' : '오름차순'}</button>
@@ -116,9 +142,11 @@ export function ShortMeetingTable({ rows, sheetStatus }: { rows: ShortMeetingRow
             <div data-no-translate className="break-words text-sm font-semibold [overflow-wrap:anywhere]">{row.productName}</div>
             <div data-no-translate className="mt-0.5 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{row.optionName} · {row.sku}</div>
             <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
-              <MobileField label="당일 출고수량">{formatQuantity(row.todayOutbound)}</MobileField>
-              <MobileField label="국내 현재고">{formatQuantity(row.currentStock)}</MobileField>
-              <MobileField label="출고 후 재고" className={row.stockAfterOutbound <= 0 ? 'font-semibold text-red-600' : ''}>{formatQuantity(row.stockAfterOutbound)}</MobileField>
+              {totalDetails && <MobileField label="1차 출고수량">{roundQuantity(row, 'firstQuantity')}</MobileField>}
+              {totalDetails && <MobileField label="2차 출고수량">{roundQuantity(row, 'secondQuantity')}</MobileField>}
+              <MobileField label="당일 출고수량">{incomplete ? '확인 필요' : formatQuantity(row.todayOutbound)}</MobileField>
+              <MobileField label="국내 현재고">{totalDetails && row.inventoryKnown === false ? '확인 필요' : formatQuantity(row.currentStock)}</MobileField>
+              <MobileField label={totalDetails ? '예상 출고 후 재고' : '출고 후 재고'} className={!incomplete && (!totalDetails || row.inventoryKnown !== false) && row.stockAfterOutbound <= 0 ? 'font-semibold text-red-600' : ''}>{incomplete || (totalDetails && row.inventoryKnown === false) ? '확인 필요' : <>{formatQuantity(row.stockAfterOutbound)}{needsAverageReview(row) && <span className="block text-xs font-medium text-amber-700">평균 확인 필요</span>}</>}</MobileField>
               <MobileField label="평균 출고수량 (월평균)">{formatQuantity(row.averageDailyOutbound)}</MobileField>
               <MobileField label="당월 출고수량">{formatQuantity(row.monthOutbound)}</MobileField>
               <MobileField label="품절리스트">{sheetStatus === 'unavailable' ? <span className="text-amber-700">확인 불가</span> : row.outOfStock ? <span className="font-medium text-red-700">{row.outOfStock}</span> : null}</MobileField>
@@ -142,7 +170,7 @@ export function ShortMeetingTable({ rows, sheetStatus }: { rows: ShortMeetingRow
           <Dialog.Close render={(props) => <button {...props} type="button" className="inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm font-medium hover:bg-muted"><X aria-hidden="true" className="size-4" />닫기</button>} />
         </div>
         <div className="flex flex-wrap items-center gap-4 border-b px-4 py-3">
-          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={riskOnly} onChange={(event) => setRiskOnly(event.target.checked)} /> 재고 위험만 보기</label>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={riskOnly && !incomplete} disabled={incomplete} onChange={(event) => setRiskOnly(event.target.checked)} /> 재고 위험만 보기{incomplete ? <span className="text-xs text-muted-foreground">(두 차수 반영 후 가능)</span> : hasUnknownInventory && <span className="text-xs text-muted-foreground">(재고 확인 필요 포함)</span>}</label>
           <label className="flex items-center gap-2 rounded-md border bg-background px-3 py-2 text-sm"><Search className="size-4 text-muted-foreground" /><span className="sr-only">상품 검색</span><input className="w-48 bg-transparent outline-none" placeholder="품목코드, 상품명, 옵션 검색" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
         </div>
         <div className="min-h-0 flex-1 overflow-auto">{productTable(true)}</div>

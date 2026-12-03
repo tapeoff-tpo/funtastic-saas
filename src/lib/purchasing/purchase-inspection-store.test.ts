@@ -190,6 +190,18 @@ describe('inspection persistence and arrival safety', () => {
     expect(fixture.writes[0]).toMatchObject({ status: 'china_arrived', chinaReceivedQuantity: 90 })
     expect(fixture.receive).not.toHaveBeenCalled()
   })
+  it('receives only the verified quantity into the selected bulk warehouse', async () => {
+    fixture.current.status = 'inspecting'
+    fixture.current.rawData = { arrivalWarehouseCode: '대량창고' }
+    const data = { revision: 0, parcels: [parcel], complete: true, acknowledgeMismatch: true, resolutionNote: '부족 10개 확인' }
+    await savePurchaseInspection({ userId: 'workspace-id', actorId: 'staff-id', id: 'purchase-id', data })
+    expect(fixture.receive).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
+      userId: 'workspace-id', createdBy: 'staff-id', warehouseCode: '대량창고', quantity: 90,
+    }))
+    expect(fixture.writes[0]).toMatchObject({
+      status: 'china_arrived', chinaReceivedQuantity: 90, rawData: { saasChinaMode: true, arrivalWarehouseCode: '대량창고' },
+    })
+  })
   it('preserves the recorded sticker status when another entry point only edits tracking', async () => {
     fixture.current.purchaseInspection = { ...inspection, stickerStatus: 'quality' }
     await savePurchaseInspection({ userId: 'workspace-id', actorId: 'staff-id', id: 'purchase-id', data: { revision: 1, parcels: [parcel], resolutionNote: '부족 10개 공급처 확인 중' } })

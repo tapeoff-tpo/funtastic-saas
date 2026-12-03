@@ -185,6 +185,21 @@ describe('createChinaOutboundShipment', () => {
     expect(tx.insert).not.toHaveBeenCalled()
   })
 
+  it.each(['draft', 'packing', 'ready'])('blocks a second outbound while a shipment is %s and uses a standard title after completion', async (status) => {
+    shipments[0]!.status = status
+    const tx = makeTransaction()
+    tx.execute.mockImplementation(async (query: SQL) =>
+      dialect.sqlToQuery(query).sql.includes('SELECT shipment_no') && shipments.some(({ status }) => ['draft', 'packing', 'ready'].includes(String(status)))
+        ? [{ shipmentNo: 'A' }] : [])
+    mocks.transaction.mockImplementation((callback) => callback(tx))
+    const input = { userId: workspaceUserId, createdBy: 'admin', lines: [], displayName: '임의 제목', plannedOutboundDate: '2026-12-03' }
+
+    await expect(createChinaOutboundShipment(input, { allowEmpty: true })).rejects.toThrow('A 출고작업을 완료하거나 삭제')
+    expect(shipments).toHaveLength(1)
+    shipments[0]!.status = 'dispatched'
+    await expect(createChinaOutboundShipment(input, { allowEmpty: true })).resolves.toMatchObject({ displayName: '2026-12-03 중국출고' })
+  })
+
   it('supports an explicit empty draft for samples while retaining normal creation validation', async () => {
     const tx = makeTransaction(); mocks.transaction.mockImplementation((callback) => callback(tx))
     await expect(createChinaOutboundShipment({ userId: workspaceUserId, createdBy: 'admin', lines: [] })).rejects.toThrow('하나 이상')
@@ -202,41 +217,6 @@ describe('createChinaOutboundShipment', () => {
     shipments[0]!.status = 'dispatched'
     await expect(saveChinaOutboundPalletDimensions(input)).rejects.toThrow('초안 또는 포장중')
   })
-
-  it.each(['draft', 'packing', 'ready'])(
-    'creates separate work while an existing shipment is %s and reserves only remaining stock',
-    async (status) => {
-      shipments[0]!.status = status
-      const tx = makeTransaction()
-      mocks.transaction.mockImplementation((callback) => callback(tx))
-
-      const second = await createChinaOutboundShipment({
-        userId: workspaceUserId, createdBy: 'admin', shipmentNo: 'B',
-        lines: [{ inventoryId: 'inventory-a', quantity: 3 }],
-      })
-      const third = await createChinaOutboundShipment({
-        userId: workspaceUserId, createdBy: 'admin', shipmentNo: 'C',
-        lines: [{ inventoryId: 'inventory-a', quantity: 3 }],
-      })
-
-      expect(second.id).not.toBe(third.id)
-      expect(shipments).toHaveLength(3)
-      expect(shipments[0]).toMatchObject({ id: 'existing-shipment', status, shipmentNo: 'A' })
-      expect(shipmentItems.map((item) => item.reservedQuantity)).toEqual([3, 3])
-      expect(inventories[0]).toMatchObject({ onHandQuantity: 10, reservedQuantity: 10, availableQuantity: 0 })
-      expect(movements.map((movement) => movement.reservedDelta)).toEqual([3, 3])
-      expect(tx.execute).toHaveBeenCalledTimes(2)
-      expect(paramsFor(tx.execute.mock.calls[0]![0])).toEqual([`saas-china-outbound:${workspaceUserId}`])
-      expect(tx.execute.mock.invocationCallOrder[0]).toBeLessThan(tx.select.mock.invocationCallOrder[0]!)
-
-      await expect(createChinaOutboundShipment({
-        userId: workspaceUserId, createdBy: 'admin', shipmentNo: 'D',
-        lines: [{ inventoryId: 'inventory-a', quantity: 1 }],
-      })).rejects.toThrow('SKU-A의 작업 가능 수량은 0개입니다.')
-      expect(shipments).toHaveLength(3)
-      expect(inventories[0]).toMatchObject({ reservedQuantity: 10, availableQuantity: 0 })
-    },
-  )
 
   it('does not reserve an inventory item belonging to another workspace', async () => {
     const tx = makeTransaction()

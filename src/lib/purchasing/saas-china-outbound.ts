@@ -1839,6 +1839,20 @@ export async function hasSaasChinaPurchaseLinkInTransaction(input: {
   return Boolean(link)
 }
 
+async function findActiveChinaOutboundShipment(connection: Pick<DbTransaction, 'execute'>, userId: string) {
+  const rows = await connection.execute<{ shipmentNo: string }>(sql`
+    SELECT shipment_no AS "shipmentNo" FROM china_outbound_shipments
+    WHERE user_id = ${userId} AND status IN ('draft', 'packing', 'ready')
+    ORDER BY created_at DESC LIMIT 1
+  `)
+  return rows?.[0] ?? null
+}
+
+export async function getActiveChinaOutboundShipment(userId: string) {
+  await ensureSaasChinaOutboundSchema()
+  return findActiveChinaOutboundShipment(db, userId)
+}
+
 export async function createChinaOutboundShipment(
   input: CreateChinaOutboundShipmentInput,
   options: ChinaOutboundShipmentCreationOptions = {},
@@ -1862,6 +1876,10 @@ export async function createChinaOutboundShipment(
         throw new Error('엑셀등록번호가 이미 다른 중국출고에 사용되었습니다. 새 양식을 내려받아 다시 등록해주세요.')
       }
     }
+    const active = await findActiveChinaOutboundShipment(tx, input.userId)
+    if (active) throw new Error(`${active.shipmentNo} 출고작업을 완료하거나 삭제한 뒤 새 출고를 등록해주세요.`)
+    const outgoingDate = optionalText(input.plannedOutboundDate)
+      ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date())
     const inventoryIds = normalizedLines.map((line) => line.inventoryId)
     const inventories = await tx
       .select()
@@ -1888,7 +1906,7 @@ export async function createChinaOutboundShipment(
       .insert(chinaOutboundShipments)
       .values({
         userId: input.userId,
-        displayName: optionalText(input.displayName),
+        displayName: `${outgoingDate} 중국출고`,
         shipmentNo,
         status: 'draft',
         originWarehouseCode: getChinaOutboundOriginWarehouseCode(inventories.map((inventory) => inventory.warehouseCode)),

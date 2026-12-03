@@ -159,6 +159,7 @@ export function ChinaShipmentsBoard(props: {
   selectedShipment: ChinaShipmentDetailView | null
   selectedStep: ChinaShipmentStage
   showCreate: boolean
+  activeShipmentNo?: string
   initialInventoryId?: string
   outboundWarehouses?: ChinaOutboundWarehouseView[]
   listPeriod?: ChinaShipmentPeriod
@@ -172,6 +173,7 @@ function ChinaShipmentsBoardContent({
   selectedShipment: serverSelectedShipment,
   selectedStep,
   showCreate,
+  activeShipmentNo,
   initialInventoryId,
   outboundWarehouses = [],
   listPeriod = resolveChinaShipmentPeriod({}, today()),
@@ -181,6 +183,7 @@ function ChinaShipmentsBoardContent({
   selectedShipment: ChinaShipmentDetailView | null
   selectedStep: ChinaShipmentStage
   showCreate: boolean
+  activeShipmentNo?: string
   initialInventoryId?: string
   outboundWarehouses?: ChinaOutboundWarehouseView[]
   listPeriod?: ChinaShipmentPeriod
@@ -252,8 +255,7 @@ function ChinaShipmentsBoardContent({
   const [quantities, setQuantities] = useState<Record<string, string>>({})
   const [destinationName, setDestinationName] = useState('')
   const [plannedOutboundDate, setPlannedOutboundDate] = useState(today())
-  const [displayName, setDisplayName] = useState(() => defaultShipmentDisplayName(today()))
-  const [displayNameIsDateDefault, setDisplayNameIsDateDefault] = useState(true)
+  const displayName = defaultShipmentDisplayName(plannedOutboundDate || initialDate)
   const [memo, setMemo] = useState('')
 
   const availableInventory = inventoryItems.filter((item) => item.availableQuantity > 0)
@@ -297,12 +299,15 @@ function ChinaShipmentsBoardContent({
 
   function changePlannedOutboundDate(nextDate: string) {
     setPlannedOutboundDate(nextDate)
-    if (displayNameIsDateDefault) setDisplayName(defaultShipmentDisplayName(nextDate))
   }
 
-  const isCreateDirty = showCreate && (selectedWarehouseCodes.length > 0 || Object.values(quantities).some((value) => value.trim() !== '') || destinationName !== '' || plannedOutboundDate !== initialDate || displayName !== defaultShipmentDisplayName(initialDate) || memo !== '')
+  const isCreateDirty = showCreate && (selectedWarehouseCodes.length > 0 || Object.values(quantities).some((value) => value.trim() !== '') || destinationName !== '' || plannedOutboundDate !== initialDate || memo !== '')
 
   async function saveNewShipment() {
+      if (activeShipmentNo) {
+        toast.error('진행 중인 출고작업을 출고완료하거나 삭제한 뒤 새 출고를 등록해주세요.')
+        return false
+      }
       if (creationMayExist.current) {
         toast.error('요청이 이미 생성됐을 수 있습니다. 목록을 먼저 확인한 뒤 다시 시도해주세요.')
         return false
@@ -368,6 +373,7 @@ function ChinaShipmentsBoardContent({
           shipments={shipments}
           selectedShipment={showCreate ? null : selectedShipment?.shipment ?? null}
           showCreate={showCreate}
+          activeShipmentNo={activeShipmentNo}
           outboundWarehouses={outboundWarehouses}
           listPeriod={listPeriod}
           onBack={() => guard.requestNavigation(() => startSelecting(() => navigateChinaWork('/purchasing/china-shipments')))}
@@ -376,11 +382,14 @@ function ChinaShipmentsBoardContent({
             if (id !== selectedShipment?.shipment.id) guard.requestNavigation(() => startSelecting(() => navigateChinaWork(shipmentHref(id, 'items'))))
           }}
         />
-        {showCreate ? (
+        {activeShipmentNo && !selectedShipment && <p role="status" className="text-sm text-muted-foreground">
+          {activeShipmentNo} 출고작업을 출고완료하거나 삭제하면 새 출고를 등록할 수 있습니다.
+        </p>}
+        {showCreate && !activeShipmentNo ? (
           <section className="rounded-lg border bg-card">
           <form onSubmit={createShipment} className="space-y-4 p-4">
             <div className="grid gap-3 md:grid-cols-3">
-              <Field label="출고작업명"><input value={displayName} onChange={(event) => { setDisplayName(event.target.value); setDisplayNameIsDateDefault(false) }} className={inputClass} placeholder="예: 2026-10-01 중국출고" /></Field>
+              <Field label="출고작업명"><input value={displayName} readOnly className={inputClass} /></Field>
               <Field label="도착지"><select value={destinationName} onChange={(event) => setDestinationName(event.target.value)} className={inputClass} required><option value="">도착지 선택</option>{CHINA_OUTBOUND_DESTINATIONS.map((destination) => <option key={destination} value={destination}>{destination}</option>)}</select></Field>
               <Field label="출고예정일"><input type="date" value={plannedOutboundDate} onChange={(event) => changePlannedOutboundDate(event.target.value)} className={inputClass} /></Field>
             </div>
@@ -455,10 +464,11 @@ function ChinaShipmentsBoardContent({
   )
 }
 
-function ShipmentSelector({ shipments, selectedShipment, showCreate, outboundWarehouses, listPeriod, onBack, onToggleCreate, onSelect }: {
+function ShipmentSelector({ shipments, selectedShipment, showCreate, activeShipmentNo, outboundWarehouses, listPeriod, onBack, onToggleCreate, onSelect }: {
   shipments: ChinaShipmentListItem[]
   selectedShipment: ChinaShipmentDetailView['shipment'] | null
   showCreate: boolean
+  activeShipmentNo?: string
   outboundWarehouses: ChinaOutboundWarehouseView[]
   listPeriod: ChinaShipmentPeriod
   onBack: () => void
@@ -606,7 +616,7 @@ function ShipmentSelector({ shipments, selectedShipment, showCreate, outboundWar
             if (shipmentId) guard.requestNavigation(() => navigateChinaWork(shipmentHref(shipmentId, 'items')))
           }} />
           <ChinaShipmentWarehouseDialog warehouses={outboundWarehouses} /></>}
-          <button type="button" disabled={isPending} onClick={onToggleCreate} className="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-muted disabled:opacity-60"><PackagePlus className="size-4" /> {showCreate ? '요청 닫기' : '새 중국출고요청'}</button>
+          <button type="button" disabled={isPending || (!showCreate && Boolean(activeShipmentNo))} onClick={onToggleCreate} className="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-muted disabled:opacity-60"><PackagePlus className="size-4" /> {showCreate ? '요청 닫기' : '새 중국출고요청'}</button>
         </div>
         </>}
         {selectedShipment ? <div className="flex shrink-0 gap-2">

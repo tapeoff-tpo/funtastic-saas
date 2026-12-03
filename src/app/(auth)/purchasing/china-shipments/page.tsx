@@ -3,6 +3,7 @@ import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { resolveChinaShipmentPeriod } from '@/lib/purchasing/china-shipment-period'
 import {
+  getActiveChinaOutboundShipment,
   listSaasChinaOutboundWarehouses,
   listChinaOutboundShipments,
 } from '@/lib/purchasing/saas-china-outbound'
@@ -38,11 +39,12 @@ export default async function ChinaShipmentsPage({
   const shipmentsPromise = showCreate || listPeriod.error ? Promise.resolve([])
     : selectedShipmentId ? selectedShipmentPromise.then((detail) => detail ? [] : loadShipmentList())
       : loadShipmentList()
-  const [stockItems, shipments, selectedShipment, outboundWarehouses] = await Promise.all([
+  const [stockItems, shipments, selectedShipment, outboundWarehouses, activeShipment] = await Promise.all([
     showCreate ? loadChinaShipmentStockItems(workspaceUserId) : Promise.resolve([]),
     shipmentsPromise,
     selectedShipmentPromise,
     listSaasChinaOutboundWarehouses(workspaceUserId),
+    getActiveChinaOutboundShipment(workspaceUserId),
   ])
   const shipmentItems: ChinaShipmentListItem[] = shipments.map((shipment) => ({
     id: shipment.id,
@@ -73,6 +75,7 @@ export default async function ChinaShipmentsPage({
         selectedShipment={selectedShipment}
         selectedStep={selectedStep}
         showCreate={showCreate}
+        activeShipmentNo={activeShipment?.shipmentNo}
         listPeriod={listPeriod}
         initialInventoryId={showCreate ? parseShipmentId(stringParam(params.inventoryId)) : undefined}
         outboundWarehouses={outboundWarehouses}

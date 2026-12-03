@@ -26,7 +26,8 @@ describe('shipment landed costs', () => {
     const result = calculateShipmentCost(packing, input)
     expect(result.cbm).toBe(2)
     expect(result.distributable).toBe(1402046)
-    expect(result.rows.map((row) => row.cbm)).toEqual([0.75, 1.25])
+    expect(result.rows[0].cbm).toBeCloseTo(1.25)
+    expect(result.rows[1].cbm).toBeCloseTo(0.75)
     expect(result.rows.reduce((sum, row) => sum + row.allocated, 0)).toBe(1402046)
     expect(result.rows[0].unitCost).toBe((20000 + result.rows[0].allocated) / 10)
   })
@@ -39,7 +40,8 @@ describe('shipment landed costs', () => {
       ...remaining,
     ]
     const result = calculateShipmentCost({ ...packing, boxItems }, input)
-    expect(result.rows.map((row) => row.cbm)).toEqual([0.75, 1.25])
+    expect(result.rows[0].cbm).toBeCloseTo(1.25)
+    expect(result.rows[1].cbm).toBeCloseTo(0.75)
   })
 
   it('requires the loaded pallet measurements', () => {

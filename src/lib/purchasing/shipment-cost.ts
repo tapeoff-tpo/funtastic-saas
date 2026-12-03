@@ -15,17 +15,13 @@ export function calculateShipmentCost(
     if (!allocations.length) continue
     const boxCbm = calculateChinaOutboundBoxCbm(box)
     if (!boxCbm) throw new Error(`${box.boxNo} 박스 규격을 입력해주세요.`)
-    const linesPerSku = new Map<string, number>()
+    const boxQuantity = allocations.reduce((sum, line) => sum + line.quantity, 0)
+    if (boxQuantity <= 0) throw new Error(`${box.boxNo} 박스의 수량을 확인해주세요.`)
     for (const line of allocations) {
       const item = totals.get(line.shipmentItemId)
       if (!item) throw new Error('박스와 품목 연결을 확인해주세요.')
-      linesPerSku.set(item.sku, (linesPerSku.get(item.sku) ?? 0) + 1)
-    }
-    const cbmPerSku = boxCbm / linesPerSku.size
-    for (const line of allocations) {
-      const item = totals.get(line.shipmentItemId)!
       item.quantity += line.quantity
-      const cbm = cbmPerSku / linesPerSku.get(item.sku)!
+      const cbm = boxCbm * line.quantity / boxQuantity
       if (box.palletId) {
         const lines = palletBoxes.get(box.palletId) ?? []
         lines.push({ itemId: line.shipmentItemId, cbm })

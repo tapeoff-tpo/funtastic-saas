@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, ne } from 'drizzle-orm'
+import { and, asc, count, desc, eq, inArray, ne, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import {
   companySettings,
@@ -11,6 +11,7 @@ import {
   quotes,
 } from '@/lib/db/schema'
 import { calculateQuoteTotals, calculateSalesMarginTotals, parseQuoteNumber, type SalesStatus } from './quote-calculations'
+import { escapeClientSearch, normalizeClientPagination, type ClientPaginationInput, type QuoteClientPage } from './client-pagination'
 
 export type QuoteWorkspaceItem = {
   id?: string
@@ -388,6 +389,24 @@ export async function listQuoteClients(userId: string): Promise<QuoteWorkspaceCl
     .where(eq(quoteClients.userId, userId))
     .orderBy(asc(quoteClients.clientName), desc(quoteClients.updatedAt))
   return rows.map(quoteClientMetadata)
+}
+
+export async function listQuoteClientsPage(userId: string, input: ClientPaginationInput = {}): Promise<QuoteClientPage> {
+  const options = normalizeClientPagination(input)
+  const filter = and(
+    eq(quoteClients.userId, userId),
+    options.search ? sql`concat_ws(' ', ${quoteClients.clientName}, ${quoteClients.representativeName}, ${quoteClients.contactName}, ${quoteClients.contactPhone}, ${quoteClients.businessRegistrationNumber}, ${quoteClients.taxInvoiceEmail}, ${quoteClients.address}, ${quoteClients.memo}) ilike ${`%${escapeClientSearch(options.search)}%`}` : undefined,
+  )
+  const [summary] = await db.select({ total: count() }).from(quoteClients).where(filter)
+  const total = Number(summary?.total ?? 0)
+  const totalPages = Math.max(1, Math.ceil(total / options.pageSize))
+  const page = Math.min(options.page, totalPages)
+  const rows = total ? await db.select(quoteClientColumns).from(quoteClients)
+    .where(filter)
+    .orderBy(asc(quoteClients.clientName), asc(quoteClients.id))
+    .limit(options.pageSize)
+    .offset((page - 1) * options.pageSize) : []
+  return { clients: rows.map(quoteClientMetadata), total, page, pageSize: options.pageSize, totalPages }
 }
 
 export async function createQuoteClient(input: {

@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { assertMenuAccess } from '@/lib/auth/menu-access'
 import { createClient } from '@/lib/auth/server'
-import { createQuoteClient, listQuoteClients } from '@/lib/quotes/store'
+import { createQuoteClient, listQuoteClients, listQuoteClientsPage } from '@/lib/quotes/store'
 
 export const runtime = 'nodejs'
 
@@ -36,10 +36,16 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : '거래처 정보를 처리하지 못했습니다.'
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     const current = await workspace(true)
     if (!current) return NextResponse.json({ error: '로그인이 필요합니다.' }, { status: 401 })
+    const params = request.nextUrl.searchParams
+    if (['page', 'pageSize', 'search'].some((key) => params.has(key))) {
+      return NextResponse.json(await listQuoteClientsPage(current.userId, {
+        page: params.get('page'), pageSize: params.get('pageSize'), search: params.get('search'),
+      }))
+    }
     return NextResponse.json({ clients: await listQuoteClients(current.userId) })
   } catch (error) {
     console.error('[quote-clients:get]', error)

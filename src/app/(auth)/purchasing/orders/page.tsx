@@ -40,6 +40,8 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { PurchaseOrderRetentionCleanup } from '../purchase-order-retention-cleanup'
 import { PurchaseInspectionButton } from './purchase-inspection-dialog'
+import { PurchaseQualityPdfButton } from './purchase-quality-pdf'
+import { PurchasingProductImageButton } from '@/components/purchasing-product-image'
 import { PurchaseInspectionQuantityDisplay } from './purchase-inspection-quantity-display'
 import { PurchaseInspectionIssueButton } from './purchase-inspection-issues'
 import { PurchasePriceComparisonFields } from './purchase-price-comparison-fields'
@@ -950,7 +952,14 @@ export async function PurchasingOrdersView({
                         ) : null}
                       </td>
                       <td data-purchase-column="product" className="px-3 py-2 align-middle">
-                        {item.id && ['purchase_completed', 'inspecting', 'china_arrived'].includes(item.status)
+                        {isMainOrders && item.id ? (
+                          <div className="flex min-w-0 items-center gap-2">
+                            <PurchaseQualityPdfButton id={item.id} productName={item.productName} />
+                            {['purchase_completed', 'inspecting', 'china_arrived'].includes(item.status) ? (
+                              <PurchasingProductImageButton purchaseItemId={item.id} productName={item.productName} imageData={productImages[item.id]} compact />
+                            ) : null}
+                          </div>
+                        ) : item.id && ['purchase_completed', 'inspecting', 'china_arrived'].includes(item.status)
                           ? <PurchaseInspectionButton id={item.id} productName={item.productName} imageData={productImages[item.id]} mode="image" />
                           : <div data-no-translate className="truncate font-medium" title={item.productName}>{item.productName}</div>}
                         <div data-no-translate className="truncate text-xs text-muted-foreground" title={`${item.sku}${item.optionName ? ` · ${item.optionName}` : ''}`}>

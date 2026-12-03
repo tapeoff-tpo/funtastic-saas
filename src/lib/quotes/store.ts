@@ -111,6 +111,8 @@ export type QuoteCatalogItem = {
 export type QuoteWorkspaceClient = {
   id: string
   clientName: string
+  clientGroup?: string
+  funtasticId?: string
   representativeName: string
   contactName: string
   contactPhone: string
@@ -322,6 +324,8 @@ export async function getQuoteSupplier(userId: string): Promise<QuoteSupplier> {
 function normalizedQuoteClient(input: Partial<QuoteWorkspaceClient>) {
   return {
     clientName: cleanText(input.clientName, 1_000),
+    clientGroup: cleanText(input.clientGroup, 300),
+    funtasticId: cleanText(input.funtasticId, 200),
     representativeName: cleanText(input.representativeName, 300),
     contactName: cleanText(input.contactName, 300),
     contactPhone: cleanText(input.contactPhone, 200),
@@ -339,6 +343,8 @@ function normalizedQuoteClient(input: Partial<QuoteWorkspaceClient>) {
 function quoteClientMetadata(row: {
   id: string
   clientName: string
+  clientGroup?: string
+  funtasticId?: string
   representativeName: string
   contactName: string
   contactPhone: string
@@ -354,6 +360,8 @@ function quoteClientMetadata(row: {
   return {
     id: row.id,
     clientName: row.clientName,
+    clientGroup: row.clientGroup ?? '',
+    funtasticId: row.funtasticId ?? '',
     representativeName: row.representativeName,
     contactName: row.contactName,
     contactPhone: row.contactPhone,
@@ -371,6 +379,8 @@ function quoteClientMetadata(row: {
 const quoteClientColumns = {
   id: quoteClients.id,
   clientName: quoteClients.clientName,
+  clientGroup: quoteClients.clientGroup,
+  funtasticId: quoteClients.funtasticId,
   representativeName: quoteClients.representativeName,
   contactName: quoteClients.contactName,
   contactPhone: quoteClients.contactPhone,
@@ -395,7 +405,7 @@ export async function listQuoteClientsPage(userId: string, input: ClientPaginati
   const options = normalizeClientPagination(input)
   const filter = and(
     eq(quoteClients.userId, userId),
-    options.search ? sql`concat_ws(' ', ${quoteClients.clientName}, ${quoteClients.representativeName}, ${quoteClients.contactName}, ${quoteClients.contactPhone}, ${quoteClients.businessRegistrationNumber}, ${quoteClients.taxInvoiceEmail}, ${quoteClients.address}, ${quoteClients.memo}) ilike ${`%${escapeClientSearch(options.search)}%`}` : undefined,
+    options.search ? sql`concat_ws(' ', ${quoteClients.clientName}, ${quoteClients.representativeName}, ${quoteClients.contactName}, ${quoteClients.contactPhone}, ${quoteClients.businessRegistrationNumber}, ${quoteClients.taxInvoiceEmail}, ${quoteClients.address}, ${quoteClients.memo}, ${quoteClients.clientGroup}, ${quoteClients.funtasticId}) ilike ${`%${escapeClientSearch(options.search)}%`}` : undefined,
   )
   const [summary] = await db.select({ total: count() }).from(quoteClients).where(filter)
   const total = Number(summary?.total ?? 0)
@@ -434,8 +444,13 @@ export async function updateQuoteClient(input: {
 }): Promise<QuoteWorkspaceClient | null> {
   const client = normalizedQuoteClient(input.client)
   if (!client.clientName) throw new Error('거래처명을 입력해주세요.')
+  const { clientGroup, funtasticId, ...clientFields } = client
   const [updated] = await db.update(quoteClients).set({
-    ...client,
+    ...clientFields,
+    // Older quote screens do not send these fields. Omission must preserve
+    // the imported metadata; an explicitly supplied blank may clear it.
+    ...(input.client.clientGroup === undefined ? {} : { clientGroup }),
+    ...(input.client.funtasticId === undefined ? {} : { funtasticId }),
     updatedByUserId: input.actorUserId,
     updatedAt: new Date(),
   }).where(and(eq(quoteClients.userId, input.userId), eq(quoteClients.id, input.id)))

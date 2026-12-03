@@ -10,6 +10,8 @@ export const runtime = 'nodejs'
 
 const clientSchema = z.object({
   clientName: z.string().max(1_000).default(''),
+  clientGroup: z.string().max(300).optional(),
+  funtasticId: z.string().max(200).optional(),
   representativeName: z.string().max(300).default(''),
   contactName: z.string().max(300).default(''),
   contactPhone: z.string().max(200).default(''),

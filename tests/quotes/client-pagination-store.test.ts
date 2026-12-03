@@ -42,7 +42,7 @@ describe('client directory database pagination', () => {
     const compiled = new PgDialect().sqlToQuery(countFilter)
     expect(compiled.params).toEqual(['shared-owner', '%100\\%\\_\\\\%'])
     expect(compiled.sql).toContain('"quote_clients"."user_id" = $1')
-    for (const field of ['client_name', 'representative_name', 'contact_name', 'contact_phone', 'business_registration_number', 'tax_invoice_email', 'address', 'memo']) {
+    for (const field of ['client_name', 'representative_name', 'contact_name', 'contact_phone', 'business_registration_number', 'tax_invoice_email', 'address', 'memo', 'client_group', 'funtastic_id']) {
       expect(compiled.sql).toContain(`"quote_clients"."${field}"`)
     }
   })

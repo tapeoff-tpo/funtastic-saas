@@ -10,6 +10,8 @@
 
 .filters,
 .listOptions { flex-wrap: wrap; }
+.table th:first-child,
+.table td:first-child { padding-left: 24px; }
 .pageSize { gap: 0.45rem; white-space: nowrap; }
 .pageSize select {
   min-height: 34px;

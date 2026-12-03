@@ -59,7 +59,7 @@ describe('거래처 목록 서버 페이지 조회', () => {
   it('검색은 전체 거래처에 서버 요청하고 페이지를 처음으로 돌린다', async () => {
     fetchMock.mockResolvedValue(response({ ...page(1, 30, 1), clients: [client(17000, '멀리 있는 거래처')] }))
     render(<ClientDirectoryPage initialPage={page(2)} />)
-    fireEvent.change(screen.getByPlaceholderText('거래처명, 담당자, 연락처, 사업자번호 검색'), { target: { value: '멀리 있는' } })
+    fireEvent.change(screen.getByRole('textbox', { name: '거래처 검색' }), { target: { value: '멀리 있는' } })
     await waitFor(() => expect(screen.getByText('멀리 있는 거래처')).toBeInTheDocument())
     const query = new URL(String(fetchMock.mock.calls[0][0]), 'https://test.local').searchParams
     expect(query.get('search')).toBe('멀리 있는')
@@ -79,5 +79,52 @@ describe('거래처 목록 서버 페이지 조회', () => {
     await act(async () => { resolveOld(response(page(2))) })
     expect(screen.getAllByRole('row')).toHaveLength(51)
     expect(screen.getByText('거래처 1')).toBeInTheDocument()
+  })
+
+  it('주소 대신 펀타스틱ID를 목록에 표시하고 원본 거래처그룹은 수정 폼에 보존한다', () => {
+    const entry = { ...client(1), businessRegistrationNumber: '0000123456', funtasticId: 'member_001', clientGroup: '펀타스틱 회원', address: '보존할 주소' }
+    render(<ClientDirectoryPage initialPage={{ ...page(1, 30, 1), clients: [entry] }} />)
+    const table = screen.getByRole('table')
+    expect(within(table).getByRole('columnheader', { name: '펀타스틱ID' })).toBeInTheDocument()
+    expect(within(table).queryByRole('columnheader', { name: '주소' })).not.toBeInTheDocument()
+    expect(within(table).queryByRole('columnheader', { name: '거래처그룹' })).not.toBeInTheDocument()
+    expect(within(table).getByText('member_001')).toBeInTheDocument()
+    expect(within(table).getByText('0000123456')).toBeInTheDocument()
+    expect(within(table).queryByText('펀타스틱 회원')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '수정' }))
+    expect(screen.getByRole('textbox', { name: '펀타스틱ID' })).toHaveValue('member_001')
+    expect(screen.getByRole('textbox', { name: '거래처그룹' })).toHaveValue('펀타스틱 회원')
+    expect(screen.getByRole('textbox', { name: '주소' })).toHaveValue('보존할 주소')
+  })
+
+  it('다른 정보를 수정해도 펀타스틱ID와 거래처그룹 원본값이 저장 후 유지된다', async () => {
+    const entry = { ...client(1), funtasticId: 'original_ID-001', clientGroup: '원본 그룹명 그대로' }
+    const saved = { ...entry, clientName: '수정한 거래처' }
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ client: saved }) } as Response)
+      .mockResolvedValueOnce(response({ ...page(1, 30, 1), clients: [saved] }))
+    render(<ClientDirectoryPage initialPage={{ ...page(1, 30, 1), clients: [entry] }} />)
+    fireEvent.click(screen.getByRole('button', { name: '수정' }))
+    fireEvent.change(screen.getByRole('textbox', { name: '거래처명' }), { target: { value: saved.clientName } })
+    fireEvent.click(screen.getByRole('button', { name: '저장' }))
+    await waitFor(() => expect(screen.getByText('거래처 정보를 수정했습니다.')).toBeInTheDocument())
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body))
+    expect(fetchMock.mock.calls[0][1]?.method).toBe('PATCH')
+    expect(body.client).toMatchObject({ funtasticId: entry.funtasticId, clientGroup: entry.clientGroup, clientName: saved.clientName })
+    expect(screen.getByRole('textbox', { name: '펀타스틱ID' })).toHaveValue(entry.funtasticId)
+    expect(screen.getByRole('textbox', { name: '거래처그룹' })).toHaveValue(entry.clientGroup)
+    expect(within(screen.getByRole('table')).getByText(entry.funtasticId)).toBeInTheDocument()
+  })
+
+  it('새 거래처는 펀타스틱ID와 거래처그룹을 빈 값부터 자유롭게 입력할 수 있다', () => {
+    render(<ClientDirectoryPage initialPage={page()} />)
+    fireEvent.click(screen.getByRole('button', { name: '새 거래처' }))
+    const id = screen.getByRole('textbox', { name: '펀타스틱ID' })
+    const group = screen.getByRole('textbox', { name: '거래처그룹' })
+    expect(id).toHaveValue('')
+    expect(group).toHaveValue('')
+    fireEvent.change(id, { target: { value: 'custom_user' } })
+    fireEvent.change(group, { target: { value: '사용자가 입력한 원본 그룹' } })
+    expect(id).toHaveValue('custom_user')
+    expect(group).toHaveValue('사용자가 입력한 원본 그룹')
   })
 })

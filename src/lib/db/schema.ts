@@ -1694,6 +1694,8 @@ export const quoteClients = pgTable(
     id: uuid('id').defaultRandom().primaryKey(),
     userId: uuid('user_id').notNull(),
     clientName: text('client_name').notNull().default(''),
+    clientGroup: text('client_group').notNull().default(''),
+    funtasticId: text('funtastic_id').notNull().default(''),
     representativeName: text('representative_name').notNull().default(''),
     contactName: text('contact_name').notNull().default(''),
     contactPhone: varchar('contact_phone', { length: 200 }).notNull().default(''),

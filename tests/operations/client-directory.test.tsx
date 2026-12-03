@@ -67,6 +67,51 @@ describe('거래처 목록 서버 페이지 조회', () => {
     expect(screen.getByText('1개 거래처')).toBeInTheDocument()
   })
 
+  it('그룹을 고르면 검색 조건을 유지하고 첫 페이지부터 해당 그룹만 조회한다', async () => {
+    fetchMock.mockResolvedValue(response(page(1, 30, 63)))
+    render(<ClientDirectoryPage initialPage={page(2)} initialGroups={[{ value: '대량발주', count: 63 }, { value: 'B2C 사이트', count: 30 }]} />)
+    fireEvent.change(screen.getByRole('combobox', { name: '거래처그룹 필터' }), { target: { value: JSON.stringify('대량발주') } })
+    await waitFor(() => expect(screen.getByText('63개 거래처')).toBeInTheDocument())
+    const query = new URL(String(fetchMock.mock.calls[0][0]), 'https://test.local').searchParams
+    expect(query.get('group')).toBe('대량발주')
+    expect(query.get('page')).toBe('1')
+    fireEvent.change(screen.getByRole('textbox', { name: '거래처 검색' }), { target: { value: '업체' } })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    const searched = new URL(String(fetchMock.mock.calls[1][0]), 'https://test.local').searchParams
+    expect(searched.get('search')).toBe('업체')
+    expect(searched.get('group')).toBe('대량발주')
+  })
+
+  it('그룹 미지정과 전체 그룹을 구분해서 조회한다', async () => {
+    fetchMock.mockResolvedValue(response(page(1, 30, 128)))
+    render(<ClientDirectoryPage initialPage={page()} initialGroups={[{ value: '', count: 128 }]} />)
+    const select = screen.getByRole('combobox', { name: '거래처그룹 필터' })
+    fireEvent.change(select, { target: { value: JSON.stringify('') } })
+    await waitFor(() => expect(screen.getByText('128개 거래처')).toBeInTheDocument())
+    let query = new URL(String(fetchMock.mock.calls[0][0]), 'https://test.local').searchParams
+    expect(query.has('group')).toBe(true)
+    expect(query.get('group')).toBe('')
+    fireEvent.change(select, { target: { value: 'all' } })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    query = new URL(String(fetchMock.mock.calls[1][0]), 'https://test.local').searchParams
+    expect(query.has('group')).toBe(false)
+  })
+
+  it('엑셀은 현재 그룹과 검색 조건으로 전체 결과를 다운로드한다', async () => {
+    fetchMock.mockResolvedValue(response(page(1, 30, 63)))
+    render(<ClientDirectoryPage initialPage={page(2)} initialGroups={[{ value: 'B2C 사이트', count: 30 }]} />)
+    fireEvent.change(screen.getByRole('combobox', { name: '거래처그룹 필터' }), { target: { value: JSON.stringify('B2C 사이트') } })
+    fireEvent.change(screen.getByRole('textbox', { name: '거래처 검색' }), { target: { value: '매장 & 업체' } })
+    const link = screen.getByRole('link', { name: '엑셀 다운로드' })
+    const url = new URL(link.getAttribute('href')!, 'https://test.local')
+    expect(url.pathname).toBe('/api/purchasing/quotes/clients/export')
+    expect(url.searchParams.get('group')).toBe('B2C 사이트')
+    expect(url.searchParams.get('search')).toBe('매장 & 업체')
+    expect(url.searchParams.has('page')).toBe(false)
+    expect(url.searchParams.has('pageSize')).toBe(false)
+    expect(link).toHaveAttribute('download')
+  })
+
   it('늦게 도착한 이전 페이지 응답으로 새 목록을 덮어쓰지 않는다', async () => {
     let resolveOld!: (result: Response) => void
     fetchMock.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))

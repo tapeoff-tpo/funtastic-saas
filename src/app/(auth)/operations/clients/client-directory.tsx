@@ -1,9 +1,9 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Plus, Save, Search, Trash2 } from 'lucide-react'
+import { Download, Plus, Save, Search, Trash2 } from 'lucide-react'
 import type { QuoteWorkspaceClient as Client } from '@/lib/quotes/store'
-import { CLIENT_PAGE_SIZES, type QuoteClientPage } from '@/lib/quotes/client-pagination'
+import { CLIENT_PAGE_SIZES, type ClientGroupOption, type QuoteClientPage } from '@/lib/quotes/client-pagination'
 import styles from '../../purchasing/quotes/quote-workspace.module.css'
 import directoryStyles from './client-directory.module.css'
 
@@ -42,13 +42,14 @@ async function clientApi<T>(url: string, init: RequestInit): Promise<T> {
   if (!response.ok) throw new Error(data.error || '거래처 정보를 처리하지 못했습니다.')
   return data as T
 }
-type ClientQuery = { page: number; pageSize: number; search: string }
+type ClientQuery = { page: number; pageSize: number; search: string; group?: string }
 function queryKey(query: ClientQuery) {
-  return JSON.stringify([query.page, query.pageSize, query.search])
+  return JSON.stringify([query.page, query.pageSize, query.search, query.group])
 }
 
-export default function ClientDirectoryPage({ initialPage }: { initialPage: QuoteClientPage }) {
+export default function ClientDirectoryPage({ initialPage, initialGroups = [] }: { initialPage: QuoteClientPage; initialGroups?: ClientGroupOption[] }) {
   const [pageData, setPageData] = useState(initialPage)
+  const [groups, setGroups] = useState(initialGroups)
   const [query, setQuery] = useState<ClientQuery>({ page: initialPage.page, pageSize: initialPage.pageSize, search: '' })
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(false)
@@ -70,6 +71,7 @@ export default function ClientDirectoryPage({ initialPage }: { initialPage: Quot
     setLoadError(null)
     try {
       const params = new URLSearchParams({ page: String(target.page), pageSize: String(target.pageSize), search: target.search })
+      if (target.group !== undefined) params.set('group', target.group)
       const result = await clientApi<QuoteClientPage>(`/api/purchasing/quotes/clients?${params}`, { signal: controller.signal })
       if (controller.signal.aborted || request.current?.sequence !== currentSequence) return
       const resolvedQuery = { ...target, page: result.page }
@@ -100,6 +102,15 @@ export default function ClientDirectoryPage({ initialPage }: { initialPage: Quot
 
   useEffect(() => () => request.current?.controller.abort(), [])
 
+  const refreshGroups = async () => {
+    try {
+      const result = await clientApi<{ groups: ClientGroupOption[] }>('/api/purchasing/quotes/clients?groups=1', {})
+      if (Array.isArray(result.groups)) setGroups(result.groups)
+    } catch {
+      // A group refresh must not turn a successful client save into a failure.
+    }
+  }
+
   const saveClient = async (input: Client): Promise<Client | null> => {
     if (!input.clientName.trim()) {
       setNotice({ text: '거래처명을 입력해주세요.', error: true })
@@ -117,7 +128,7 @@ export default function ClientDirectoryPage({ initialPage }: { initialPage: Quot
         body: JSON.stringify({ client: input }),
       })
       const saved = normalizeClient(result.client)
-      await loadPage(queryRef.current)
+      await Promise.all([loadPage(queryRef.current), refreshGroups()])
       setNotice({ text: existing ? '거래처 정보를 수정했습니다.' : '거래처 정보를 등록했습니다.' })
       return saved
     } catch (error) {
@@ -130,7 +141,7 @@ export default function ClientDirectoryPage({ initialPage }: { initialPage: Quot
     setSaving(true)
     try {
       await clientApi(`/api/purchasing/quotes/clients/${encodeURIComponent(target.id)}`, { method: 'DELETE' })
-      await loadPage(queryRef.current)
+      await Promise.all([loadPage(queryRef.current), refreshGroups()])
       setNotice({ text: '거래처 정보를 삭제했습니다. 기존 영업건과 견적서의 저장된 정보는 유지됩니다.' })
       return true
     } catch (error) {
@@ -141,6 +152,7 @@ export default function ClientDirectoryPage({ initialPage }: { initialPage: Quot
   return <>
     {notice ? <div role="status" className={[styles.notice, notice.error ? styles.noticeError : styles.noticeSuccess].join(' ')}><span>{notice.text}</span><button type="button" onClick={() => setNotice(null)}>닫기</button></div> : null}
     <ClientDirectory pageData={pageData} search={search} onSearch={setSearch} loading={loading} loadError={loadError}
+      groups={groups} group={query.group} onGroupChange={(group) => setQuery((current) => ({ ...current, group, page: 1 }))}
       onRetry={() => void loadPage(queryRef.current)}
       onPageChange={(page) => setQuery((current) => ({ ...current, page }))}
       pageSize={query.pageSize} onPageSizeChange={(pageSize) => setQuery((current) => ({ ...current, pageSize, page: 1 }))}
@@ -150,6 +162,7 @@ export default function ClientDirectoryPage({ initialPage }: { initialPage: Quot
 
 function ClientDirectory(props: {
   pageData: QuoteClientPage; search: string; onSearch: (value: string) => void
+  groups: ClientGroupOption[]; group?: string; onGroupChange: (group: string | undefined) => void
   loading: boolean; loadError: string | null; onRetry: () => void
   onPageChange: (page: number) => void; pageSize: number; onPageSizeChange: (pageSize: number) => void
   saving: boolean
@@ -159,6 +172,13 @@ function ClientDirectory(props: {
   const { clients: shownClients, total, page, pageSize, totalPages } = props.pageData
   const first = total ? (page - 1) * pageSize + 1 : 0
   const last = total ? first + shownClients.length - 1 : 0
+  const groupOptions = props.group !== undefined && !props.groups.some((group) => group.value === props.group)
+    ? [...props.groups, { value: props.group, count: 0 }]
+    : props.groups
+  const exportParams = new URLSearchParams()
+  if (props.search.trim()) exportParams.set('search', props.search.trim())
+  if (props.group !== undefined) exportParams.set('group', props.group)
+  const exportUrl = `/api/purchasing/quotes/clients/export${exportParams.size ? `?${exportParams}` : ''}`
   const update = <K extends keyof Client>(field: K, input: Client[K]) => {
     setDraft((current) => current ? { ...current, [field]: input } : current)
   }
@@ -171,11 +191,14 @@ function ClientDirectory(props: {
     if (!draft || !draft.id || !window.confirm(`${draft.clientName || '이 거래처'} 정보를 삭제할까요?\n\n기존 영업건과 견적서에 저장된 정보는 유지됩니다.`)) return
     if (await props.onDelete(draft)) setDraft(null)
   }
-  return <main className={styles.page}>
-    <section className={styles.listHead}><div><h1>거래처 정보</h1><p>우리와 거래하는 업체의 기본 정보를 등록하고, 영업건·견적서에서 바로 불러옵니다.</p></div><div className={styles.actions}><button type="button" className={styles.primary} onClick={() => setDraft(newClient())}><Plus size={15} /> 새 거래처</button></div></section>
+  return <main className={`${styles.page} ${directoryStyles.page}`}>
+    <section className={styles.listHead}><div><h1>거래처 정보</h1><p>우리와 거래하는 업체의 기본 정보를 등록하고, 영업건·견적서에서 바로 불러옵니다.</p></div><div className={styles.actions}><a className={`${styles.light} ${directoryStyles.download}`} href={exportUrl} download title="현재 검색·그룹 조건에 맞는 전체 거래처 다운로드"><Download size={15} /> 엑셀 다운로드</a><button type="button" className={styles.primary} onClick={() => setDraft(newClient())}><Plus size={15} /> 새 거래처</button></div></section>
     <section className={styles.listCard}>
       <div className={`${styles.filters} ${directoryStyles.filters}`}>
-        <label className={styles.search}><Search size={16} /><input value={props.search} onChange={(event) => props.onSearch(event.target.value)} aria-label="거래처 검색" placeholder="거래처명, 사업자번호, 펀타스틱ID 검색" /></label>
+        <div className={directoryStyles.searchFilters}>
+          <label className={styles.search}><Search size={16} /><input value={props.search} onChange={(event) => props.onSearch(event.target.value)} aria-label="거래처 검색" placeholder="거래처명, 사업자번호, 펀타스틱ID 검색" /></label>
+          <label className={directoryStyles.groupFilter}>거래처그룹 <select aria-label="거래처그룹 필터" value={props.group === undefined ? 'all' : JSON.stringify(props.group)} onChange={(event) => props.onGroupChange(event.target.value === 'all' ? undefined : JSON.parse(event.target.value))}><option value="all">전체 그룹</option>{groupOptions.map((group) => <option key={group.value} value={JSON.stringify(group.value)}>{group.value || '그룹 미지정'} ({group.count.toLocaleString('ko-KR')})</option>)}</select></label>
+        </div>
         <div className={directoryStyles.listOptions}>
           <span>{total.toLocaleString('ko-KR')}개 거래처</span>
           <label className={directoryStyles.pageSize}>페이지당 <select aria-label="페이지당 거래처 수" value={props.pageSize} onChange={(event) => props.onPageSizeChange(Number(event.target.value))}>{CLIENT_PAGE_SIZES.map((size) => <option key={size} value={size}>{size}개</option>)}</select></label>

@@ -3,7 +3,7 @@ import { redirect } from 'next/navigation'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { assertMenuAccess } from '@/lib/auth/menu-access'
-import { listQuoteClientsPage } from '@/lib/quotes/store'
+import { listQuoteClientGroups, listQuoteClientsPage } from '@/lib/quotes/store'
 import ClientDirectoryPage from './client-directory'
 
 export const dynamic = 'force-dynamic'
@@ -14,6 +14,8 @@ export default async function ClientsPage() {
   const user = await getCurrentUser()
   if (!user) redirect('/login')
   const workspaceUserId = await getWorkspaceUserId(user.id)
-  const initialPage = await listQuoteClientsPage(workspaceUserId)
-  return <ClientDirectoryPage initialPage={initialPage} />
+  const [initialPage, initialGroups] = await Promise.all([
+    listQuoteClientsPage(workspaceUserId), listQuoteClientGroups(workspaceUserId),
+  ])
+  return <ClientDirectoryPage initialPage={initialPage} initialGroups={initialGroups} />
 }

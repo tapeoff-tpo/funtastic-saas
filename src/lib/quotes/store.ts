@@ -11,7 +11,7 @@ import {
   quotes,
 } from '@/lib/db/schema'
 import { calculateQuoteTotals, calculateSalesMarginTotals, parseQuoteNumber, type SalesStatus } from './quote-calculations'
-import { escapeClientSearch, normalizeClientPagination, type ClientPaginationInput, type QuoteClientPage } from './client-pagination'
+import { escapeClientSearch, normalizeClientPagination, type ClientGroupOption, type ClientPagination, type ClientPaginationInput, type QuoteClientPage } from './client-pagination'
 
 export type QuoteWorkspaceItem = {
   id?: string
@@ -401,12 +401,32 @@ export async function listQuoteClients(userId: string): Promise<QuoteWorkspaceCl
   return rows.map(quoteClientMetadata)
 }
 
-export async function listQuoteClientsPage(userId: string, input: ClientPaginationInput = {}): Promise<QuoteClientPage> {
-  const options = normalizeClientPagination(input)
-  const filter = and(
+function quoteClientFilter(userId: string, options: ClientPagination) {
+  return and(
     eq(quoteClients.userId, userId),
     options.search ? sql`concat_ws(' ', ${quoteClients.clientName}, ${quoteClients.representativeName}, ${quoteClients.contactName}, ${quoteClients.contactPhone}, ${quoteClients.businessRegistrationNumber}, ${quoteClients.taxInvoiceEmail}, ${quoteClients.address}, ${quoteClients.memo}, ${quoteClients.clientGroup}, ${quoteClients.funtasticId}) ilike ${`%${escapeClientSearch(options.search)}%`}` : undefined,
+    options.group === undefined ? undefined : eq(quoteClients.clientGroup, options.group),
   )
+}
+
+export async function listQuoteClientsForExport(userId: string, input: ClientPaginationInput = {}): Promise<QuoteWorkspaceClient[]> {
+  const rows = await db.select(quoteClientColumns).from(quoteClients)
+    .where(quoteClientFilter(userId, normalizeClientPagination(input)))
+    .orderBy(asc(quoteClients.clientName), asc(quoteClients.id))
+  return rows.map(quoteClientMetadata)
+}
+
+export async function listQuoteClientGroups(userId: string): Promise<ClientGroupOption[]> {
+  const rows = await db.select({ value: quoteClients.clientGroup, count: count() }).from(quoteClients)
+    .where(eq(quoteClients.userId, userId))
+    .groupBy(quoteClients.clientGroup)
+    .orderBy(asc(quoteClients.clientGroup))
+  return rows.map((row) => ({ value: row.value, count: Number(row.count) }))
+}
+
+export async function listQuoteClientsPage(userId: string, input: ClientPaginationInput = {}): Promise<QuoteClientPage> {
+  const options = normalizeClientPagination(input)
+  const filter = quoteClientFilter(userId, options)
   const [summary] = await db.select({ total: count() }).from(quoteClients).where(filter)
   const total = Number(summary?.total ?? 0)
   const totalPages = Math.max(1, Math.ceil(total / options.pageSize))

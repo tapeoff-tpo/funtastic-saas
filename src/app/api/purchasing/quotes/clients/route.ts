@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { assertMenuAccess } from '@/lib/auth/menu-access'
 import { createClient } from '@/lib/auth/server'
-import { createQuoteClient, listQuoteClients, listQuoteClientsPage } from '@/lib/quotes/store'
+import { createQuoteClient, listQuoteClientGroups, listQuoteClients, listQuoteClientsPage } from '@/lib/quotes/store'
 
 export const runtime = 'nodejs'
 
@@ -43,9 +43,13 @@ export async function GET(request: NextRequest) {
     const current = await workspace(true)
     if (!current) return NextResponse.json({ error: '로그인이 필요합니다.' }, { status: 401 })
     const params = request.nextUrl.searchParams
-    if (['page', 'pageSize', 'search'].some((key) => params.has(key))) {
+    if (params.get('groups') === '1') {
+      return NextResponse.json({ groups: await listQuoteClientGroups(current.userId) })
+    }
+    if (['page', 'pageSize', 'search', 'group'].some((key) => params.has(key))) {
       return NextResponse.json(await listQuoteClientsPage(current.userId, {
         page: params.get('page'), pageSize: params.get('pageSize'), search: params.get('search'),
+        group: params.has('group') ? params.get('group') : undefined,
       }))
     }
     return NextResponse.json({ clients: await listQuoteClients(current.userId) })

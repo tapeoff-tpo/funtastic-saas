@@ -11,11 +11,12 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/db', () => ({ db: { select: mocks.select } }))
 
-import { listQuoteClientsPage } from '@/lib/quotes/store'
+import { listQuoteClientGroups, listQuoteClientsForExport, listQuoteClientsPage } from '@/lib/quotes/store'
 
 describe('client directory database pagination', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.select.mockReset()
     mocks.countWhere.mockResolvedValue([{ total: 17862 }])
     mocks.offset.mockResolvedValue([])
     mocks.limit.mockReturnValue({ offset: mocks.offset })
@@ -60,5 +61,45 @@ describe('client directory database pagination', () => {
     expect(result).toEqual({ clients: [], total: 0, page: 1, pageSize: 30, totalPages: 1 })
     expect(mocks.select).toHaveBeenCalledTimes(1)
     expect(mocks.limit).not.toHaveBeenCalled()
+  })
+
+  it('combines the shared workspace, literal search, and exact group for both count and page', async () => {
+    await listQuoteClientsPage('shared-owner', { search: '100%', group: ' 펀타스틱 회원 ' })
+    const filter = mocks.countWhere.mock.calls[0][0]
+    expect(mocks.rowsWhere).toHaveBeenCalledWith(filter)
+    const query = new PgDialect().sqlToQuery(filter)
+    expect(query.params).toEqual(['shared-owner', '%100\\%%', ' 펀타스틱 회원 '])
+    expect(query.sql).toContain('"quote_clients"."client_group" = $3')
+  })
+
+  it('filters ungrouped clients by the exact empty source group rather than dropping the condition', async () => {
+    await listQuoteClientsPage('shared-owner', { group: '' })
+    const query = new PgDialect().sqlToQuery(mocks.countWhere.mock.calls[0][0])
+    expect(query.params).toEqual(['shared-owner', ''])
+    expect(query.sql).toContain('"quote_clients"."client_group" = $2')
+  })
+
+  it('exports every matching row using the same filters without applying page limits', async () => {
+    const exportWhere = vi.fn().mockReturnValue({ orderBy: vi.fn().mockResolvedValue([]) })
+    mocks.select.mockReset().mockImplementation(() => ({ from: () => ({ where: exportWhere }) }))
+    await listQuoteClientsForExport('shared-owner', { search: 'funtastic001', group: '펀타스틱 회원', page: 9, pageSize: 30 })
+    const query = new PgDialect().sqlToQuery(exportWhere.mock.calls[0][0])
+    expect(query.params).toEqual(['shared-owner', '%funtastic001%', '펀타스틱 회원'])
+    expect(mocks.select).toHaveBeenCalledTimes(1)
+    expect(mocks.limit).not.toHaveBeenCalled()
+    expect(mocks.offset).not.toHaveBeenCalled()
+  })
+
+  it('returns exact group values and counts scoped to the shared workspace', async () => {
+    const orderBy = vi.fn().mockResolvedValue([{ value: '', count: '128' }, { value: ' 그룹 ', count: '3' }])
+    const groupBy = vi.fn().mockReturnValue({ orderBy })
+    const where = vi.fn().mockReturnValue({ groupBy })
+    mocks.select.mockReset().mockImplementation(() => ({ from: () => ({ where }) }))
+    expect(await listQuoteClientGroups('shared-owner')).toEqual([{ value: '', count: 128 }, { value: ' 그룹 ', count: 3 }])
+    const query = new PgDialect().sqlToQuery(where.mock.calls[0][0])
+    expect(query.params).toEqual(['shared-owner'])
+    expect(query.sql).toContain('"quote_clients"."user_id" = $1')
+    expect(groupBy).toHaveBeenCalledTimes(1)
+    expect(new PgDialect().sqlToQuery(orderBy.mock.calls[0][0]).sql).toBe('"quote_clients"."client_group" asc')
   })
 })

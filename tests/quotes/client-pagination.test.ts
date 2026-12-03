@@ -3,9 +3,9 @@ import { escapeClientSearch, normalizeClientPagination } from '@/lib/quotes/clie
 
 describe('client directory pagination input', () => {
   it('defaults to the first 30 clients and trims the search', () => {
-    expect(normalizeClientPagination()).toEqual({ page: 1, pageSize: 30, search: '' })
+    expect(normalizeClientPagination()).toEqual({ page: 1, pageSize: 30, search: '', group: undefined })
     expect(normalizeClientPagination({ page: '3', pageSize: '50', search: '  펀타  ' }))
-      .toEqual({ page: 3, pageSize: 50, search: '펀타' })
+      .toEqual({ page: 3, pageSize: 50, search: '펀타', group: undefined })
   })
 
   it('accepts only the supported page sizes and valid positive integer pages', () => {
@@ -16,5 +16,10 @@ describe('client directory pagination input', () => {
 
   it('treats LIKE wildcards and escape characters as literal search text', () => {
     expect(escapeClientSearch('100%_\\')).toBe('100\\%\\_\\\\')
+  })
+
+  it('distinguishes all groups from ungrouped and preserves exact source group text', () => {
+    for (const group of [undefined, null, 1]) expect(normalizeClientPagination({ group }).group).toBeUndefined()
+    for (const group of ['', ' 펀타스틱 회원 ', 'A/B', 'A_B']) expect(normalizeClientPagination({ group }).group).toBe(group)
   })
 })

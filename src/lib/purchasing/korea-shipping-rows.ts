@@ -22,7 +22,7 @@ export function formatKoreaBoxNumbers(boxes: string[]) {
 
 type KoreaShippingRow = { pallet: string; boxes: Set<string>; sku: string; name: string; option: string; quantity: number; warehouse: number; coupang: number; bulk: number; location: string; cbm: number; weight: number }
 
-export function koreaShippingRows(source: ImportDocumentDetail, by: 'pallet' | 'box') {
+export function koreaShippingRows(source: ImportDocumentDetail) {
   const detail = { ...source, ...resolveChinaLooseBoxes(source.pallets, source.boxes) }
   const items = new Map(detail.items.map((item) => [item.id, item]))
   const pallets = new Map(detail.pallets.map((pallet) => [pallet.id, pallet.palletNo]))
@@ -68,7 +68,11 @@ export function koreaShippingRows(source: ImportDocumentDetail, by: 'pallet' | '
     })
   }
   const collator = new Intl.Collator('ko-KR', { numeric: true })
-  return [...rows.values()].sort((a, b) => Number(a.pallet === 'BOX') - Number(b.pallet === 'BOX') || (by === 'box' ? collator.compare([...a.boxes].sort(collator.compare)[0], [...b.boxes].sort(collator.compare)[0]) : 0) || collator.compare(a.pallet, b.pallet) || collator.compare([...a.boxes][0], [...b.boxes][0]) || collator.compare(a.sku, b.sku))
+  return [...rows.values()]
     .map((row) => ({ ...row, boxes: [...row.boxes].sort(collator.compare) }))
+    .sort((a, b) =>
+      Number(a.pallet === 'BOX') - Number(b.pallet === 'BOX')
+      || collator.compare(a.pallet, b.pallet)
+      || collator.compare(a.boxes[0], b.boxes[0])
+      || collator.compare(a.sku, b.sku))
 }
-

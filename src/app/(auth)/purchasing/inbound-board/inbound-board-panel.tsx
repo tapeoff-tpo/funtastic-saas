@@ -86,7 +86,7 @@ export function InboundBoardPanel({ postId, onSelect }: { postId: string; onSele
       setPost((current) => current?.id === post.id ? { ...current, ...data.post } : current); setRefresh((value) => value + 1)
     } catch (cause) { setError(cause instanceof Error ? cause.message : '저장하지 못했습니다.') } finally { setSaving(false) }
   }
-  const rows = post ? koreaShippingRows(post.detail, 'box') : []
+  const rows = post ? koreaShippingRows(post.detail) : []
   const url = post ? `/api/purchasing/inbound-board?id=${post.id}` : ''
   return <section className="space-y-4">
     <form className="flex flex-wrap gap-2" onSubmit={(event) => { event.preventDefault(); setSearch(query.trim()); setRefresh((value) => value + 1) }}>

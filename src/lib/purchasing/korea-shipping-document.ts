@@ -5,7 +5,7 @@ export { koreaShippingRows, formatKoreaBoxNumbers } from './korea-shipping-rows'
 
 export async function exportKoreaShippingDocument(detail: ImportDocumentDetail, first: 'pallet' | 'box' = 'pallet', title?: string, singleSheet = false) {
   const workbook = new ExcelJS.Workbook()
-  const rows = koreaShippingRows(detail, 'pallet')
+  const rows = koreaShippingRows(detail)
   const palletCount = new Set(rows.filter((row) => row.pallet !== 'BOX').map((row) => row.pallet)).size
   const looseCount = new Set(rows.filter((row) => row.pallet === 'BOX').flatMap((row) => row.boxes)).size
   const packageSummary = `${palletCount} PLT + ${looseCount} BOX, ${palletCount + looseCount} CTN`
@@ -19,7 +19,7 @@ export async function exportKoreaShippingDocument(detail: ImportDocumentDetail, 
     const widths = [12, 28, 10, 20, 38, 24, 12, 12, 12, 12, 22, 14, 16]
     widths.forEach((width, index) => { sheet.getColumn(index + 1).width = width })
     const counted = new Set<string>()
-    for (const row of koreaShippingRows(detail, by)) {
+    for (const row of koreaShippingRows(detail)) {
       const physical = row.boxes.filter((box) => !counted.has(box))
       physical.forEach((box) => counted.add(box))
       sheet.addRow([row.pallet, formatKoreaBoxNumbers(row.boxes), physical.length || null, row.sku, row.name, row.option, row.quantity, row.warehouse || null, row.coupang || null, row.bulk || null, row.location, row.cbm || null, Math.round(row.weight * 1000000) / 1000000 || null])

@@ -10,7 +10,7 @@ const detail: ImportDocumentDetail = {
   boxItems: [{ id: 'l', boxId: 'b', shipmentItemId: 'a', quantity: 3 }, { id: 'm', boxId: 'b', shipmentItemId: 'x', quantity: 1 }, { id: 'n', boxId: 'c', shipmentItemId: 'x', quantity: 1 }],
 }
 it('keeps mixed-box SKUs and classifies only warehouse, Coupang and bulk', async () => {
-  const rows = koreaShippingRows(detail, 'pallet')
+  const rows = koreaShippingRows(detail)
   expect(rows[0]).toMatchObject({ pallet: '1', quantity: 3, coupang: 3, warehouse: 0 })
   expect(rows.at(-1)).toMatchObject({ pallet: 'BOX', warehouse: 1 })
   const workbook = new ExcelJS.Workbook()
@@ -29,7 +29,7 @@ it('merges exact option SKUs within each pallet and merges the pallet heading', 
     items: [...detail.items, { ...detail.items[0], id: 'duplicate', optionName: '흰색', location: 'A-01' }, { ...detail.items[0], id: 'other-option', sku: '100-0002', optionName: '검정', location: 'A-02' }],
     boxItems: [...detail.boxItems, { id: 'extra', boxId: 'b', shipmentItemId: 'duplicate', quantity: 2 }, { id: 'option', boxId: 'b', shipmentItemId: 'other-option', quantity: 4 }],
   }
-  const rows = koreaShippingRows(source, 'pallet')
+  const rows = koreaShippingRows(source)
   expect(rows.filter((row) => row.pallet === '1' && row.sku === '100-0001')).toHaveLength(1)
   expect(rows.find((row) => row.sku === '100-0001')).toMatchObject({ quantity: 5, location: 'A-01' })
   expect(rows.find((row) => row.sku === '100-0002')).toMatchObject({ quantity: 4, location: 'A-02' })
@@ -55,11 +55,10 @@ it('combines matching product names and options across different SKUs without mi
     items: [...detail.items, { ...detail.items[0], id: 'same', sku: '999-0001', location: 'A-01' }, { ...detail.items[0], id: 'black', sku: '999-0002', optionName: '검정' }],
     boxItems: [...detail.boxItems, { id: 's', boxId: 'd', shipmentItemId: 'same', quantity: 2 }, { id: 't', boxId: 'd', shipmentItemId: 'black', quantity: 4 }],
   }
-  const rows = koreaShippingRows(source, 'pallet')
+  const rows = koreaShippingRows(source)
   expect(rows.filter((row) => row.name === '컵' && row.option === '흰색')).toHaveLength(1)
   expect(rows.find((row) => row.option === '흰색')).toMatchObject({ quantity: 5, sku: '100-0001, 999-0001', boxes: ['1', '3'], location: 'A-01' })
   expect(rows.find((row) => row.option === '검정')?.quantity).toBe(4)
-  expect(koreaShippingRows(source, 'box').filter((row) => row.name === '컵' && row.option === '흰색')).toHaveLength(1)
 })
 
 it('shows box volume and reconciles mixed-box weights without double counting', async () => {
@@ -108,8 +107,28 @@ it('applies saved totals separately to each pallet and leaves loose cartons unto
     ],
     boxItems: [...detail.boxItems, { id: 'new', boxId: 'd', shipmentItemId: 'a', quantity: 1 }],
   }
-  const rows = koreaShippingRows(source, 'box')
+  const rows = koreaShippingRows(source)
   expect(rows.find((row) => row.pallet === '1' && row.sku === '100-0001')).toMatchObject({ cbm: 0.45, weight: 9 })
   expect(rows.find((row) => row.pallet === '2')).toMatchObject({ cbm: 0.5, weight: 13 })
   expect(rows.find((row) => row.pallet === 'BOX')).toMatchObject({ cbm: 0.02, weight: 5 })
+})
+
+it('sorts the box sheet by numeric pallet number before carton number and puts loose cartons last', async () => {
+  const source: ImportDocumentDetail = {
+    ...detail,
+    pallets: [{ id: 'p', palletNo: '10' }, { id: 'q', palletNo: '2' }, { id: 'r', palletNo: '1' }],
+    boxes: [
+      ...detail.boxes,
+      { id: 'd', boxNo: '9', palletId: 'q', status: 'open' },
+      { id: 'e', boxNo: '11', palletId: 'r', status: 'open' },
+    ],
+    boxItems: [...detail.boxItems,
+      { id: 'fourth', boxId: 'd', shipmentItemId: 'a', quantity: 1 },
+      { id: 'fifth', boxId: 'e', shipmentItemId: 'a', quantity: 1 },
+    ],
+  }
+  const workbook = new ExcelJS.Workbook()
+  await workbook.xlsx.load(await exportKoreaShippingDocument(source, 'box') as unknown as ExcelJS.Buffer)
+  const sheet = workbook.worksheets[0]
+  expect([3, 4, 5, 6, 7].map((row) => sheet.getCell(`A${row}`).value)).toEqual(['1', '2', '10', '10', 'BOX'])
 })

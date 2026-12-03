@@ -6,8 +6,10 @@ const mocks = vi.hoisted(() => ({
   select: vi.fn(),
   outgoing: vi.fn(async () => new Map()),
   received: vi.fn(async () => new Map<string, number>()),
+  warehouses: vi.fn(async () => new Map<string, string>()),
 }))
 vi.mock('@/lib/db', () => ({ db: mocks }))
+vi.mock('./purchase-source-warehouse', () => ({ resolvePurchaseSourceWarehouses: mocks.warehouses }))
 vi.mock('./purchase-payment-tracking', () => ({ ensurePurchasePaymentTrackingSchema: async () => {} }))
 vi.mock('./purchase-inspection-issues', () => ({ ensurePurchaseInspectionIssueSchema: async () => {} }))
 vi.mock('./inbound-board-store', () => ({
@@ -295,6 +297,44 @@ describe('purchase list summary reads', () => {
     expect(completed.params).toContain('purchase_completed')
     expect(completed.params).toContain('inspecting')
     expect(completed.sql).toContain('"outbound_expected_date"')
+  })
+
+  it('applies warehouse matches to both the paginated list and its total', async () => {
+    const candidates = [
+      { id: 'manual', inboundWarehouseCode: '중국창고', rawData: { arrivalWarehouseCode: '대량창고' } },
+      { id: 'source', inboundWarehouseCode: null, rawData: {} },
+      { id: 'china', inboundWarehouseCode: '중국창고', rawData: {} },
+      { id: 'unknown', inboundWarehouseCode: null, rawData: {} },
+    ]
+    mocks.warehouses.mockResolvedValueOnce(new Map([['source', '대량창고']]))
+    const results = [candidates, [], [{ total: 2 }], [], []]
+    const clauses: SQL[] = []
+    const offsets: number[] = []
+    let queryIndex = 0
+    mocks.select.mockImplementation(() => {
+      const index = queryIndex++
+      const result = results[index]
+      const builder = {
+        from: () => builder, leftJoin: () => builder,
+        where: (condition: SQL) => { clauses[index] = condition; return builder },
+        orderBy: () => builder, limit: () => builder,
+        offset: (offset: number) => { offsets.push(offset); return Promise.resolve(result) },
+        groupBy: () => Promise.resolve(result),
+        then: (resolve: (value: unknown) => unknown) => Promise.resolve(result).then(resolve),
+      }
+      return builder
+    })
+
+    const result = await getPurchaseRequests({ userId: 'owner', status: 'purchased', arrivalWarehouse: '대량창고', page: 2, pageSize: 1 })
+    expect(result.total).toBe(2)
+    expect(offsets).toEqual([1])
+    expect(mocks.warehouses).toHaveBeenCalledWith('owner', candidates)
+    const dialect = new PgDialect()
+    for (const condition of [clauses[1], clauses[2]]) {
+      const query = dialect.sqlToQuery(condition)
+      expect(query.params).toContain(JSON.stringify(['manual', 'source']))
+      expect(query.sql).toContain('jsonb_array_elements_text')
+    }
   })
 
   it('returns zero delay counts for an empty workspace', async () => {

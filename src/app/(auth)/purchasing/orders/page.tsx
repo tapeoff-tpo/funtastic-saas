@@ -45,7 +45,7 @@ import { PurchaseInspectionIssueButton } from './purchase-inspection-issues'
 import { PurchasePriceComparisonFields } from './purchase-price-comparison-fields'
 import { readPurchasePriceComparison, resolvePurchasePriceComparison } from '@/lib/purchasing/purchase-price-comparison'
 import { inspectionSummary, type PurchaseInspection } from '@/lib/purchasing/purchase-inspection'
-import { purchaseArrivalWarehouseDisplay } from '@/lib/purchasing/purchase-arrival-warehouse'
+import { PURCHASE_ARRIVAL_WAREHOUSES, purchaseArrivalWarehouseDisplay, type PurchaseArrivalWarehouse } from '@/lib/purchasing/purchase-arrival-warehouse'
 import { resolvePurchaseSourceWarehouses } from '@/lib/purchasing/purchase-source-warehouse'
 import { ECOUNT_CHINA_ARRIVED_SOURCE } from '@/lib/purchasing/ecount-purchasing-sync'
 import { PurchaseColumnPicker, PurchaseColumns, PurchaseEmptyCell, type PurchaseColumn } from './purchase-columns'
@@ -147,6 +147,9 @@ export async function PurchasingOrdersView({
   const canDelete = canDeletePurchaseRequests(access)
   const canOpenChinaShipments = Boolean(access && canUseMenu(access, '/purchasing/china-shipments'))
   const isMainOrders = basePath === '/purchasing/orders'
+  const arrivalWarehouse = isMainOrders
+    ? PURCHASE_ARRIVAL_WAREHOUSES.find((warehouse) => warehouse === stringParam(params.arrivalWarehouse))
+    : undefined
   const completedOutboundAutoCleanup = status === 'completed'
     ? await cleanupExpiredCompletedOutboundItems({
       userId: workspaceUserId,
@@ -177,6 +180,7 @@ export async function PurchasingOrdersView({
       order,
       outboundDates: outboundDates.length > 0 ? outboundDates : undefined,
       exchangeRateKrw: exchangeRateReference.rate,
+      arrivalWarehouse,
       includeSaasArrival: isMainOrders && ['china_arrived', 'outbound_requested', 'completed'].includes(status),
     })
   const [initialPurchaseRequestResult, dataFreshness, completedOutboundDates] = await Promise.all([
@@ -283,6 +287,7 @@ export async function PurchasingOrdersView({
     : PURCHASE_REQUEST_STATUS_LABELS[status]
   const costToggleParams = new URLSearchParams()
   if (selectedStatus) costToggleParams.set('status', selectedStatus)
+  if (arrivalWarehouse) costToggleParams.set('arrivalWarehouse', arrivalWarehouse)
   if (search) costToggleParams.set('search', search)
   if (page > 1) costToggleParams.set('page', String(page))
   if (pageSize !== 50) costToggleParams.set('pageSize', String(pageSize))
@@ -295,6 +300,7 @@ export async function PurchasingOrdersView({
   const costToggleHref = `${basePath}?${costToggleParams.toString()}`
   const basisToggleParams = new URLSearchParams()
   if (selectedStatus) basisToggleParams.set('status', selectedStatus)
+  if (arrivalWarehouse) basisToggleParams.set('arrivalWarehouse', arrivalWarehouse)
   if (search) basisToggleParams.set('search', search)
   if (page > 1) basisToggleParams.set('page', String(page))
   if (pageSize !== 50) basisToggleParams.set('pageSize', String(pageSize))
@@ -336,6 +342,7 @@ export async function PurchasingOrdersView({
     outboundDates: selectedOutboundDates,
     showCosts,
     showRecommendationBasis,
+    arrivalWarehouse,
     currentSort: sort,
     currentOrder: order,
     basePath,
@@ -347,6 +354,7 @@ export async function PurchasingOrdersView({
     <form className="flex w-full min-w-0 items-center gap-2 md:w-auto" action={basePath}>
           {stockoutOnly && <input type="hidden" name="reviewTab" value="stockout" />}
           {stockoutOnly && sort ? <><input type="hidden" name="sort" value={sort} /><input type="hidden" name="order" value={order} /></> : null}
+          {arrivalWarehouse && <input type="hidden" name="arrivalWarehouse" value={arrivalWarehouse} />}
           {selectedStatus ? <input type="hidden" name="status" value={selectedStatus} /> : null}
           {selectedOutboundDates.map((date) => <input key={date} type="hidden" name="outboundDate" value={date} />)}
           {selectedReviewStatuses.map((reviewStatus) => (
@@ -493,6 +501,7 @@ export async function PurchasingOrdersView({
           const href = purchaseOrdersHref({
             basePath,
             status: item,
+            arrivalWarehouse,
             search,
             showCosts,
             showRecommendationBasis,
@@ -520,6 +529,28 @@ export async function PurchasingOrdersView({
       </nav>
       ) : null
   )
+
+  const warehouseNavigation = isMainOrders ? (
+    <nav aria-label="입고 창고 필터" className="flex flex-wrap items-center gap-2">
+      <span className="mr-1 text-xs font-medium text-muted-foreground">입고 창고</span>
+      {[undefined, ...PURCHASE_ARRIVAL_WAREHOUSES].map((warehouse) => {
+        const active = warehouse === arrivalWarehouse
+        return (
+          <Link
+            key={warehouse ?? 'all'}
+            href={purchaseOrdersHref({ ...sortHeaderProps, sort, order, arrivalWarehouse: warehouse })}
+            aria-current={active ? 'true' : undefined}
+            data-no-translate
+            className={`inline-flex h-8 items-center rounded-md border px-3 text-sm ${
+              active ? 'border-foreground bg-foreground text-background' : 'border-border bg-background hover:bg-muted'
+            }`}
+          >
+            {warehouse ?? '전체'}
+          </Link>
+        )
+      })}
+    </nav>
+  ) : null
 
   return (
       <PurchaseBulkSelectionProvider ids={items.flatMap((item) => item.id ? [item.id] : [])} nextStatus={nextStatus}>
@@ -596,6 +627,7 @@ export async function PurchasingOrdersView({
         {statusNavigation}
         {costSummary}
       </div> : statusNavigation}
+      {warehouseNavigation}
 
       {isPurchaseReviewList && (
         <nav aria-label="발주검토 보기" className="flex flex-wrap gap-2">
@@ -713,6 +745,7 @@ export async function PurchasingOrdersView({
               searchControls={isMainOrders ? searchControls : undefined}
               basePath={basePath}
               status={selectedStatus}
+              arrivalWarehouse={arrivalWarehouse}
               search={search}
               outboundDates={selectedOutboundDates}
               showCosts={showCosts}
@@ -1134,6 +1167,7 @@ export async function PurchasingOrdersView({
               placement="bottom"
               basePath={basePath}
               status={selectedStatus}
+              arrivalWarehouse={arrivalWarehouse}
               search={search}
               outboundDates={selectedOutboundDates}
               showCosts={showCosts}
@@ -1161,6 +1195,7 @@ function PurchaseTablePagination({
   searchControls,
   basePath,
   status,
+  arrivalWarehouse,
   search,
   outboundDates,
   showCosts,
@@ -1177,6 +1212,7 @@ function PurchaseTablePagination({
   listLabel?: string
   searchControls?: ReactNode
   basePath: string
+  arrivalWarehouse?: PurchaseArrivalWarehouse
   status: PurchaseRequestStatus | undefined
   search: string | undefined
   outboundDates: string[]
@@ -1209,6 +1245,7 @@ function PurchaseTablePagination({
           key={`${placement}-${page}-${pageSize}`}
           basePath={basePath}
           status={status}
+          arrivalWarehouse={arrivalWarehouse}
           search={search}
           outboundDates={outboundDates}
           showCosts={showCosts}
@@ -1225,6 +1262,7 @@ function PurchaseTablePagination({
           href={purchaseOrdersHref({
             basePath,
             status,
+            arrivalWarehouse,
             search,
             showCosts,
             showRecommendationBasis,
@@ -1248,6 +1286,7 @@ function PurchaseTablePagination({
           href={purchaseOrdersHref({
             basePath,
             status,
+            arrivalWarehouse,
             search,
             showCosts,
             showRecommendationBasis,
@@ -1276,6 +1315,7 @@ function SortHeader({
   label,
   column,
   status,
+  arrivalWarehouse,
   search,
   outboundDates,
   showCosts,
@@ -1289,6 +1329,7 @@ function SortHeader({
 }: {
   label: string
   column: string
+  arrivalWarehouse?: PurchaseArrivalWarehouse
   status: PurchaseRequestStatus | undefined
   search: string | undefined
   outboundDates: string[]
@@ -1306,6 +1347,7 @@ function SortHeader({
   const href = purchaseOrdersHref({
     basePath,
     status,
+    arrivalWarehouse,
     search,
     outboundDates,
     showCosts,
@@ -1441,6 +1483,7 @@ function daysSinceDateOnly(value: Date | string) {
 function purchaseOrdersHref({
   basePath,
   status,
+  arrivalWarehouse,
   search,
   outboundDates,
   reviewStatuses,
@@ -1452,6 +1495,7 @@ function purchaseOrdersHref({
   pageSize,
 }: {
   basePath: string
+  arrivalWarehouse?: PurchaseArrivalWarehouse
   status?: PurchaseRequestStatus
   search?: string
   outboundDates?: readonly string[]
@@ -1465,6 +1509,7 @@ function purchaseOrdersHref({
 }) {
   const params = new URLSearchParams()
   if (status) params.set('status', status)
+  if (arrivalWarehouse) params.set('arrivalWarehouse', arrivalWarehouse)
   if (search) params.set('search', search)
   appendOutboundDateParams(params, outboundDates)
   appendPurchaseReviewStatusParams(params, reviewStatuses)

@@ -54,7 +54,8 @@ import {
   purchasingOutboundComponentIdentity,
 } from './ignored-purchasing-items'
 import { isUniqueSupplierOrderIdentifier } from './supplier-order-reference'
-import type { PurchaseArrivalWarehouse } from './purchase-arrival-warehouse'
+import { purchaseArrivalWarehouseDisplay, type PurchaseArrivalWarehouse } from './purchase-arrival-warehouse'
+import { resolvePurchaseSourceWarehouses } from './purchase-source-warehouse'
 import {
   adjustSaasChinaPurchaseArrivalQuantityInTransaction,
   ensureSaasChinaOutboundSchema,
@@ -1026,6 +1027,7 @@ export async function getPurchaseRequests(input: {
   outboundDates?: readonly string[]
   exchangeRateKrw?: number
   includeSaasArrival?: boolean
+  arrivalWarehouse?: PurchaseArrivalWarehouse
 }) {
   await Promise.all([
     ensurePurchasePaymentTrackingSchema(),
@@ -1085,6 +1087,40 @@ export async function getPurchaseRequests(input: {
     )!)
   }
 
+  const arrivalInventoryWarehouse = input.includeSaasArrival ? sql<string | null>`(
+    SELECT ${saasChinaInventory.warehouseCode}
+    FROM ${saasChinaPurchaseLinks} JOIN ${saasChinaInventory}
+      ON ${saasChinaInventory.id} = ${saasChinaPurchaseLinks.inventoryId}
+      AND ${saasChinaInventory.userId} = ${saasChinaPurchaseLinks.userId}
+    WHERE ${saasChinaPurchaseLinks.userId} = ${purchaseRequestItems.userId}
+      AND ${saasChinaPurchaseLinks.purchaseRequestItemId} = ${purchaseRequestItems.id}
+  )` : sql<string | null>`NULL`
+  if (input.arrivalWarehouse) {
+    const candidates = await db.select({
+      id: purchaseRequestItems.id,
+      status: purchaseRequestItems.status,
+      sku: purchaseRequestItems.sku,
+      purchaseManagementCode: purchaseRequestItems.purchaseManagementCode,
+      supplierOrderNumber: purchaseRequestItems.supplierOrderNumber,
+      inboundWarehouseCode: purchaseRequestItems.inboundWarehouseCode,
+      rawData: purchaseRequestItems.rawData,
+      arrivalInventoryWarehouse,
+    }).from(purchaseRequestItems).where(and(...conditions))
+    const sourceWarehouses = input.includeSaasArrival
+      ? new Map<string, string>()
+      : await resolvePurchaseSourceWarehouses(input.userId, candidates)
+    const ids = candidates.filter((item) => {
+      const warehouse = item.arrivalInventoryWarehouse ?? purchaseArrivalWarehouseDisplay(
+        item.rawData, item.inboundWarehouseCode, sourceWarehouses.get(item.id),
+      )
+      return (warehouse === '쿠팡' ? '쿠팡창고' : warehouse) === input.arrivalWarehouse
+    }).map((item) => item.id)
+    conditions.push(sql`${purchaseRequestItems.id} IN (
+      SELECT warehouse_item.id::uuid
+      FROM jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb) AS warehouse_item(id)
+    )`)
+  }
+
   const where = and(...conditions)
   const orderBy = purchaseRequestOrderBy(input.sort, input.order, input.exchangeRateKrw)
   const overduePurchaseRequestConditions: SQL[] = [
@@ -1135,14 +1171,7 @@ export async function getPurchaseRequests(input: {
           WHERE ${saasChinaPurchaseLinks.userId} = ${purchaseRequestItems.userId}
             AND ${saasChinaPurchaseLinks.purchaseRequestItemId} = ${purchaseRequestItems.id}
         )` : sql<string | null>`NULL`,
-        arrivalInventoryWarehouse: input.includeSaasArrival ? sql<string | null>`(
-          SELECT ${saasChinaInventory.warehouseCode}
-          FROM ${saasChinaPurchaseLinks} JOIN ${saasChinaInventory}
-            ON ${saasChinaInventory.id} = ${saasChinaPurchaseLinks.inventoryId}
-            AND ${saasChinaInventory.userId} = ${saasChinaPurchaseLinks.userId}
-          WHERE ${saasChinaPurchaseLinks.userId} = ${purchaseRequestItems.userId}
-            AND ${saasChinaPurchaseLinks.purchaseRequestItemId} = ${purchaseRequestItems.id}
-        )` : sql<string | null>`NULL`,
+        arrivalInventoryWarehouse,
         purchaseUrl: sql<string | null>`COALESCE(
           CASE WHEN ${purchaseRequestItems.rawData}->'purchaseUrlLookup'->>'orderNumber' = ${purchaseRequestItems.supplierOrderNumber}
             THEN NULLIF(BTRIM(${purchaseRequestItems.rawData}->'purchaseUrlLookup'->>'resolvedUrl'), '') END,

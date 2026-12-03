@@ -67,6 +67,14 @@ export default async function ChinaShipmentsPage({
           <h1 className="text-2xl font-semibold">중국출고</h1>
           <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">SaaS 재고 전용</span>
         </div>
+        <details className="mt-2 max-w-2xl text-sm text-muted-foreground">
+          <summary className="w-fit cursor-pointer font-medium">출고 등록·삭제 안내</summary>
+          <ul className="mt-2 list-disc space-y-1 pl-5">
+            <li>진행 중인 출고는 출고완료로 재고를 차감하거나 삭제한 뒤 새 출고를 등록할 수 있습니다.</li>
+            <li>출고완료 전 삭제하면 예약 재고가 풀립니다. 출고완료 또는 원가확정 후에는 삭제할 수 없습니다.</li>
+            <li>신규 제목은 출고예정일에 맞춰 ‘2026-12-03 중국출고’ 형식으로 생성됩니다.</li>
+          </ul>
+        </details>
       </header>
 
       <ChinaShipmentsBoard

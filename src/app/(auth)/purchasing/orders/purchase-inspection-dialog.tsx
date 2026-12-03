@@ -293,6 +293,9 @@ function InspectionDialog({ id, onClose }: { id: string; onClose: () => void }) 
           </li>)}
         </ol>
       </details>}
+      {editable && <p className="text-xs text-muted-foreground">
+        입고 창고가 대량창고인 건은 검수완료 시 실제 입고수량이 중국재고(SaaS)의 대량창고에 반영됩니다.
+      </p>}
       {boxNumberError && <p role="alert" className="text-sm text-red-700">{boxNumberError}</p>}
       <div className="flex flex-wrap items-center justify-end gap-2">
         {editable && <Button type="button" variant="outline" disabled={pending} onClick={() => void save(false)}>임시저장</Button>}

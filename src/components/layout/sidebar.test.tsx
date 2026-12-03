@@ -56,6 +56,24 @@ it('follows the sourcing-to-sales workflow without duplicate menu destinations',
   expect(new Set(routes).size).toBe(routes.length)
 })
 
+it('puts both operational links in the new group even with an older saved order', async () => {
+  loadOrder.mockResolvedValueOnce({
+    version: 4,
+    sections: ['inventory-flow', 'operations'],
+    items: {
+      'inventory-flow': ['/outbound-reflection'],
+      operations: ['/purchasing/inbound-board', '/operations/ai-accounts'],
+    },
+  })
+  render(<Sidebar />)
+
+  const operations = await screen.findByRole('button', { name: '운영 순서 변경' })
+  const settings = screen.getByText('설정', { selector: 'p' })
+  expect(operations.parentElement?.parentElement).toContainElement(screen.getByRole('link', { name: '게시판' }))
+  expect(operations.parentElement?.parentElement).toContainElement(screen.getByRole('link', { name: '출고반영' }))
+  expect(settings.parentElement?.parentElement).toContainElement(screen.getByRole('link', { name: 'AI 계정공유' }))
+})
+
 it('drags a menu item within its category and saves the new account order', async () => {
   saveOrder.mockReset().mockResolvedValue(undefined)
   render(<Sidebar />)

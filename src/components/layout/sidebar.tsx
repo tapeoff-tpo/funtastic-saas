@@ -127,6 +127,12 @@ const orderRelatedGroups: NavGroup[] = [
   },
 ]
 
+const operationsWorkId = 'operations-work'
+const operationsWorkItems = [
+  { href: '/purchasing/inbound-board', label: '게시판', icon: ClipboardList },
+  { href: '/outbound-reflection', label: '출고반영', icon: FileSpreadsheet },
+]
+
 export const navSections: NavSection[] = [
   {
     id: 'product-preparation',
@@ -192,11 +198,14 @@ export const navSections: NavSection[] = [
     items: orderRelatedGroups.flatMap((group) => group.items),
   },
   {
-    id: 'operations',
+    id: operationsWorkId,
     title: '운영',
+    items: operationsWorkItems,
+  },
+  {
+    id: 'operations',
+    title: '설정',
     items: [
-      { href: '/purchasing/inbound-board', label: '게시판', icon: ClipboardList },
-      { href: '/outbound-reflection', label: '출고반영', icon: FileSpreadsheet },
       { href: '/operations/ai-accounts', label: 'AI 계정공유', icon: Bot },
       { href: '/purchasing/quotes', label: '견적서', icon: FileSpreadsheet },
       { href: '/operations/clients', label: '거래처 정보', icon: Users },
@@ -210,6 +219,21 @@ export const navSections: NavSection[] = [
     ],
   },
 ]
+
+function applySavedMenuOrder(order: Parameters<typeof applySidebarMenuOrder>[1]) {
+  if (order && !Object.hasOwn(order.items, operationsWorkId)) {
+    // Old saved layouts could place these links in other groups.
+    const movedHrefs = new Set(operationsWorkItems.map(({ href }) => href))
+    order = {
+      ...order,
+      items: Object.fromEntries(Object.entries(order.items).map(([id, hrefs]) => [
+        id,
+        hrefs.filter((href) => !movedHrefs.has(href)),
+      ])),
+    }
+  }
+  return applySidebarMenuOrder(navSections, order)
+}
 
 interface SidebarProps {
   onCollapse?: () => void
@@ -248,12 +272,12 @@ export function Sidebar({ onCollapse, onNavigate, mobile = false }: SidebarProps
 
   useEffect(() => {
     let mounted = true
-    const syncOrder = () => setOrderedSections(applySidebarMenuOrder(navSections, readSidebarMenuOrder()))
+    const syncOrder = () => setOrderedSections(applySavedMenuOrder(readSidebarMenuOrder()))
     syncOrder()
     void fetchSidebarMenuOrder()
       .then((order) => {
         if (mounted) {
-          setOrderedSections(applySidebarMenuOrder(navSections, order))
+          setOrderedSections(applySavedMenuOrder(order))
           setOrderReady(true)
         }
       })

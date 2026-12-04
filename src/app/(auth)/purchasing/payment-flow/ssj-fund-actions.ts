@@ -5,7 +5,10 @@ import { z } from 'zod'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { assertMenuAccess, getUserMenuAccess } from '@/lib/auth/menu-access'
-import { addSsjFundEvent } from '@/lib/purchasing/ssj-fund'
+import { addSsjFundEvent, voidSsjFundEvent } from '@/lib/purchasing/ssj-fund'
+import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
+import { calculateSsjRemittance } from '@/lib/purchasing/ssj-remittance'
+import { ensurePurchaseFundDebitBackfill } from '@/lib/purchasing/purchase-fund-ledger'
 
 const path = '/purchasing/payment-flow'
 const amount = z.coerce.number().finite().min(0).max(1_000_000_000)
@@ -19,6 +22,25 @@ const schema = z.object({
 })
 
 type ActionState = { error?: string; saved?: string }
+
+export async function recheckSsjFundDebits(): Promise<{ error?: string; checked?: boolean }> {
+  await assertMenuAccess(path)
+  const user = await getCurrentUser()
+  if (!user) return { error: '로그인이 필요해요.' }
+
+  try {
+    const [userId, reference] = await Promise.all([
+      getWorkspaceUserId(user.id),
+      getLatestCnyKrwReferenceRate(),
+    ])
+    await ensurePurchaseFundDebitBackfill({ userId, fallbackExchangeRateKrw: reference.rate })
+  } catch (error) {
+    console.error('SSJ fund debit recheck failed', error instanceof Error ? error.name : 'unknown')
+    return { error: '구매 차감액을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.' }
+  }
+  revalidatePath(path)
+  return { checked: true }
+}
 
 export async function saveSsjFundEvent(_state: ActionState, form: FormData): Promise<ActionState> {
   await assertMenuAccess(path)
@@ -39,11 +61,21 @@ export async function saveSsjFundEvent(_state: ActionState, form: FormData): Pro
   } else if (value.amount < 0.01) return { error: '금액을 확인해 주세요.' }
 
   try {
+    let remittance: { referenceRate: number; feePercent: number } | undefined
+    if (value.kind === 'remittance') {
+      const feeInput = String(form.get('feePercent') ?? '').trim()
+      const feePercent = Number(feeInput)
+      const { rate } = await getLatestCnyKrwReferenceRate()
+      const conversion = feeInput ? calculateSsjRemittance(value.amount, rate, feePercent) : null
+      if (!conversion || conversion.netCents <= 0) return { error: '원화 입금액과 수수료율을 확인해 주세요.' }
+      remittance = { referenceRate: rate, feePercent }
+    }
     await addSsjFundEvent({
       userId: await getWorkspaceUserId(user.id), actorId: user.id, eventId: value.eventId,
       amount: value.amount, kind: value.kind, memo: value.memo || null,
       openingAt: value.kind === 'opening' ? value.openingAt + '+09:00' : undefined,
       openingDebt: value.openingDebt,
+      remittance,
     })
   } catch (error) {
     console.error('SSJ fund event registration failed', error instanceof Error ? error.name : 'unknown')
@@ -51,4 +83,24 @@ export async function saveSsjFundEvent(_state: ActionState, form: FormData): Pro
   }
   revalidatePath(path)
   return { saved: value.eventId }
+}
+
+export async function deleteSsjFundEvent(_state: ActionState, form: FormData): Promise<ActionState> {
+  const user = await getCurrentUser()
+  if (!user || user.mustChangePassword || !(await getUserMenuAccess(user.id, user))?.superAdmin) {
+    return { error: '거래를 삭제하려면 최고관리자 권한이 필요해요.' }
+  }
+  const eventId = z.string().uuid().safeParse(form.get('eventId'))
+  if (!eventId.success) return { error: '삭제할 거래를 확인해 주세요.' }
+  try {
+    const error = await voidSsjFundEvent({
+      userId: await getWorkspaceUserId(user.id), actorId: user.id, eventId: eventId.data,
+    })
+    if (error) return { error }
+  } catch (error) {
+    console.error('SSJ fund event deletion failed', error instanceof Error ? error.name : 'unknown')
+    return { error: '거래를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.' }
+  }
+  revalidatePath(path)
+  return { saved: eventId.data }
 }

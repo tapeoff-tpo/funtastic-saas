@@ -157,7 +157,7 @@ describe('거래처 목록 서버 페이지 조회', () => {
     expect(body.client).toMatchObject({ funtasticId: entry.funtasticId, clientGroup: entry.clientGroup, clientName: saved.clientName })
     expect(screen.getByRole('textbox', { name: '펀타스틱ID' })).toHaveValue(entry.funtasticId)
     expect(screen.getByRole('textbox', { name: '거래처그룹' })).toHaveValue(entry.clientGroup)
-    expect(within(screen.getByRole('table')).getByText(entry.funtasticId)).toBeInTheDocument()
+    expect(within(screen.getByRole('table', { hidden: true })).getByText(entry.funtasticId)).toBeInTheDocument()
   })
 
   it('새 거래처는 펀타스틱ID와 거래처그룹을 빈 값부터 자유롭게 입력할 수 있다', () => {
@@ -171,5 +171,48 @@ describe('거래처 목록 서버 페이지 조회', () => {
     fireEvent.change(group, { target: { value: '사용자가 입력한 원본 그룹' } })
     expect(id).toHaveValue('custom_user')
     expect(group).toHaveValue('사용자가 입력한 원본 그룹')
+  })
+
+  it('수정은 목록 아래 폼 대신 접근 가능한 팝업을 열고 기존 값을 채운다', async () => {
+    const entry = { ...client(1), clientName: '기존 거래처', contactPhone: '010-1234-5678', funtasticId: 'member_001' }
+    render(<ClientDirectoryPage initialPage={{ ...page(1, 30, 1), clients: [entry] }} />)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: '거래처명' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '수정' }))
+    const dialog = screen.getByRole('dialog', { name: '거래처 정보 수정' })
+    expect(screen.getByRole('main', { hidden: true }).contains(dialog)).toBe(false)
+    expect(within(dialog).getByRole('textbox', { name: '거래처명' })).toHaveValue(entry.clientName)
+    expect(within(dialog).getByRole('textbox', { name: '담당자 연락처' })).toHaveValue(entry.contactPhone)
+    expect(within(dialog).getByRole('textbox', { name: '펀타스틱ID' })).toHaveValue(entry.funtasticId)
+    await waitFor(() => expect(within(dialog).getByRole('textbox', { name: '거래처명' })).toHaveFocus())
+  })
+
+  it('닫기로 팝업을 닫으면 목록의 수정 버튼으로 포커스가 돌아온다', async () => {
+    render(<ClientDirectoryPage initialPage={page(1, 30, 1)} />)
+    const trigger = screen.getByRole('button', { name: '수정' })
+    fireEvent.click(trigger)
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '닫기' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(trigger).toHaveFocus())
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('Escape로 새 거래처 팝업을 닫을 수 있다', async () => {
+    render(<ClientDirectoryPage initialPage={page()} />)
+    fireEvent.click(screen.getByRole('button', { name: '새 거래처' }))
+    const dialog = screen.getByRole('dialog', { name: '새 거래처 등록' })
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('저장 오류는 닫히지 않은 팝업 안에 표시한다', async () => {
+    fetchMock.mockResolvedValue({ ok: false, json: async () => ({ error: '거래처 저장 실패' }) } as Response)
+    render(<ClientDirectoryPage initialPage={page(1, 30, 1)} />)
+    fireEvent.click(screen.getByRole('button', { name: '수정' }))
+    const dialog = screen.getByRole('dialog', { name: '거래처 정보 수정' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '저장' }))
+    await waitFor(() => expect(within(dialog).getByRole('status')).toHaveTextContent('거래처 저장 실패'))
+    expect(screen.getByRole('dialog')).toBe(dialog)
+    expect(screen.getAllByText('거래처 저장 실패')).toHaveLength(1)
   })
 })

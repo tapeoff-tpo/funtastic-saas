@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { calculatePurchaseCosts } from './purchase-costs'
+import { calculateSsjRemittance, type SsjRemittance } from './ssj-remittance'
 
 type Executor = Pick<typeof db, 'execute'>
 type Kind = 'opening' | 'advance' | 'remittance'
@@ -12,6 +13,7 @@ type EventRow = {
   occurred_at: string
   memo: string | null
   opening_unpaid_keys: string[]
+  remittance_conversion: SsjRemittance | null
 }
 type PurchaseRow = {
   id: string
@@ -34,8 +36,6 @@ type DebitLine = {
   sourcePurchaseItemId?: string
   purchaseManagementCode?: string
   sku?: string
-  productName?: string
-  quantity?: number
   totalCostYuan?: number | null
 }
 type DebitRow = {
@@ -98,8 +98,8 @@ function pendingPurchases(rows: PurchaseRow[]) {
 
 async function loadEvents(executor: Executor, userId: string) {
   return executor.execute<EventRow>(sql`
-    SELECT event_id, kind, account_cents, debt_cents, occurred_at, memo, opening_unpaid_keys
-    FROM public.ssj_fund_events WHERE workspace_id = ${userId}::uuid
+    SELECT event_id, kind, account_cents, debt_cents, occurred_at, memo, opening_unpaid_keys, remittance_conversion
+    FROM public.ssj_fund_events WHERE workspace_id = ${userId}::uuid AND voided_at IS NULL
     ORDER BY created_at, event_id
   `)
 }
@@ -129,21 +129,25 @@ export async function getSsjFundData(userId: string) {
     .map((row) => [rowKey(row), row]))
   const paidBulk = new Map(bulkPayments.filter((row) => cutoff !== null && new Date(row.paid_at).getTime() > cutoff)
     .map((row) => [row.purchase_key, row.amount_cents === null ? null : Number(row.amount_cents)]))
-  const months = new Map<string, Map<string, number>>()
+  const fundingByMonth = new Map<string, { month: string; remittanceCents: number; advanceCents: number }>()
+  for (const event of events) {
+    if (event.kind === 'opening') continue
+    const month = dayInKorea(event.occurred_at).slice(0, 7)
+    const funding = fundingByMonth.get(month) ?? { month, remittanceCents: 0, advanceCents: 0 }
+    if (event.kind === 'remittance') {
+      funding.remittanceCents += event.remittance_conversion?.grossCents
+        ?? (Number(event.account_cents) + Number(event.debt_cents))
+    } else {
+      funding.advanceCents += Number(event.account_cents)
+    }
+    fundingByMonth.set(month, funding)
+  }
   const debitedKeys = new Set<string>()
-  const rankedKeys = new Set<string>()
   let debitCents = pending.reduce((sum, row) => sum + depositSinceOpening(row, openingDay), 0)
   let unknownDebits = 0
   for (const debit of debits) {
-    const month = String(debit.occurred_on).slice(0, 7)
-    const products = months.get(month) ?? new Map<string, number>()
-    months.set(month, products)
     for (const line of debit.details?.lines ?? []) {
       const key = lineKey(line)
-      if (line.productName && Number(line.quantity) > 0 && (!key || !rankedKeys.has(key))) {
-        products.set(line.productName, (products.get(line.productName) ?? 0) + Number(line.quantity))
-        if (key) rankedKeys.add(key)
-      }
       if (cutoff === null || !key || pendingKeys.has(key) || paidBulk.has(key) || debitedKeys.has(key)) continue
       const postCloseDate = openingDay !== null && String(debit.occurred_on).slice(0, 10) > openingDay
       const representsOpeningOrder = openingKeys.has(key) && (
@@ -170,7 +174,7 @@ export async function getSsjFundData(userId: string) {
   return {
     openingAt: opening?.occurred_at ?? null,
     asOf: dayInKorea(new Date().toISOString()),
-    balanceCents: opening && unknownDebits === 0
+    balanceCents: opening
       ? events.reduce((sum, event) => sum + Number(event.account_cents), 0) - debitCents : null,
     debtCents: opening ? events.reduce((sum, event) =>
       sum + (event.kind === 'remittance' ? -1 : 1) * Number(event.debt_cents), 0) : null,
@@ -179,13 +183,11 @@ export async function getSsjFundData(userId: string) {
       key: rowKey(row), name: row.product_name, code: row.purchase_management_code,
       bulk: row.bulk_payment_pending, due: row.bulk_payment_due_date, amountCents: purchaseAmount(row),
     })),
-    rankings: [...months].sort(([a], [b]) => b.localeCompare(a)).map(([month, products]) => ({
-      month,
-      products: [...products].sort(([a, aq], [b, bq]) => bq - aq || a.localeCompare(b, 'ko')).slice(0, 30),
-    })).filter((entry) => entry.products.length > 0),
+    monthlyFunding: [...fundingByMonth.values()].sort((a, b) => b.month.localeCompare(a.month)),
     events: [...events].reverse().slice(0, 100).map((event) => ({
       id: event.event_id, kind: event.kind, accountCents: Number(event.account_cents),
       debtCents: Number(event.debt_cents), occurredAt: new Date(event.occurred_at).toISOString(), memo: event.memo,
+      remittanceConversion: event.remittance_conversion,
     })),
   }
 }
@@ -195,6 +197,7 @@ export type SsjFundData = Awaited<ReturnType<typeof getSsjFundData>>
 export async function addSsjFundEvent(input: {
   userId: string; actorId: string; eventId: string; kind: Kind; amount: number;
   openingDebt?: number; openingAt?: string; memo: string | null
+  remittance?: { referenceRate: number; feePercent: number }
 }) {
   return db.transaction(async (tx) => {
     if (input.kind === 'opening') {
@@ -207,21 +210,48 @@ export async function addSsjFundEvent(input: {
     if (input.kind === 'opening' ? opening : !opening) {
       throw new Error(input.kind === 'opening' ? '이미 기초 정산값이 등록됐어요.' : '기초 정산값을 먼저 등록해 주세요.')
     }
-    const amount = cents(input.amount)
-    const outstanding = events.reduce((sum, event) =>
-      sum + (event.kind === 'remittance' ? -1 : 1) * Number(event.debt_cents), 0)
+    const conversion = input.kind === 'remittance' && input.remittance
+      ? calculateSsjRemittance(input.amount, input.remittance.referenceRate, input.remittance.feePercent)
+      : null
+    if (input.kind === 'remittance' && (!conversion || conversion.netCents <= 0)) {
+      throw new Error('계정에 반영할 입금액을 확인해 주세요.')
+    }
+    const account = conversion?.netCents ?? cents(input.amount)
     const debt = input.kind === 'opening' ? cents(input.openingDebt ?? 0)
-      : input.kind === 'advance' ? amount : Math.min(outstanding, amount)
-    const account = input.kind === 'remittance' ? amount - debt : amount
+      : input.kind === 'advance' ? account : 0
     const openingKeys = input.kind === 'opening' ? pendingPurchases(await loadPurchases(tx, input.userId)).map(rowKey) : []
     await tx.execute(sql`
       INSERT INTO public.ssj_fund_events (
-        workspace_id, event_id, kind, account_cents, debt_cents, occurred_at, created_by, memo, opening_unpaid_keys
+        workspace_id, event_id, kind, account_cents, debt_cents, occurred_at, created_by, memo, opening_unpaid_keys, remittance_conversion
       ) VALUES (
         ${input.userId}::uuid, ${input.eventId}::uuid, ${input.kind}, ${account}, ${debt},
         COALESCE(${input.openingAt ?? null}::timestamptz, now()), ${input.actorId}::uuid,
-        ${input.memo}, ${JSON.stringify(openingKeys)}::jsonb
+        ${input.memo}, ${JSON.stringify(openingKeys)}::jsonb, ${conversion ? JSON.stringify(conversion) : null}::jsonb
       )
+      ON CONFLICT (workspace_id, event_id) DO NOTHING
+    `)
+  })
+}
+
+export async function voidSsjFundEvent(input: { userId: string; actorId: string; eventId: string }) {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'ssj-fund:' + input.userId}, 0))`)
+    const events = await loadEvents(tx, input.userId)
+    const target = events.find((event) => event.event_id === input.eventId)
+    if (!target) return
+    if (target.kind === 'opening') return '기초 정산은 거래내역에서 삭제할 수 없어요.'
+
+    let debtCents = 0
+    for (const event of events) {
+      if (event.event_id === input.eventId) continue
+      debtCents += (event.kind === 'remittance' ? -1 : 1) * Number(event.debt_cents)
+      if (debtCents < 0) return '이 거래를 삭제하면 기존 SSJ 상환액이 선충전 잔액을 초과해요.'
+    }
+    await tx.execute(sql`
+      UPDATE public.ssj_fund_events
+      SET voided_at = now(), voided_by = ${input.actorId}::uuid
+      WHERE workspace_id = ${input.userId}::uuid AND event_id = ${input.eventId}::uuid
+        AND voided_at IS NULL AND kind <> 'opening'
     `)
   })
 }
@@ -234,7 +264,7 @@ export async function recordSsjBulkPayments(executor: Executor, userId: string, 
   `)
   if (!schema?.ready) return
   const [opening] = await executor.execute<{ occurred_at: string }>(sql`
-    SELECT occurred_at FROM public.ssj_fund_events WHERE workspace_id = ${userId}::uuid AND kind = 'opening'
+    SELECT occurred_at FROM public.ssj_fund_events WHERE workspace_id = ${userId}::uuid AND kind = 'opening' AND voided_at IS NULL
   `)
   if (!opening) return
   const cutoff = new Date(opening.occurred_at).getTime()

@@ -52,9 +52,9 @@ describe('short meeting workbook parser', () => {
     expect(result.rowCount).toBe(1)
     expect(result.rawData.headers).toEqual(['사방넷 상품코드', '사방넷 상품명', '사방넷 옵션', '실 출고수량', '', '수집일시', '수집일시', '계산값'])
     expect(result.rawData.rows).toEqual([
-      { rowNumber: 2, cells: ['012345', '상품', '단품', '2', '빈 제목의 값', '2026-11-12', '중복 열', '2'], excludedReason: null },
-      { rowNumber: 3, cells: ['', '상품', '단품', '1', '제외 행', '', '', ''], excludedReason: '사방넷 상품코드가 없어 제외했습니다.' },
-      { rowNumber: 4, cells: ['', '', '', '', '다른 열만 있는 행', '', '', ''], excludedReason: '상품별 집계 대상 정보 없음' },
+      { rowNumber: 2, cells: ['012345', '상품', '단품', '2', '빈 제목의 값', '2026-11-12', '중복 열', '2'], excludedReason: null, aggregateSku: '12345' },
+      { rowNumber: 3, cells: ['', '상품', '단품', '1', '제외 행', '', '', ''], excludedReason: '사방넷 상품코드가 없어 제외했습니다.', aggregateSku: '' },
+      { rowNumber: 4, cells: ['', '', '', '', '다른 열만 있는 행', '', '', ''], excludedReason: '상품별 집계 대상 정보 없음', aggregateSku: '' },
     ])
   })
 

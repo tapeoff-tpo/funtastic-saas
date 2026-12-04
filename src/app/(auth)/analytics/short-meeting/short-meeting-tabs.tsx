@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useId, useState, type KeyboardEvent } from 'react'
-import { ArrowDown, ArrowUp, ArrowUpDown, Search } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, Maximize2, Search } from 'lucide-react'
 import type { ShortMeetingRow } from '@/lib/analytics/short-meeting'
 import type { ShortMeetingRawData } from '@/lib/analytics/short-meeting-upload-parser'
 import { ShortMeetingTable } from './short-meeting-table'
@@ -18,10 +18,11 @@ type SourcePage = {
   pageSize: number
   totalPages: number
   appliedAt: string | null
+  skuFilterWarning?: string | null
 }
 type RequestState = { key: string; result?: SourcePage; error?: string; versionChanged?: boolean }
 
-export function ShortMeetingTabs({ rows, sheetStatus, rawAvailable, uploadFileName, uploadVersion, uploadId, meetingDate, meetingRound }: {
+type ShortMeetingTabsProps = {
   rows: ShortMeetingRow[]
   sheetStatus: 'available' | 'unavailable'
   rawAvailable: boolean
@@ -30,9 +31,20 @@ export function ShortMeetingTabs({ rows, sheetStatus, rawAvailable, uploadFileNa
   uploadId: string | null
   meetingDate: string
   meetingRound: '1' | '2' | 'legacy'
-}) {
+}
+
+export function ShortMeetingTabs(props: ShortMeetingTabsProps) {
+  return <ShortMeetingTabsContent key={`${props.meetingDate}:${props.meetingRound}:${props.uploadId ?? ''}:${props.uploadVersion ?? ''}`} {...props} />
+}
+
+function ShortMeetingTabsContent({ rows, sheetStatus, rawAvailable, uploadFileName, uploadVersion, uploadId, meetingDate, meetingRound }: ShortMeetingTabsProps) {
   const [tab, setTab] = useState<Tab>('products')
   const [originalOpened, setOriginalOpened] = useState(false)
+  const [selectedProduct, setSelected] = useState<{ sku: string; productName: string } | null>(null)
+  const [selectionVersion, setSelectionVersion] = useState(0)
+  const [expanded, setExpanded] = useState(false)
+  const [fullscreenTab, setFullscreenTab] = useState<Tab>('products')
+  const originalState = useOriginalOrderState({ rawAvailable, uploadVersion, uploadId, meetingDate, meetingRound, selectedProduct, selectionVersion, enabled: originalOpened })
   const id = useId()
   function activateTab(nextTab: Tab) {
     if (nextTab === 'original') setOriginalOpened(true)
@@ -51,26 +63,31 @@ export function ShortMeetingTabs({ rows, sheetStatus, rawAvailable, uploadFileNa
         <button id={`${id}-products`} type="button" role="tab" aria-selected={tab === 'products'} aria-controls={`${id}-products-panel`} tabIndex={tab === 'products' ? 0 : -1} onClick={() => activateTab('products')} onKeyDown={(event) => changeTab(event, 'original')} className={`border-b-2 px-4 py-3 text-sm font-medium ${tab === 'products' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'}`}>상품별 현황</button>
         <button id={`${id}-original`} type="button" role="tab" aria-selected={tab === 'original'} aria-controls={`${id}-original-panel`} tabIndex={tab === 'original' ? 0 : -1} onClick={() => activateTab('original')} onKeyDown={(event) => changeTab(event, 'products')} className={`border-b-2 px-4 py-3 text-sm font-medium ${tab === 'original' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'}`}>주문서 원본</button>
       </div>
-      <div id={`${id}-products-panel`} role="tabpanel" aria-labelledby={`${id}-products`} hidden={tab !== 'products'}><ShortMeetingTable rows={rows} sheetStatus={sheetStatus} /></div>
-      <div id={`${id}-original-panel`} role="tabpanel" aria-labelledby={`${id}-original`} hidden={tab !== 'original'}>{originalOpened && <OriginalOrderTable key={`${meetingDate}:${meetingRound}:${uploadId ?? ''}:${uploadVersion ?? ''}`} rawAvailable={rawAvailable} uploadFileName={uploadFileName} uploadVersion={uploadVersion} uploadId={uploadId} meetingDate={meetingDate} meetingRound={meetingRound} />}</div>
+      <div id={`${id}-products-panel`} role="tabpanel" aria-labelledby={`${id}-products`} hidden={tab !== 'products'}><ShortMeetingTable rows={rows} sheetStatus={sheetStatus} expanded={expanded} onExpandedChange={(open) => { setExpanded(open); if (open) setFullscreenTab('products'); else activateTab(fullscreenTab) }} fullscreenTab={fullscreenTab} returnFocus={() => document.getElementById(`${id}-${fullscreenTab}`)} onFullscreenTabChange={(next) => { setFullscreenTab(next); if (next === 'original') setOriginalOpened(true) }} fullscreenOriginal={expanded && fullscreenTab === 'original' ? <OriginalOrderTable state={originalState} expanded rawAvailable={rawAvailable} uploadFileName={uploadFileName} meetingDate={meetingDate} meetingRound={meetingRound} selectedProduct={selectedProduct} onClearProduct={() => { setSelected(null); setSelectionVersion((value) => value + 1) }} /> : null} onProductSelect={meetingRound === 'legacy' ? undefined : (row, inFullscreen) => { setSelected({ sku: row.sku, productName: row.productName }); setSelectionVersion((value) => value + 1); if (inFullscreen) { setOriginalOpened(true); setFullscreenTab('original') } else activateTab('original') }} /></div>
+      <div id={`${id}-original-panel`} role="tabpanel" aria-labelledby={`${id}-original`} hidden={tab !== 'original'}>{originalOpened && !expanded && <OriginalOrderTable state={originalState} rawAvailable={rawAvailable} uploadFileName={uploadFileName} meetingDate={meetingDate} meetingRound={meetingRound} selectedProduct={selectedProduct} onClearProduct={() => { setSelected(null); setSelectionVersion((value) => value + 1) }} onExpand={() => { setFullscreenTab('original'); setExpanded(true) }} />}</div>
     </div>
   )
 }
 
-function OriginalOrderTable({ rawAvailable, uploadFileName, uploadVersion, uploadId, meetingDate, meetingRound }: { rawAvailable: boolean; uploadFileName: string | null; uploadVersion: string | null; uploadId: string | null; meetingDate: string; meetingRound: '1' | '2' | 'legacy' }) {
-  const [search, setSearch] = useState('')
-  const [sort, setSort] = useState<{ column: number | 'row'; direction: Direction } | null>(null)
-  const [page, setPage] = useState(1)
+function useOriginalOrderState({ rawAvailable, uploadVersion, uploadId, meetingDate, meetingRound, selectedProduct, selectionVersion, enabled }: { rawAvailable: boolean; uploadVersion: string | null; uploadId: string | null; meetingDate: string; meetingRound: '1' | '2' | 'legacy'; selectedProduct: { sku: string; productName: string } | null; selectionVersion: number; enabled: boolean }) {
+  type ViewState = { version: number; search: string; sort: { column: number | 'row'; direction: Direction } | null; page: number }
+  const initial = (): ViewState => ({ version: selectionVersion, search: '', sort: null, page: 1 })
+  const [stored, setStored] = useState<ViewState>(initial)
+  const view = stored.version === selectionVersion ? stored : initial()
+  const { search, sort, page } = view
+  function updateView(update: (previous: ViewState) => ViewState) {
+    setStored((previous) => update(previous.version === selectionVersion ? previous : initial()))
+  }
   const [retry, setRetry] = useState(0)
   const [requestState, setRequestState] = useState<RequestState | null>(null)
-  const query = JSON.stringify({ date: meetingDate, round: meetingRound, ...(meetingRound === 'legacy' && uploadId ? { uploadId } : {}), sort: sort?.column ?? 'row', direction: sort?.direction ?? 'ascending', search, page })
+  const query = JSON.stringify({ date: meetingDate, round: meetingRound, ...(meetingRound === 'legacy' && uploadId ? { uploadId } : {}), ...(selectedProduct ? { sku: selectedProduct.sku } : {}), sort: sort?.column ?? 'row', direction: sort?.direction ?? 'ascending', search, page })
   const requestKey = `${query}:${uploadVersion ?? ''}:${retry}`
   const current = requestState?.key === requestKey ? requestState : null
   const result = current?.result ?? null
-  const loading = rawAvailable && !current
+  const loading = rawAvailable && enabled && !current
 
   useEffect(() => {
-    if (!rawAvailable) return
+    if (!rawAvailable || !enabled) return
     const controller = new AbortController()
     let active = true
     const timer = window.setTimeout(() => {
@@ -89,12 +106,17 @@ function OriginalOrderTable({ rawAvailable, uploadFileName, uploadVersion, uploa
         .catch((error: unknown) => { if (active && !controller.signal.aborted) setRequestState({ key: requestKey, error: error instanceof Error ? error.message : '주문서 원본을 불러오지 못했습니다. 다시 시도해 주세요.' }) })
     }, search ? 300 : 0)
     return () => { active = false; window.clearTimeout(timer); controller.abort() }
-  }, [rawAvailable, query, requestKey, search, uploadVersion])
+  }, [rawAvailable, enabled, query, requestKey, search, uploadVersion])
 
   function changeSort(column: number | 'row') {
-    setSort((previous) => ({ column, direction: previous?.column === column && previous.direction === 'ascending' ? 'descending' : 'ascending' }))
-    setPage(1)
+    updateView((previous) => ({ ...previous, sort: { column, direction: previous.sort?.column === column && previous.sort.direction === 'ascending' ? 'descending' : 'ascending' }, page: 1 }))
   }
+
+  return { search, sort, page, current, result, loading, changeSort, setRetry, updateView }
+}
+
+function OriginalOrderTable({ state, rawAvailable, uploadFileName, meetingDate, meetingRound, selectedProduct, onClearProduct, expanded = false, onExpand }: { state: ReturnType<typeof useOriginalOrderState>; rawAvailable: boolean; uploadFileName: string | null; meetingDate: string; meetingRound: '1' | '2' | 'legacy'; selectedProduct: { sku: string; productName: string } | null; onClearProduct: () => void; expanded?: boolean; onExpand?: () => void }) {
+  const { search, sort, page, current, result, loading, changeSort, setRetry, updateView } = state
 
   const unavailable = !rawAvailable || (result && !result.rawAvailable)
   const headers = result?.headers ?? []
@@ -106,15 +128,17 @@ function OriginalOrderTable({ rawAvailable, uploadFileName, uploadVersion, uploa
   }
 
   return (
-    <section className="rounded-lg border bg-card">
+    <section className={expanded ? 'flex min-h-0 flex-1 flex-col overflow-hidden bg-card' : 'rounded-lg border bg-card'}>
       <div className="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">
         <div>
           <h2 className="text-base font-semibold">주문서 원본</h2>
           <p className="mt-0.5 text-xs text-muted-foreground">업로드한 주문서를 원본 행과 열 순서대로 표시합니다. 열 제목을 눌러 정렬할 수 있습니다.</p>
           {uploadFileName && <p className="mt-2 text-xs text-muted-foreground">기준일 {meetingDate} · <span data-no-translate>{uploadFileName}</span>{result?.rawAvailable && ` · 총 ${result.totalRows.toLocaleString('ko-KR')}행`}</p>}
         </div>
-        {rawAvailable && <label className="flex items-center gap-2 rounded-md border bg-background px-3 py-2 text-sm"><Search className="size-4 text-muted-foreground" /><span className="sr-only">원본 검색</span><input className="w-56 bg-transparent outline-none" placeholder="상품코드, 상품명, 주문번호 검색" maxLength={200} value={search} onChange={(event) => { setSearch(event.target.value); setPage(1) }} /></label>}
+        <div className="flex flex-wrap items-center gap-2">{onExpand && <button type="button" onClick={onExpand} className="inline-flex items-center gap-1.5 rounded-md border bg-background px-3 py-2 text-sm hover:bg-muted"><Maximize2 aria-hidden="true" className="size-4" />크게 보기</button>}{rawAvailable && <label className="flex items-center gap-2 rounded-md border bg-background px-3 py-2 text-sm"><Search className="size-4 text-muted-foreground" /><span className="sr-only">원본 검색</span><input className="w-56 bg-transparent outline-none" placeholder="상품코드, 상품명, 주문번호 검색" maxLength={200} value={search} onChange={(event) => { const value = event.target.value; updateView((previous) => ({ ...previous, search: value, page: 1 })) }} /></label>}</div>
       </div>
+      {selectedProduct && <div className="flex flex-wrap items-center gap-2 border-b bg-muted/30 px-4 py-2 text-sm"><span>선택 상품: <strong data-no-translate>{selectedProduct.productName}</strong> · <span data-no-translate>{selectedProduct.sku}</span></span><button type="button" onClick={onClearProduct} className="rounded border bg-background px-2 py-1 text-xs hover:bg-muted">상품 필터 해제</button></div>}
+      {result?.skuFilterWarning && <p role="status" className="border-b bg-amber-50 px-4 py-2 text-sm text-amber-900">{result.skuFilterWarning}</p>}
       {unavailable ? (
         <p className="px-4 py-12 text-center text-sm text-muted-foreground">{uploadFileName ? '이전에 반영된 주문서의 원본 행이 저장되어 있지 않습니다. 원본을 보려면 원하는 차수에 주문서를 다시 업로드해 주세요.' : meetingRound === 'legacy' ? '이 기준일에 이전 기록이 없습니다.' : '이 기준일에 반영된 주문서가 없습니다. 선택한 차수의 주문서를 업로드해 주세요.'}</p>
       ) : current?.versionChanged ? <div role="alert" className="px-4 py-10 text-center text-sm text-amber-700">주문서가 새로 반영되어 화면을 새로고침해야 합니다. <button type="button" onClick={() => window.location.reload()} className="underline">새로고침</button></div>
@@ -123,9 +147,9 @@ function OriginalOrderTable({ rawAvailable, uploadFileName, uploadVersion, uploa
           : result && (
             <>
               <div className="px-4 py-2 text-xs text-muted-foreground">{result.filteredRows.toLocaleString('ko-KR')}개 행 · 좌우로 이동해 모든 열을 확인하세요.</div>
-              <div className="overflow-x-auto">
+              <div className={expanded ? 'min-h-0 flex-1 overflow-auto' : 'overflow-x-auto'}>
                 <table className="w-max min-w-full text-sm">
-                  <thead className="bg-muted/50 text-muted-foreground"><tr>{heading('row', '행')}{headers.map((header, index) => heading(index, header || `${index + 1}열`))}</tr></thead>
+                  <thead className={expanded ? 'sticky top-0 z-10 bg-muted text-muted-foreground shadow-sm' : 'bg-muted/50 text-muted-foreground'}><tr>{heading('row', '행')}{headers.map((header, index) => heading(index, header || `${index + 1}열`))}</tr></thead>
                   <tbody>
                     {result.rows.length === 0 ? <tr><td className="px-3 py-12 text-center text-muted-foreground" colSpan={headers.length + 1}>{result.totalRows ? '검색 조건에 맞는 주문이 없습니다.' : '표시할 주문서 원본 행이 없습니다.'}</td></tr> : result.rows.map((row) => (
                       <tr className="border-t" key={row.rowNumber}>
@@ -136,7 +160,7 @@ function OriginalOrderTable({ rawAvailable, uploadFileName, uploadVersion, uploa
                   </tbody>
                 </table>
               </div>
-              <div className="flex items-center justify-end gap-3 border-t px-4 py-3 text-sm"><button type="button" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))} className="rounded border px-3 py-1 disabled:opacity-40">이전</button><span>{result.page.toLocaleString('ko-KR')} / {totalPages.toLocaleString('ko-KR')}</span><button type="button" disabled={page >= totalPages} onClick={() => setPage((value) => value + 1)} className="rounded border px-3 py-1 disabled:opacity-40">다음</button></div>
+              <div className="flex items-center justify-end gap-3 border-t px-4 py-3 text-sm"><button type="button" disabled={page <= 1} onClick={() => updateView((previous) => ({ ...previous, page: Math.max(1, previous.page - 1) }))} className="rounded border px-3 py-1 disabled:opacity-40">이전</button><span>{result.page.toLocaleString('ko-KR')} / {totalPages.toLocaleString('ko-KR')}</span><button type="button" disabled={page >= totalPages} onClick={() => updateView((previous) => ({ ...previous, page: previous.page + 1 }))} className="rounded border px-3 py-1 disabled:opacity-40">다음</button></div>
             </>
           )}
     </section>

@@ -1,18 +1,108 @@
 'use client'
 
 import { useActionState, useRef, useState } from 'react'
+import { Dialog } from '@base-ui/react/dialog'
+import type { CnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
+import { calculateAppliedPurchaseExchangeRateKrw } from '@/lib/purchasing/purchase-costs'
 import type { SsjFundData } from '@/lib/purchasing/ssj-fund'
-import { saveSsjFundEvent } from './ssj-fund-actions'
+import { calculateSsjRemittance } from '@/lib/purchasing/ssj-remittance'
+import { deleteSsjFundEvent, recheckSsjFundDebits, saveSsjFundEvent } from './ssj-fund-actions'
 
 const yuan = (cents: number) => (cents / 100).toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' 元'
 const dateTime = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' })
 const inputClass = 'block w-full rounded-md border bg-background px-2.5 py-2 text-sm'
 const buttonClass = 'rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50'
+const summaryCardClass = 'rounded-lg border bg-muted/20 p-4'
 
-function EventForm({ opening = false, unavailable = false }: { opening?: boolean; unavailable?: boolean }) {
-  const [state, action, pending] = useActionState<Awaited<ReturnType<typeof saveSsjFundEvent>>, FormData>(saveSsjFundEvent, {})
+function pendingTotal(rows: SsjFundData['pending']) {
+  return rows.some((row) => row.amountCents === null)
+    ? null : rows.reduce((total, row) => total + (row.amountCents ?? 0), 0)
+}
+
+function UnpaidBalance({ pending, unpaid }: {
+  pending: SsjFundData['pending']; unpaid: number | null
+}) {
+  const bulk = pending.filter((row) => row.bulk)
+  const regularCents = pendingTotal(pending.filter((row) => !row.bulk))
+  const bulkCents = pendingTotal(bulk)
+  const bulkAmount = bulkCents === null ? '원가 확인 필요' : yuan(bulkCents)
+  return (
+    <Dialog.Root>
+      <Dialog.Trigger className={`${summaryCardClass} text-left hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring`}>
+        <span className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
+          <span>발주 미결제 잔액</span>
+          <span className="text-xs">상세 보기</span>
+        </span>
+        <span className="mt-1 block text-xl tabular-nums">{unpaid === null ? '확인 필요' : yuan(unpaid)}</span>
+        {bulk.length > 0 && (
+          <span className="mt-1 block text-xs tabular-nums text-muted-foreground">대량결제대기 포함 · {bulkAmount}</span>
+        )}
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/40" />
+        <Dialog.Popup className="fixed left-1/2 top-1/2 z-50 max-h-[85dvh] w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border bg-background p-5 shadow-xl">
+          <div className="flex items-center justify-between gap-3">
+            <Dialog.Title className="text-lg font-semibold">발주 미결제 잔액 상세</Dialog.Title>
+            <Dialog.Close className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted">닫기</Dialog.Close>
+          </div>
+          <dl className="my-4 grid grid-cols-2 gap-3">
+            <div className="rounded-md border bg-muted/20 p-3">
+              <dt className="text-sm text-muted-foreground">일반 발주 미결제</dt>
+              <dd className="mt-1 font-medium tabular-nums">{regularCents === null ? '원가 확인 필요' : yuan(regularCents)}</dd>
+            </div>
+            <div className="rounded-md border bg-muted/20 p-3">
+              <dt className="text-sm text-muted-foreground">대량결제대기 합계</dt>
+              <dd className="mt-1 font-medium tabular-nums">{bulkAmount}</dd>
+            </div>
+          </dl>
+          <h2 className="mb-2 text-sm font-semibold">대량결제대기 목록</h2>
+          {bulk.length === 0 ? (
+            <p className="text-sm text-muted-foreground">대량결제대기 건이 없어요.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="text-muted-foreground"><tr>
+                  <th scope="col" className="whitespace-nowrap py-2 pr-3">구입관리코드</th>
+                  <th scope="col" className="pr-3">상품</th>
+                  <th scope="col" className="whitespace-nowrap pr-3 text-right">미결제금액</th>
+                  <th scope="col" className="whitespace-nowrap">결제 예정일</th>
+                </tr></thead>
+                <tbody>
+                  {bulk.map((row) => (
+                    <tr key={row.key} className="border-t">
+                      <td className="whitespace-nowrap py-2 pr-3">{row.code ?? '—'}</td>
+                      <td className="min-w-32 pr-3">{row.name}</td>
+                      <td className="whitespace-nowrap pr-3 text-right tabular-nums">{row.amountCents === null ? '원가 확인' : yuan(row.amountCents)}</td>
+                      <td className="whitespace-nowrap">{row.due ?? '미정'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
+}
+
+function EventForm({ referenceRate, opening = false, unavailable = false }: {
+  referenceRate: number; opening?: boolean; unavailable?: boolean
+}) {
   const [kind, setKind] = useState('advance')
+  const [remittanceAmount, setRemittanceAmount] = useState('')
+  const [feePercent, setFeePercent] = useState('')
+  const [state, action, pending] = useActionState<Awaited<ReturnType<typeof saveSsjFundEvent>>, FormData>(async (previous, form) => {
+    const result = await saveSsjFundEvent(previous, form)
+    if (result.saved && !result.error && form.get('kind') === 'remittance') setRemittanceAmount('')
+    return result
+  }, {})
   const eventId = useRef<HTMLInputElement>(null)
+  const isRemittance = !opening && kind === 'remittance'
+  const appliedRate = calculateAppliedPurchaseExchangeRateKrw(referenceRate)
+  const conversion = isRemittance && remittanceAmount !== '' && feePercent !== ''
+    ? calculateSsjRemittance(Number(remittanceAmount), referenceRate, Number(feePercent))
+    : null
   return (
     <form action={action} onSubmit={() => {
       const field = eventId.current
@@ -24,7 +114,7 @@ function EventForm({ opening = false, unavailable = false }: { opening?: boolean
           <label className="block text-sm">거래 유형
             <select className={inputClass} name="kind" value={kind} onChange={(event) => setKind(event.target.value)}>
               <option value="advance">SSJ 선충전</option>
-              <option value="remittance">우리 회사 송금</option>
+              <option value="remittance">우리 회사 입금</option>
             </select>
           </label>
         ) : (
@@ -38,124 +128,190 @@ function EventForm({ opening = false, unavailable = false }: { opening?: boolean
             </label>
           </>
         )}
-        <label className="block text-sm">
-          {opening ? '기초 1688 계정 잔액 (元)' : kind === 'advance' ? '선충전금액 (元)' : '입금 금액 (元)'}
-          <input type="number" name="amount" min={opening ? '0' : '0.01'} step="0.01" className={inputClass} required />
-        </label>
+        {isRemittance ? (
+          <>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-sm">우리 회사 입금액 (원)
+                <input type="number" name="amount" min="1" max="1000000000" step="1" className={inputClass}
+                  required value={remittanceAmount} onChange={(event) => setRemittanceAmount(event.target.value)} />
+              </label>
+              <label className="block text-sm">수수료율 (%)
+                <input type="number" name="feePercent" min="0" max="100" step="0.01" className={inputClass}
+                  required value={feePercent} onChange={(event) => setFeePercent(event.target.value)} />
+              </label>
+            </div>
+            <dl className="grid grid-cols-2 gap-x-3 gap-y-1 rounded-md bg-muted/40 p-3 text-sm tabular-nums" aria-live="polite">
+              <dt>적용환율</dt><dd className="text-right">{appliedRate === null ? '—' : `${appliedRate.toLocaleString('ko-KR', { maximumFractionDigits: 4 })}원/元`}</dd>
+              <dt>수수료 차감 전</dt><dd className="text-right">{conversion ? yuan(conversion.grossCents) : '—'}</dd>
+              <dt>수수료</dt><dd className="text-right">{conversion ? yuan(conversion.feeCents) : '—'}</dd>
+              <dt className="font-semibold">계정 입금액</dt><dd className="text-right font-semibold">{conversion ? yuan(conversion.netCents) : '—'}</dd>
+            </dl>
+          </>
+        ) : (
+          <label className="block text-sm">
+            {opening ? '기초 1688 계정 잔액 (元)' : '선충전금액 (元)'}
+            <input type="number" name="amount" min={opening ? '0' : '0.01'} step="0.01" className={inputClass} required />
+          </label>
+        )}
         <label className="block text-sm">메모 (선택)
           <textarea name="memo" rows={2} maxLength={500} className={inputClass} />
         </label>
         {state.error && <p role="alert" className="text-sm text-destructive">{state.error}</p>}
         {state.saved && !state.error && <p role="status" className="text-sm text-muted-foreground">거래를 등록했어요.</p>}
-        <button className={buttonClass}>{opening ? '기초값 저장' : '거래 등록'}</button>
+        <button className={buttonClass} disabled={isRemittance && (!conversion || conversion.netCents <= 0)}>
+          {opening ? '기초값 저장' : '거래 등록'}
+        </button>
       </fieldset>
     </form>
   )
 }
 
-export function SsjFundPanel({ data, canOpen, rawRankings }: {
+export function SsjFundPanel({ data, rate, canManage }: {
   data: SsjFundData
-  canOpen: boolean
-  rawRankings: { months: SsjFundData['rankings']; updatedAt: string } | null
+  rate: CnyKrwReferenceRate
+  canManage: boolean
 }) {
-  const [month, setMonth] = useState('')
-  const rankings = rawRankings?.months.length ? rawRankings.months : data.rankings
-  const ranked = rankings.find((entry) => entry.month === month) ?? rankings[0]
-  const unpaid = data.pending.some((row) => row.amountCents === null)
-    ? null : data.pending.reduce((total, row) => total + (row.amountCents ?? 0), 0)
+  const [recheckResult, recheckAction, isRechecking] = useActionState(recheckSsjFundDebits, {})
+  const [selectedMonth, setSelectedMonth] = useState('')
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
+  const [deleteResult, deleteAction, isDeleting] = useActionState<{ eventId: string; error?: string; saved?: string }, FormData>(
+    async (previous, form) => {
+      const result = await deleteSsjFundEvent(previous, form)
+      if (result.saved) setDeleteTarget(null)
+      return { ...result, eventId: String(form.get('eventId') ?? '') }
+    },
+    { eventId: '' },
+  )
+  const month = selectedMonth || data.asOf.slice(0, 7)
+  const months = [...new Set([month, data.asOf.slice(0, 7), ...data.monthlyFunding.map((funding) => funding.month)])].sort().reverse()
+  const monthlyFunding = data.monthlyFunding.find((funding) => funding.month === month)
+  const unpaid = pendingTotal(data.pending)
   const remittance = unpaid !== null && data.balanceCents !== null && data.debtCents !== null
     ? data.debtCents + Math.max(0, unpaid - data.balanceCents) : null
   const cards = [
-    { label: '발주 미결제 잔액', value: unpaid, detail: '대량결제대기 포함' },
-    { label: '현재 계정 잔액', value: data.balanceCents, detail: '1688 계정 기준' },
+    {
+      label: '현재 계정 잔액', value: data.balanceCents, detail: '1688 계정 기준',
+      canRecheck: data.unknownDebits > 0,
+      provisional: data.unknownDebits > 0,
+    },
     { label: '선충전금', value: data.debtCents, detail: 'SSJ 미상환금' },
-    { label: '송금 필요 금액', value: remittance, detail: 'SSJ 상환액 + 전체 미결제 부족분' },
+    { label: '송금 필요 금액', value: remittance, detail: 'SSJ 상환액 + 전체 미결제 부족분', provisional: data.unknownDebits > 0 },
   ]
-  const bulk = data.pending.filter((row) => row.bulk)
   return (
     <section aria-label="SSJ 정산" className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {cards.map(({ label, value, detail }) => (
-          <div key={label} className="rounded-lg border bg-muted/20 p-4">
+        <UnpaidBalance pending={data.pending} unpaid={unpaid} />
+        {cards.map(({ label, value, detail, canRecheck, provisional }) => (
+          <div key={label} className={summaryCardClass}>
             <p className="text-sm text-muted-foreground">{label}</p>
-            <p className="mt-1 text-xl font-normal tabular-nums">{value === null ? '확인 필요' : yuan(value)}</p>
-            <p className="mt-1 text-xs text-muted-foreground">{detail}</p>
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              <p className="text-xl font-normal tabular-nums">{value === null ? '확인 필요' : yuan(value)}</p>
+              {canRecheck && (
+                <form action={recheckAction}>
+                  <button type="submit" disabled={isRechecking} className="rounded-md border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50">
+                    {isRechecking ? '확인 중…' : '재확인'}
+                  </button>
+                </form>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {detail}{value !== null && provisional && ' · 잠정 금액'}
+            </p>
           </div>
         ))}
       </div>
-      {data.unknownDebits > 0 && <p role="status" className="text-sm">원가 확인이 필요한 구매 차감 {data.unknownDebits}건이 있어요.</p>}
-      <section className="space-y-3 rounded-lg border p-4">
-        <h2 className="text-base font-medium">대량결제대기</h2>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="text-muted-foreground"><tr><th>구입관리코드</th><th>상품</th><th>미결제금액</th><th>결제 예정일</th></tr></thead>
-            <tbody>
-              {bulk.length === 0 && <tr><td colSpan={4} className="py-2">대량결제대기 건이 없어요.</td></tr>}
-              {bulk.map((row) => (
-                <tr key={row.key} className="border-t">
-                  <td className="py-2">{row.code ?? '—'}</td><td>{row.name}</td>
-                  <td>{row.amountCents === null ? '원가 확인' : yuan(row.amountCents)}</td><td>{row.due ?? '미정'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      {recheckResult.error && <p role="alert" className="text-sm text-destructive">{recheckResult.error}</p>}
+      {recheckResult.checked && <p role="status" className="text-sm text-muted-foreground">
+        {data.unknownDebits > 0 ? '재확인했어요. 아래 건은 차감액 확인이 더 필요해요.' : '구매 차감액을 반영했어요.'}
+      </p>}
+      {data.unknownDebits > 0 && <p role="status" className="text-sm">
+        금액을 확인할 수 없는 구매 차감 {data.unknownDebits}건은 잔액과 송금 필요 금액 계산에서 제외했어요.
+      </p>}
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="space-y-3 rounded-lg border p-4">
           <h2 className="text-base font-medium">SSJ 선충전·송금 기록</h2>
-          <EventForm unavailable={!data.openingAt} />
+          <EventForm referenceRate={rate.rate} unavailable={!data.openingAt} />
           {!data.openingAt && <p className="text-xs text-muted-foreground">
             마감 잔액 설정을 마치면 거래를 등록할 수 있어요.
           </p>}
         </section>
         <section className="space-y-3 rounded-lg border p-4">
-          <h2 className="text-base font-medium">월별 상품 발주 순위</h2>
-          <p className="text-xs text-muted-foreground">{rawRankings?.months.length
-            ? '구매현황 최종 반영 ' + dateTime.format(new Date(rawRankings.updatedAt)) : '구매 차감 장부의 수량 기준'}</p>
-          {ranked ? (
-            <>
-              <label className="text-sm">발주 월
-                <select className={inputClass} value={ranked.month} onChange={(event) => setMonth(event.target.value)}>
-                  {rankings.map(({ month }) => <option key={month}>{month}</option>)}
-                </select>
-              </label>
-              <ol className="max-h-72 divide-y overflow-auto text-sm">
-                {ranked.products.map(([name, quantity], index) => (
-                  <li key={name} className="flex items-baseline justify-between gap-3 py-2">
-                    <span>{index + 1}. {name}</span><span className="shrink-0 tabular-nums">{quantity.toLocaleString('ko-KR')}개</span>
-                  </li>
-                ))}
-              </ol>
-            </>
-          ) : <p className="text-sm text-muted-foreground">집계할 구매 내역이 없어요.</p>}
+          <h2 className="text-base font-medium">월별 송금·SSJ 선충전</h2>
+          <label className="block text-sm">조회 월
+            <select className={inputClass} value={month} onChange={(event) => setSelectedMonth(event.target.value)}>
+              {months.map((option) => <option value={option} key={option}>{option}</option>)}
+            </select>
+          </label>
+          <p className="text-xs text-muted-foreground">우리 회사 송금액은 수수료 차감 전 위안화 합계예요.</p>
+          <div className="max-h-72 overflow-auto">
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 bg-background text-muted-foreground">
+                <tr>
+                  <th scope="col" className="py-2 text-left">거래 월</th>
+                  <th scope="col" className="px-2 text-right">우리 회사 송금액</th>
+                  <th scope="col" className="text-right">SSJ 선충전액</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr className="border-t tabular-nums">
+                  <th scope="row" className="whitespace-nowrap py-2 text-left font-normal">{month}</th>
+                  <td className="whitespace-nowrap px-2 text-right">{yuan(monthlyFunding?.remittanceCents ?? 0)}</td>
+                  <td className="whitespace-nowrap text-right">{yuan(monthlyFunding?.advanceCents ?? 0)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </section>
       </div>
       <section className="space-y-3 rounded-lg border p-4">
         <h2 className="text-base font-medium">거래내역</h2>
+        {deleteResult.saved && !deleteTarget && <p role="status" className="text-sm text-muted-foreground">거래를 삭제했어요.</p>}
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead className="text-muted-foreground"><tr><th>거래일</th><th>유형</th><th>계정 반영액</th><th>선충전금 변동</th><th>메모</th></tr></thead>
+            <thead className="text-muted-foreground"><tr><th>거래일</th><th>유형</th><th>계정 반영액</th><th>선충전금 변동</th><th>메모</th>{canManage && <th>관리</th>}</tr></thead>
             <tbody>
-              {data.events.length === 0 && <tr><td colSpan={5} className="py-2">등록된 거래가 없어요.</td></tr>}
+              {data.events.length === 0 && <tr><td colSpan={canManage ? 6 : 5} className="py-2">등록된 거래가 없어요.</td></tr>}
               {data.events.map((event) => (
                 <tr className="border-t" key={event.id}>
                   <td className="py-2">{dateTime.format(new Date(event.occurredAt))}</td>
-                  <td>{({ opening: '기초 정산', advance: 'SSJ 선충전', remittance: '우리 회사 송금' })[event.kind]}</td>
-                  <td>{yuan(event.accountCents)}</td>
-                  <td>{yuan(event.kind === 'remittance' ? -event.debtCents : event.debtCents)}</td>
+                  <td>{event.remittanceConversion ? '우리 회사 입금' : ({ opening: '기초 정산', advance: 'SSJ 선충전', remittance: '우리 회사 송금' })[event.kind]}</td>
+                  <td>
+                    {yuan(event.accountCents)}
+                    {event.remittanceConversion && <span className="block text-xs text-muted-foreground">
+                      {event.remittanceConversion.amountKrw.toLocaleString('ko-KR')}원 · 수수료 {event.remittanceConversion.feePercent}% ({yuan(event.remittanceConversion.feeCents)})
+                    </span>}
+                  </td>
+                  <td>{yuan(event.kind === 'remittance' && event.debtCents > 0 ? -event.debtCents : event.debtCents)}</td>
                   <td>{event.memo ?? '—'}</td>
+                  {canManage && <td className="py-2">
+                    {event.kind !== 'opening' && (deleteTarget === event.id ? (
+                      <form action={deleteAction} className="space-y-1">
+                        <input type="hidden" name="eventId" value={event.id} />
+                        <p>이 거래를 삭제할까요?</p>
+                        <div className="flex gap-2">
+                          <button className="text-destructive disabled:opacity-50" disabled={isDeleting}>삭제 확인</button>
+                          <button type="button" disabled={isDeleting} onClick={() => setDeleteTarget(null)}>취소</button>
+                        </div>
+                        {deleteResult.eventId === event.id && deleteResult.error && (
+                          <p role="alert" className="text-destructive">{deleteResult.error}</p>
+                        )}
+                      </form>
+                    ) : (
+                      <button type="button" className="text-destructive disabled:opacity-50" disabled={isDeleting}
+                        onClick={() => setDeleteTarget(event.id)}>삭제</button>
+                    ))}
+                  </td>}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       </section>
-      {!data.openingAt && canOpen && (
+      {!data.openingAt && canManage && (
         <details className="rounded-lg border p-4">
           <summary className="cursor-pointer text-sm font-medium">마감 잔액 설정</summary>
           <div className="mt-3 max-w-xl">
-            <EventForm opening />
+            <EventForm referenceRate={rate.rate} opening />
           </div>
         </details>
       )}

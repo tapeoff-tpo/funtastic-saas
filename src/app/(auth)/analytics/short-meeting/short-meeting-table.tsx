@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState, type KeyboardEvent } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { ArrowDown, ArrowUp, ArrowUpDown, Maximize2, Search, X } from 'lucide-react'
 import type { ShortMeetingRow } from '@/lib/analytics/short-meeting'
@@ -37,8 +37,12 @@ function sortValue(row: ShortMeetingRow, key: SortKey, sheetStatus: 'available' 
   return value
 }
 
-export function ShortMeetingTable({ rows, sheetStatus, totalDetails }: { rows: ShortMeetingRow[]; sheetStatus: 'available' | 'unavailable'; totalDetails?: ShortMeetingTotalDetails }) {
+export function ShortMeetingTable({ rows, sheetStatus, totalDetails, onProductSelect, expanded: controlledExpanded, onExpandedChange, fullscreenTab, onFullscreenTabChange, fullscreenOriginal, returnFocus }: { rows: ShortMeetingRow[]; sheetStatus: 'available' | 'unavailable'; totalDetails?: ShortMeetingTotalDetails; onProductSelect?: (row: ShortMeetingRow, inFullscreen: boolean) => void; expanded?: boolean; onExpandedChange?: (open: boolean) => void; fullscreenTab?: 'products' | 'original'; onFullscreenTabChange?: (tab: 'products' | 'original') => void; fullscreenOriginal?: React.ReactNode; returnFocus?: () => HTMLElement | null }) {
   const [search, setSearch] = useState('')
+  const [localExpanded, setLocalExpanded] = useState(false)
+  const expanded = controlledExpanded ?? localExpanded
+  const setExpanded = onExpandedChange ?? setLocalExpanded
+  const fullscreenId = useId()
   const [riskOnly, setRiskOnly] = useState(false)
   const [sort, setSort] = useState<{ key: SortKey; direction: SortDirection } | null>(null)
   const incomplete = Boolean(totalDetails && (!totalDetails.firstAvailable || !totalDetails.secondAvailable))
@@ -76,6 +80,19 @@ export function ShortMeetingTable({ rows, sheetStatus, totalDetails }: { rows: S
     setSort((previous) => ({ key, direction: previous?.key === key && previous.direction === 'ascending' ? 'descending' : 'ascending' }))
   }
 
+  function productName(row: ShortMeetingRow, inFullscreen = false) {
+    return onProductSelect
+      ? <button type="button" data-no-translate title="이 상품의 주문서 원본 보기" onClick={() => { if (!inFullscreen || !onFullscreenTabChange) setExpanded(false); onProductSelect(row, inFullscreen); if (inFullscreen && onFullscreenTabChange) requestAnimationFrame(() => document.getElementById(`${fullscreenId}-original`)?.focus()) }} className="break-words text-left font-medium text-primary underline underline-offset-2 [overflow-wrap:anywhere] hover:opacity-80">{row.productName}</button>
+      : <span data-no-translate className="font-medium">{row.productName}</span>
+  }
+
+  function changeFullscreenTab(event: KeyboardEvent<HTMLButtonElement>, next: 'products' | 'original') {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    event.preventDefault()
+    onFullscreenTabChange?.(next)
+    document.getElementById(`${fullscreenId}-${next}`)?.focus()
+  }
+
   function sortable(key: SortKey, label: React.ReactNode, align: 'left' | 'right' = 'left') {
     const direction = sort?.key === key ? sort.direction : undefined
     const Icon = direction === 'ascending' ? ArrowUp : direction === 'descending' ? ArrowDown : ArrowUpDown
@@ -99,7 +116,7 @@ export function ShortMeetingTable({ rows, sheetStatus, totalDetails }: { rows: S
           {filtered.length === 0 ? <tr><td className="px-3 py-12 text-center text-muted-foreground" colSpan={totalDetails ? 14 : 12}>{rows.length ? '검색 조건에 맞는 상품이 없습니다.' : '반영된 주문서에 표시할 상품이 없습니다.'}</td></tr> : filtered.map((row) => (
             <tr className="border-t" key={row.sku}>
               <td data-no-translate className={`break-words px-0.5 py-2 font-mono font-medium [overflow-wrap:anywhere] sm:px-1 ${expanded ? 'text-sm' : 'text-xs'}`}>{row.sku}</td>
-              <td className="break-words px-0.5 py-2 [overflow-wrap:anywhere] sm:px-1"><div data-no-translate className="font-medium">{row.productName}</div><div data-no-translate className={`${expanded ? 'text-sm' : 'text-xs'} text-muted-foreground`}>{row.optionName}</div></td>
+              <td className="break-words px-0.5 py-2 [overflow-wrap:anywhere] sm:px-1"><div>{productName(row, expanded)}</div><div data-no-translate className={`${expanded ? 'text-sm' : 'text-xs'} text-muted-foreground`}>{row.optionName}</div></td>
               {totalDetails && <Td>{roundQuantity(row, 'firstQuantity')}</Td>}{totalDetails && <Td>{roundQuantity(row, 'secondQuantity')}</Td>}
               <Td>{incomplete ? '확인 필요' : formatQuantity(row.todayOutbound)}</Td><Td>{totalDetails && row.inventoryKnown === false ? '확인 필요' : formatQuantity(row.currentStock)}</Td><Td className={!incomplete && (!totalDetails || row.inventoryKnown !== false) && row.stockAfterOutbound <= 0 ? 'font-semibold text-red-600' : ''}>{incomplete || (totalDetails && row.inventoryKnown === false) ? '확인 필요' : <>{formatQuantity(row.stockAfterOutbound)}{needsAverageReview(row) && <span className="block text-xs font-medium text-amber-700">평균 확인 필요</span>}</>}</Td><Td>{formatQuantity(row.averageDailyOutbound)}</Td><Td>{formatQuantity(row.monthOutbound)}</Td>
               <td className="whitespace-pre-line break-words px-0.5 py-2 [overflow-wrap:anywhere] sm:px-1">{sheetStatus === 'unavailable' ? <span className="text-amber-700">확인 불가</span> : row.outOfStock ? <span className="font-medium text-red-700">{row.outOfStock}</span> : null}</td>
@@ -113,7 +130,7 @@ export function ShortMeetingTable({ rows, sheetStatus, totalDetails }: { rows: S
   }
 
   return (
-    <Dialog.Root>
+    <Dialog.Root open={expanded} onOpenChange={setExpanded}>
     <section className="w-full min-w-0 rounded-lg border bg-card">
       <div className="flex flex-wrap items-end justify-between gap-3 border-b px-4 py-3">
         <div>
@@ -139,7 +156,7 @@ export function ShortMeetingTable({ rows, sheetStatus, totalDetails }: { rows: S
         </div>
         {filtered.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">{rows.length ? '검색 조건에 맞는 상품이 없습니다.' : '반영된 주문서에 표시할 상품이 없습니다.'}</p> : filtered.map((row) => (
           <article className="min-w-0 rounded-md border p-3" key={row.sku}>
-            <div data-no-translate className="break-words text-sm font-semibold [overflow-wrap:anywhere]">{row.productName}</div>
+            <div className="break-words text-sm font-semibold [overflow-wrap:anywhere]">{productName(row)}</div>
             <div data-no-translate className="mt-0.5 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{row.optionName} · {row.sku}</div>
             <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
               {totalDetails && <MobileField label="1차 출고수량">{roundQuantity(row, 'firstQuantity')}</MobileField>}
@@ -164,16 +181,17 @@ export function ShortMeetingTable({ rows, sheetStatus, totalDetails }: { rows: S
     </section>
     <Dialog.Portal>
       <Dialog.Backdrop className="fixed inset-0 z-[100] bg-black/40" />
-      <Dialog.Popup className="fixed inset-0 z-[101] flex h-[100dvh] w-screen flex-col bg-background text-foreground shadow-xl focus:outline-none">
+      <Dialog.Popup finalFocus={returnFocus} className="fixed inset-0 z-[101] flex h-[100dvh] w-screen flex-col bg-background text-foreground shadow-xl focus:outline-none">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
-          <div><Dialog.Title className="text-xl font-semibold">상품별 출고 현황 · 크게 보기</Dialog.Title><Dialog.Description className="mt-1 text-sm text-muted-foreground">{filtered.length.toLocaleString('ko-KR')}개 상품 · 열 제목을 눌러 정렬할 수 있습니다.</Dialog.Description></div>
+          <div><Dialog.Title className="text-xl font-semibold">{fullscreenTab === 'original' ? '주문서 원본' : '상품별 출고 현황'} · 크게 보기</Dialog.Title><Dialog.Description className="mt-1 text-sm text-muted-foreground">{fullscreenTab === 'original' ? '주문서 열 제목을 눌러 정렬할 수 있습니다.' : `${filtered.length.toLocaleString('ko-KR')}개 상품 · 열 제목을 눌러 정렬할 수 있습니다.`}</Dialog.Description></div>
           <Dialog.Close render={(props) => <button {...props} type="button" className="inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm font-medium hover:bg-muted"><X aria-hidden="true" className="size-4" />닫기</button>} />
         </div>
-        <div className="flex flex-wrap items-center gap-4 border-b px-4 py-3">
+        {onFullscreenTabChange && <div role="tablist" aria-label="크게 보기 탭" className="flex border-b px-4"><button id={`${fullscreenId}-products`} type="button" role="tab" aria-selected={fullscreenTab !== 'original'} aria-controls={`${fullscreenId}-products-panel`} tabIndex={fullscreenTab !== 'original' ? 0 : -1} onClick={() => onFullscreenTabChange('products')} onKeyDown={(event) => changeFullscreenTab(event, 'original')} className={`border-b-2 px-4 py-2 text-sm ${fullscreenTab !== 'original' ? 'border-primary font-semibold' : 'border-transparent'}`}>상품별 현황</button><button id={`${fullscreenId}-original`} type="button" role="tab" aria-selected={fullscreenTab === 'original'} aria-controls={`${fullscreenId}-original-panel`} tabIndex={fullscreenTab === 'original' ? 0 : -1} onClick={() => onFullscreenTabChange('original')} onKeyDown={(event) => changeFullscreenTab(event, 'products')} className={`border-b-2 px-4 py-2 text-sm ${fullscreenTab === 'original' ? 'border-primary font-semibold' : 'border-transparent'}`}>주문서 원본</button></div>}
+        {fullscreenTab !== 'original' ? <div id={`${fullscreenId}-products-panel`} role={onFullscreenTabChange ? 'tabpanel' : undefined} aria-labelledby={onFullscreenTabChange ? `${fullscreenId}-products` : undefined} className="flex min-h-0 flex-1 flex-col"><div className="flex flex-wrap items-center gap-4 border-b px-4 py-3">
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={riskOnly && !incomplete} disabled={incomplete} onChange={(event) => setRiskOnly(event.target.checked)} /> 재고 위험만 보기{incomplete ? <span className="text-xs text-muted-foreground">(두 차수 반영 후 가능)</span> : hasUnknownInventory && <span className="text-xs text-muted-foreground">(재고 확인 필요 포함)</span>}</label>
           <label className="flex items-center gap-2 rounded-md border bg-background px-3 py-2 text-sm"><Search className="size-4 text-muted-foreground" /><span className="sr-only">상품 검색</span><input className="w-48 bg-transparent outline-none" placeholder="품목코드, 상품명, 옵션 검색" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
         </div>
-        <div className="min-h-0 flex-1 overflow-auto">{productTable(true)}</div>
+        <div className="min-h-0 flex-1 overflow-auto">{productTable(true)}</div></div> : <div id={`${fullscreenId}-original-panel`} role="tabpanel" aria-labelledby={`${fullscreenId}-original`} className="flex min-h-0 flex-1 flex-col">{fullscreenOriginal}</div>}
       </Dialog.Popup>
     </Dialog.Portal>
     </Dialog.Root>

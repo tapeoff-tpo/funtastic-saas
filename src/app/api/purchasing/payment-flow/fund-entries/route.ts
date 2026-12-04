@@ -18,6 +18,7 @@ const bodySchema = z.object({
   remittance: z.object({
     receivedCny: z.number().min(0.01).max(1_000_000_000),
     feePercent: z.number().min(0).max(100),
+    netCny: z.number().positive().max(1_000_000_000).optional(),
     personalCny: z.number().nonnegative().max(1_000_000_000),
   }).strict().optional(),
   memo: z.string().trim().max(500).nullable().optional(),

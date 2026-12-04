@@ -536,7 +536,7 @@ export async function createPurchaseFundCredit(input: {
   occurredOn: string
   amountKrw?: number
   amountCny: number
-  remittance?: { receivedCny: number; feePercent: number; personalCny: number }
+  remittance?: { receivedCny: number; feePercent: number; personalCny: number; netCny?: number }
   memo?: string | null
 }) {
   await ensurePurchaseFundLedgerSchema()
@@ -549,10 +549,13 @@ export async function createPurchaseFundCredit(input: {
     throw new Error('입금액(원화)은 0원 이상이어야 합니다.')
   }
   const remittance = input.remittance && calculatePurchaseFundDeposit(
-    input.remittance.receivedCny, input.remittance.feePercent, input.remittance.personalCny,
+    input.remittance.receivedCny, input.remittance.feePercent, input.remittance.personalCny, input.remittance.netCny,
   )
   if (remittance && (input.entryType !== 'deposit' || amountKrw < 1)) {
     throw new Error('송금 내역의 보낸 원화를 확인해주세요.')
+  }
+  if (remittance && remittance.feeCny < 0) {
+    throw new Error('수수료 차감 후 입금액은 수수료 차감 전 금액 이하여야 합니다.')
   }
   const creditedCny = remittance?.creditedCny ?? input.amountCny
   if (!Number.isFinite(creditedCny) || creditedCny < 0.01) {

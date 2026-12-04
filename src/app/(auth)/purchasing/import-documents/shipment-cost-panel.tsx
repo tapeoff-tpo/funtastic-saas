@@ -31,7 +31,7 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
     const form = new FormData(formElement)
     try {
       const inputs = {
-        charges: Number(form.get('charges')), vat: Number(form.get('vat')), exchangeRate: SHIPMENT_PURCHASE_RATE_KRW,
+        charges: Number(form.get('charges')), vat: Number(form.get('vat')), exchangeRate: Number(form.get('rate')),
         prices: Object.fromEntries(Object.entries(prices).filter(([, amount]) => amount.trim()).map(([id, amount]) => [id, Number(amount)])),
       }
       const result = calculateShipmentCost(packing, inputs)
@@ -110,10 +110,11 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
           </label>
         )}
         <label className="grid gap-1 text-sm">상품 매입 고정환율 (원/CNY)
-          <input value={SHIPMENT_PURCHASE_RATE_KRW} readOnly className="rounded border bg-muted px-2 py-1.5" />
+          <input name="rate" type="number" min="0.000001" step="any" required defaultValue={SHIPMENT_PURCHASE_RATE_KRW}
+            className="rounded border bg-background px-2 py-1.5" />
         </label>
       </div>
-      <p className="text-sm text-muted-foreground">상품 매입액에는 구매대행 수수료 {SHIPMENT_PURCHASE_FEE_PERCENT}%가 포함됩니다.</p>
+      <p className="text-sm text-muted-foreground">개당 원가 = 상품 매입단가(위안) × 입력 환율 × 1.{String(SHIPMENT_PURCHASE_FEE_PERCENT).padStart(2, '0')} + 개당 배분 부대비용</p>
       <button type="submit" className="rounded bg-primary px-3 py-2 text-sm text-primary-foreground">원가 미리 계산</button>
     </form>
     {error && <p role="alert" className="text-sm text-red-700">{error}</p>}

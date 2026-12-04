@@ -35,10 +35,11 @@ export function PurchaseFundLedgerPanel({
   const [occurredOn, setOccurredOn] = useState(todayKst())
   const [amountKrw, setAmountKrw] = useState('')
   const [amountCny, setAmountCny] = useState('')
-  const [feePercent, setFeePercent] = useState('3')
+  const [netCny, setNetCny] = useState('')
   const [personalCny, setPersonalCny] = useState('')
   const remittance = agencyOnly ? calculatePurchaseFundDeposit(
-    parseFormattedNumber(amountCny), Number(feePercent), parseFormattedNumber(personalCny),
+    parseFormattedNumber(amountCny), 0, parseFormattedNumber(personalCny),
+    netCny ? parseFormattedNumber(netCny) : undefined,
   ) : null
   const [memo, setMemo] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -51,7 +52,7 @@ export function PurchaseFundLedgerPanel({
     setOccurredOn(todayKst())
     setAmountKrw('')
     setAmountCny('')
-    setFeePercent('3')
+    setNetCny('')
     setPersonalCny('')
     setMemo('')
     setError(null)
@@ -63,6 +64,10 @@ export function PurchaseFundLedgerPanel({
     const parsedCny = remittance?.creditedCny ?? parseFormattedNumber(amountCny)
     if (!Number.isFinite(parsedKrw) || parsedKrw < (remittance ? 1 : 0)) {
       setError('입금액(원화)을 올바르게 입력해주세요.')
+      return
+    }
+    if (remittance && remittance.feeCny < 0) {
+      setError('수수료 차감 후 입금액은 수수료 차감 전 금액 이하여야 합니다.')
       return
     }
     if (!Number.isFinite(parsedCny) || parsedCny <= 0) {
@@ -84,6 +89,7 @@ export function PurchaseFundLedgerPanel({
             receivedCny: remittance.receivedCny,
             feePercent: remittance.feePercent,
             personalCny: remittance.personalCny,
+            netCny: netCny ? remittance.netCny : undefined,
           } }),
           memo: memo.trim() || null,
         }),
@@ -203,16 +209,16 @@ export function PurchaseFundLedgerPanel({
                   </div>
                 </div>
                 {remittance && <div className="grid grid-cols-2 gap-3">
-                  <label className="grid gap-1.5 text-sm">구매대행 수수료 (%)
-                    <Input type="number" min="0" max="100" step="0.01" required value={feePercent}
-                      onChange={(event) => setFeePercent(event.target.value)} disabled={isPending} />
-                  </label>
                   <label className="grid gap-1.5 text-sm">개인 제외액 (위안)
                     <Input inputMode="decimal" value={personalCny} placeholder="0"
                       onChange={(event) => setPersonalCny(formatDecimalInput(event.target.value))} disabled={isPending} />
                   </label>
+                  <label className="grid gap-1.5 text-sm">수수료 차감 후 실제 입금액 (위안) *
+                    <Input inputMode="decimal" value={netCny} placeholder="0" required
+                      onChange={(event) => setNetCny(formatDecimalInput(event.target.value))} disabled={isPending} />
+                  </label>
                   <p className="col-span-2 text-sm text-muted-foreground">
-                    수수료 {formatCny(remittance.feeCny)} 元 · 현지 계좌 입금액 <strong>{formatCny(remittance.creditedCny)} 元</strong>
+                    {netCny && <>수수료 {formatCny(remittance.feeCny)} 元 · 개인 제외 후 입금액 <strong>{formatCny(remittance.creditedCny)} 元</strong></>}
                   </p>
                 </div>}
                 <div className="space-y-1.5">
@@ -254,7 +260,7 @@ export function PurchaseFundLedgerPanel({
       {entries.length ? <div className="overflow-x-auto">
         <table className="w-full whitespace-nowrap text-sm">
           <thead className="bg-muted text-left"><tr>
-            {['입금일', '보낸 원화', '받은 위안화', '구매대행 수수료', '개인 제외액', '현지 계좌 입금액', '메모', '관리'].map((label) =>
+            {['입금일', '보낸 원화', '받은 위안화', '구매대행 수수료', '수수료 차감 후 입금액', '개인 제외액', '개인 제외 후 입금액', '메모', '관리'].map((label) =>
               <th key={label} className="px-3 py-2 font-medium">{label}</th>)}
           </tr></thead>
           <tbody>{entries.map((entry) => <tr key={entry.id} className="border-b last:border-0">
@@ -262,6 +268,7 @@ export function PurchaseFundLedgerPanel({
             <td className="px-3 py-2">{entry.amountKrw.toLocaleString('ko-KR')}원</td>
             <td className="px-3 py-2">{formatCny(entry.receivedCny)} 元</td>
             <td className="px-3 py-2">{formatCny(entry.feeCny)} 元 ({entry.feePercent}%)</td>
+            <td className="px-3 py-2">{formatCny(entry.receivedCny - entry.feeCny)} 元</td>
             <td className="px-3 py-2">{formatCny(entry.personalCny)} 元</td>
             <td className="px-3 py-2 font-medium">{entry.creditedCny === null ? '—' : formatCny(entry.creditedCny) + ' 元'}</td>
             <td className="px-3 py-2">{entry.memo}</td>

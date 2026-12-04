@@ -44,12 +44,14 @@ const previewSchema = schema.extend({
   boxes: z.record(z.string().uuid(), z.object({ grossWeightKg: z.number().finite().positive().max(1000000).nullable(), cbm: z.number().finite().positive().max(10000).nullable() })),
 })
 const costSchema = z.object({
+  expectedConfirmedAt: z.string().trim().min(1).max(64).optional(),
   snapshot: z.string().length(64),
   bl: text,
   date,
   inputs: z.object({
     charges: z.number().int().nonnegative(), vat: z.number().int().nonnegative(),
     exchangeRate: z.number().finite().positive(),
+    billedCbm: z.number().finite().positive().nullable().optional(),
     prices: z.record(z.string().uuid(), z.number().nonnegative()),
   }),
 })
@@ -157,7 +159,11 @@ export async function POST(request: Request, context: Context) {
       const result = calculateShipmentCost(loaded.detail, cost.data.inputs)
       const { shipmentId } = await context.params
       const saved = await confirmShipmentCost({ ...cost.data, userId: loaded.userId, shipmentId, actorId: loaded.requestedByUserId, result })
-      if (!saved) return NextResponse.json({ error: '이미 원가를 확정한 출고 회차입니다.' }, { status: 409 })
+      if (!saved) return NextResponse.json({
+        error: cost.data.expectedConfirmedAt
+          ? '확정 원가가 다른 곳에서 변경되었습니다. 회차를 다시 열어 최신 원가를 확인해주세요.'
+          : '이미 원가를 확정한 출고 회차입니다.',
+      }, { status: 409 })
       revalidatePath('/costs')
       revalidatePath('/purchasing/shipment-costs')
       return NextResponse.json({ saved: true })

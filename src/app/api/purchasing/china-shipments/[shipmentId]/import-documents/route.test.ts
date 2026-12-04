@@ -90,6 +90,28 @@ describe('import document export route', () => {
     expect(mocks.lots).toHaveBeenCalledTimes(1)
   })
 
+  it('forwards the confirmation version and rejects a stale edit', async () => {
+    mocks.access.mockResolvedValue({ superAdmin: false, allowedMenus: ['/purchasing/shipment-costs'] })
+    const url = 'http://localhost/documents?mode=cost'
+    const snapshot = (await (await GET(new Request(url), context())).json()).snapshot
+    const expectedConfirmedAt = '2026-12-04 06:00:00.123456+00'
+    mocks.calculate.mockReturnValue({ rows: [] })
+    mocks.confirm.mockResolvedValue(false)
+    const response = await POST(new Request(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        intent: 'confirm-cost', snapshot, expectedConfirmedAt, bl: 'EDIT', date: '2026-12-04',
+        inputs: { charges: 1000, vat: 100, exchangeRate: 205, billedCbm: 14.55, prices: {} },
+      }),
+    }), context())
+    expect(response.status).toBe(409)
+    expect((await response.json()).error).toContain('다른 곳에서 변경')
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      expectedConfirmedAt, inputs: expect.objectContaining({ billedCbm: 14.55 }),
+    }))
+  })
+
   it('recalculates on the server and records the confirmed cost under the workspace owner', async () => {
     const snapshot = (await (await GET(new Request('http://localhost'), context())).json()).snapshot
     const inputs = { charges: 2538506, vat: 1136460, exchangeRate: 207.5, prices: {} }

@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation'
 import { useRef, useState } from 'react'
 import { calculateShipmentCost, SHIPMENT_PURCHASE_FEE_PERCENT, SHIPMENT_PURCHASE_RATE_KRW } from '@/lib/purchasing/shipment-cost'
-import type { ShipmentCostHistoryRow } from '@/lib/purchasing/shipment-cost-store'
+import type { ShipmentCostEdit, ShipmentCostHistoryRow } from '@/lib/purchasing/shipment-cost-store'
 import type { ImportDocumentDetail } from '@/lib/purchasing/china-import-document'
 
 type Invoice = { invoiceNo: string; bl: string; date: string; charges: number; vat: number; billedCbm: number; customsRate: number | null }
@@ -23,19 +23,20 @@ function CostDifference({ current, reference }: { current: number; reference: nu
   </span>
 }
 
-export function ShipmentCostPanel({ packing, prices, url, snapshot, comparison, shipmentId }: {
+export function ShipmentCostPanel({ packing, prices, url, snapshot, comparison, shipmentId, costEdit }: {
   url: string
   shipmentId: string
   snapshot: string
   packing: ImportDocumentDetail
   prices: Record<string, string>
   comparison?: ShipmentCostComparison
+  costEdit?: ShipmentCostEdit
 }) {
   const router = useRouter()
   const costForm = useRef<HTMLFormElement>(null)
   const [invoice, setInvoice] = useState<Invoice | null>(null)
-  const [bl, setBl] = useState('')
-  const [date, setDate] = useState('')
+  const [bl, setBl] = useState(costEdit?.bl ?? '')
+  const [date, setDate] = useState(costEdit?.date ?? '')
   const [uploading, setUploading] = useState(false)
   const [preview, setPreview] = useState<{ result: ReturnType<typeof calculateShipmentCost>; inputs: Parameters<typeof calculateShipmentCost>[1]; prices: string; billedCbm: number | null }>()
   const priceSnapshot = JSON.stringify(prices)
@@ -132,11 +133,11 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot, comparison, 
       <div className="grid gap-3 sm:grid-cols-4">
         {([['charges', '운송사 총 청구액 (원)', '1'], ['vat', '공제 부가세 (원)', '1'], ['billedCbm', '인보이스 청구 CBM', 'any']] as const).map(([name, label, step]) =>
           <label key={name} className="grid gap-1 text-sm">{label}
-            <input name={name} type="number" required={name !== 'billedCbm'} min={name === 'billedCbm' ? '0.0001' : '0'} step={step} className="rounded border bg-background px-2 py-1.5" />
+            <input name={name} type="number" required={name !== 'billedCbm'} min={name === 'billedCbm' ? '0.0001' : '0'} step={step} defaultValue={costEdit?.inputs[name] ?? undefined} className="rounded border bg-background px-2 py-1.5" />
           </label>
         )}
         <label className="grid gap-1 text-sm">상품 매입 고정환율 (원/CNY)
-          <input name="rate" type="number" min="0.000001" step="any" required defaultValue={SHIPMENT_PURCHASE_RATE_KRW}
+          <input name="rate" type="number" min="0.000001" step="any" required defaultValue={costEdit?.inputs.exchangeRate ?? SHIPMENT_PURCHASE_RATE_KRW}
             className="rounded border bg-background px-2 py-1.5" />
         </label>
       </div>
@@ -192,7 +193,11 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot, comparison, 
             const response = await fetch(url, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ intent: 'confirm-cost', snapshot, bl, date, inputs: preview.inputs }),
+              body: JSON.stringify({
+                intent: 'confirm-cost', snapshot, bl, date,
+                expectedConfirmedAt: costEdit?.confirmedAt,
+                inputs: { ...preview.inputs, billedCbm: preview.billedCbm },
+              }),
             })
             if (!response.ok) throw new Error((await response.json()).error || '회차 원가를 저장하지 못했습니다.')
             setSaved(true)
@@ -203,7 +208,7 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot, comparison, 
             setSaving(false)
           }
         }}>
-          <button type="submit" disabled={saving || uploading} className="rounded bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50">회차 원가 확정</button>
+          <button type="submit" disabled={saving || uploading} className="rounded bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50">{costEdit ? '수정한 원가 다시 확정' : '회차 원가 확정'}</button>
         </form>}
 
     </>}

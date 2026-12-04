@@ -5,6 +5,7 @@ import { Download, Save } from 'lucide-react'
 import { ShipmentCostPanel, type ShipmentCostComparison } from './shipment-cost-panel'
 import { importDocumentProductCode, type ImportDocumentDraft } from '@/lib/purchasing/china-import-editing'
 import type { ImportDocumentDetail, prepareImportDocument } from '@/lib/purchasing/china-import-document'
+import type { ShipmentCostEdit } from '@/lib/purchasing/shipment-cost-store'
 import { calculateChinaOutboundBoxCbm } from '@/lib/purchasing/china-outbound-dimensions'
 
 type PreparedDocument = ReturnType<typeof prepareImportDocument>
@@ -18,7 +19,7 @@ const ImportDocumentTable = memo(function ImportDocumentTable({ html, zoom }: { 
   return <div style={{ zoom, fontFamily: 'Dotum, Arial, sans-serif' }} dangerouslySetInnerHTML={{ __html: html.slice(html.indexOf('<table'), html.lastIndexOf('</table>') + 8) }} />
 })
 
-export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'document' }: { shipmentId: string; onDirtyChange?: (dirty: boolean) => void; mode?: 'document' | 'cost' }) {
+export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'document', costEdit }: { shipmentId: string; onDirtyChange?: (dirty: boolean) => void; mode?: 'document' | 'cost'; costEdit?: ShipmentCostEdit }) {
   const [merges, setMerges] = useState<Array<{ source: string; target: string }>>([])
   const [mergeChoice, setMergeChoice] = useState<{ source: string; target: string } | null>(null)
   const dragProduct = useRef<string | null>(null)
@@ -87,7 +88,7 @@ export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'docume
       if (saved) setSettings((current) => ({ ...current, ...Object.fromEntries(Object.entries(saved).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) }))
       setItems(Object.fromEntries(next.items.map((item) => {
         const override = saved?.items[item.id]
-        const price = mode !== 'cost' && override ? override.unitPriceCny : item.unitPriceCny
+        const price = mode !== 'cost' && override ? override.unitPriceCny : costEdit?.inputs.prices[item.id] ?? item.unitPriceCny
         return [item.id, { englishName: override?.englishName ?? item.englishName, hsCode: override?.hsCode ?? item.hsCode, unitPriceCny: price == null ? '' : String(price) }]
       })))
       setBoxes(Object.fromEntries(next.boxes.map((box) => {
@@ -104,7 +105,7 @@ export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'docume
     } finally {
       if (!signal?.aborted) setBusy(false)
     }
-  }, [url, onDirtyChange, mode])
+  }, [url, onDirtyChange, mode, costEdit])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -244,7 +245,7 @@ export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'docume
 
       </section>}
     </section>}
-    {mode === 'cost' && data?.costPacking && <ShipmentCostPanel key={data.snapshot} shipmentId={shipmentId} packing={data.costPacking} url={url} snapshot={data.snapshot} comparison={data.costComparison}
+    {mode === 'cost' && data?.costPacking && <ShipmentCostPanel key={data.snapshot} shipmentId={shipmentId} packing={data.costPacking} url={url} snapshot={data.snapshot} comparison={data.costComparison} costEdit={costEdit}
       prices={Object.fromEntries(Object.entries(items).map(([id, value]) => [id, value.unitPriceCny]))} />}
     {mode === 'cost' && <section aria-label="회차 원가 상품 단가" className="space-y-3 rounded-lg border bg-background p-4">
       {busy && !data && <p>회차 원가 정보를 불러오는 중…</p>}

@@ -3,6 +3,8 @@ import { sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import type { calculateShipmentCost } from './shipment-cost'
 
+type ShipmentCostInputs = Parameters<typeof calculateShipmentCost>[1] & { billedCbm?: number | null }
+
 export async function confirmShipmentCost(entry: {
   userId: string
   shipmentId: string
@@ -10,7 +12,8 @@ export async function confirmShipmentCost(entry: {
   bl: string
   date: string
   snapshot: string
-  inputs: Parameters<typeof calculateShipmentCost>[1]
+  expectedConfirmedAt?: string
+  inputs: ShipmentCostInputs
   result: ReturnType<typeof calculateShipmentCost>
 }) {
   return db.transaction(async (tx) => {
@@ -24,6 +27,18 @@ export async function confirmShipmentCost(entry: {
         PRIMARY KEY (user_id, shipment_id)
       )
     `)
+    if (entry.expectedConfirmedAt) {
+      const updated = await tx.execute(sql`
+        UPDATE shipment_landed_costs
+        SET actor_id = ${entry.actorId}, bl = ${entry.bl}, cost_date = ${entry.date},
+          snapshot = ${entry.snapshot}, inputs = ${JSON.stringify(entry.inputs)}::jsonb,
+          result = ${JSON.stringify(entry.result)}::jsonb, confirmed_at = clock_timestamp()
+        WHERE user_id = ${entry.userId} AND shipment_id = ${entry.shipmentId}
+          AND confirmed_at::text = ${entry.expectedConfirmedAt}
+        RETURNING shipment_id
+      `)
+      return updated.length > 0
+    }
     const inserted = await tx.execute(sql`
       INSERT INTO shipment_landed_costs (user_id, shipment_id, actor_id, bl, cost_date, snapshot, inputs, result)
       VALUES (${entry.userId}, ${entry.shipmentId}, ${entry.actorId}, ${entry.bl}, ${entry.date},
@@ -34,11 +49,14 @@ export async function confirmShipmentCost(entry: {
   })
 }
 
-type ConfirmedShipmentCost = {
+export type ShipmentCostEdit = {
   bl: string
   date: string
   confirmedAt: string
-  inputs: Parameters<typeof calculateShipmentCost>[1]
+  inputs: ShipmentCostInputs
+}
+
+type ConfirmedShipmentCost = ShipmentCostEdit & {
   result: ReturnType<typeof calculateShipmentCost>
   purchasePricesCny: Record<string, number>
 }
@@ -46,6 +64,14 @@ type ConfirmedShipmentCost = {
 async function hasShipmentCostsTable() {
   const [state] = await db.execute<{ exists: boolean }>(sql`SELECT to_regclass('shipment_landed_costs') IS NOT NULL AS exists`)
   return Boolean(state?.exists)
+}
+
+export async function listConfirmedShipmentCostIds(userId: string) {
+  if (!await hasShipmentCostsTable()) return []
+  const rows = await db.execute<{ shipmentId: string }>(sql`
+    SELECT shipment_id AS "shipmentId" FROM shipment_landed_costs WHERE user_id = ${userId}
+  `)
+  return rows.map(({ shipmentId }) => shipmentId)
 }
 
 export async function getConfirmedShipmentCost(userId: string, shipmentId: string) {

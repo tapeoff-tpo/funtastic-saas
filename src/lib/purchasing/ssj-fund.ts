@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { calculatePurchaseCosts } from './purchase-costs'
-import { calculateSsjDirectDeposit, calculateSsjRemittance, type SsjDepositConversion } from './ssj-remittance'
+import { calculateSsjDirectDeposit, calculateSsjRemittance, splitSsjDirectDeposit, type SsjDepositConversion } from './ssj-remittance'
 
 type Executor = Pick<typeof db, 'execute'>
 type Kind = 'opening' | 'advance' | 'remittance'
@@ -42,6 +42,11 @@ type DebitRow = {
   occurred_on: string
   created_at: string
   details: { lines?: DebitLine[] } | null
+}
+
+function outstandingAdvanceCents(events: EventRow[]) {
+  return events.reduce((sum, event) =>
+    sum + (event.kind === 'remittance' ? -1 : 1) * Number(event.debt_cents), 0)
 }
 
 const cents = (amount: number) => Math.round(amount * 100)
@@ -183,8 +188,7 @@ export async function getSsjFundData(userId: string) {
     asOf: dayInKorea(new Date().toISOString()),
     balanceCents: opening
       ? events.reduce((sum, event) => sum + Number(event.account_cents), 0) - debitCents : null,
-    debtCents: opening ? events.reduce((sum, event) =>
-      sum + (event.kind === 'remittance' ? -1 : 1) * Number(event.debt_cents), 0) : null,
+    debtCents: opening ? outstandingAdvanceCents(events) : null,
     unknownDebits,
     pending: pending.map((row) => ({
       key: rowKey(row), name: row.product_name, code: row.purchase_management_code,
@@ -225,9 +229,11 @@ export async function addSsjFundEvent(input: {
     if (input.kind === 'remittance' && (!conversion || conversion.netCents <= 0)) {
       throw new Error('계정에 반영할 입금액을 확인해 주세요.')
     }
-    const account = conversion?.netCents ?? cents(input.amount)
+    const repayment = conversion && 'currency' in conversion
+      ? splitSsjDirectDeposit(conversion.netCents, outstandingAdvanceCents(events)) : null
+    const account = repayment?.accountCents ?? conversion?.netCents ?? cents(input.amount)
     const debt = input.kind === 'opening' ? cents(input.openingDebt ?? 0)
-      : input.kind === 'advance' ? account : 0
+      : input.kind === 'advance' ? account : repayment?.repaidCents ?? 0
     const openingKeys = input.kind === 'opening' ? pendingPurchases(await loadPurchases(tx, input.userId)).map(rowKey) : []
     await tx.execute(sql`
       INSERT INTO public.ssj_fund_events (

@@ -21,3 +21,8 @@ export function calculateSsjDirectDeposit(amountCny: number, feePercent: number)
 }
 
 export type SsjDepositConversion = SsjRemittance | NonNullable<ReturnType<typeof calculateSsjDirectDeposit>>
+
+export function splitSsjDirectDeposit(netCents: number, outstandingAdvanceCents: number) {
+  const repaidCents = Math.min(netCents, Math.max(0, outstandingAdvanceCents))
+  return { repaidCents, accountCents: netCents - repaidCents }
+}

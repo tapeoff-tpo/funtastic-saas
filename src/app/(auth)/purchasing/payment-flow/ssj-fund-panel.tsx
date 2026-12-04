@@ -5,7 +5,7 @@ import { Dialog } from '@base-ui/react/dialog'
 import type { CnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { calculateAppliedPurchaseExchangeRateKrw } from '@/lib/purchasing/purchase-costs'
 import type { SsjFundData } from '@/lib/purchasing/ssj-fund'
-import { calculateSsjDirectDeposit, calculateSsjRemittance } from '@/lib/purchasing/ssj-remittance'
+import { calculateSsjDirectDeposit, calculateSsjRemittance, splitSsjDirectDeposit } from '@/lib/purchasing/ssj-remittance'
 import { deleteSsjFundEvent, recheckSsjFundDebits, saveSsjFundEvent } from './ssj-fund-actions'
 
 const yuan = (cents: number) => (cents / 100).toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' 元'
@@ -86,8 +86,8 @@ function UnpaidBalance({ pending, unpaid }: {
   )
 }
 
-function EventForm({ referenceRate, opening = false, unavailable = false }: {
-  referenceRate: number; opening?: boolean; unavailable?: boolean
+function EventForm({ referenceRate, opening = false, unavailable = false, outstandingAdvanceCents = 0 }: {
+  referenceRate: number; opening?: boolean; unavailable?: boolean; outstandingAdvanceCents?: number
 }) {
   const [kind, setKind] = useState('advance')
   const [remittanceAmount, setRemittanceAmount] = useState('')
@@ -105,6 +105,8 @@ function EventForm({ referenceRate, opening = false, unavailable = false }: {
     ? isDirectDeposit ? calculateSsjDirectDeposit(Number(remittanceAmount), Number(feePercent))
       : calculateSsjRemittance(Number(remittanceAmount), referenceRate, Number(feePercent))
     : null
+  const repayment = isDirectDeposit && conversion
+    ? splitSsjDirectDeposit(conversion.netCents, outstandingAdvanceCents) : null
   return (
     <form action={action} onSubmit={() => {
       const field = eventId.current
@@ -147,7 +149,10 @@ function EventForm({ referenceRate, opening = false, unavailable = false }: {
               {!isDirectDeposit && <><dt>적용환율</dt><dd className="text-right">{appliedRate === null ? '—' : `${appliedRate.toLocaleString('ko-KR', { maximumFractionDigits: 4 })}원/元`}</dd></>}
               <dt>수수료 차감 전</dt><dd className="text-right">{conversion ? yuan(conversion.grossCents) : '—'}</dd>
               <dt>수수료</dt><dd className="text-right">{conversion ? yuan(conversion.feeCents) : '—'}</dd>
-              <dt className="font-semibold">계정 입금액</dt><dd className="text-right font-semibold">{conversion ? yuan(conversion.netCents) : '—'}</dd>
+              {isDirectDeposit && <><dt>선충전금 상환액</dt><dd className="text-right">{repayment ? yuan(repayment.repaidCents) : '—'}</dd></>}
+              <dt className="font-semibold">계정 입금액</dt><dd className="text-right font-semibold">
+                {conversion ? yuan(repayment?.accountCents ?? conversion.netCents) : '—'}
+              </dd>
             </dl>
           </>
         ) : (
@@ -233,7 +238,7 @@ export function SsjFundPanel({ data, rate, canManage }: {
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="space-y-3 rounded-lg border p-4">
           <h2 className="text-base font-medium">SSJ 선충전·송금 기록</h2>
-          <EventForm referenceRate={rate.rate} unavailable={!data.openingAt} />
+          <EventForm referenceRate={rate.rate} unavailable={!data.openingAt} outstandingAdvanceCents={data.debtCents ?? 0} />
           {!data.openingAt && <p className="text-xs text-muted-foreground">
             마감 잔액 설정을 마치면 거래를 등록할 수 있어요.
           </p>}

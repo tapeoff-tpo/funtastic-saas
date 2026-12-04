@@ -46,18 +46,29 @@ beforeAll(async () => {
 
 afterAll(async () => memory.client.close())
 
-it('credits the net CNY deposit and reports the transferred amount and fee separately', async () => {
+it('uses net CNY deposits to repay advances first and credits only the remainder', async () => {
   const userId = event('81')
   await addSsjFundEvent({ ...actor, userId, eventId: event('82'), kind: 'opening', amount: 100,
     openingDebt: 50, openingAt: '2026-11-30T17:30:00+09:00' })
   const input = { ...actor, userId, eventId: event('83'), kind: 'remittance' as const, amount: 10_000,
     remittance: { currency: 'CNY' as const, feePercent: 1.5 } }
+  const partial = { ...input, eventId: event('84'), amount: 20 }
+  await addSsjFundEvent(partial)
+  const afterPartial = await getSsjFundData(userId)
+  expect(afterPartial).toMatchObject({ balanceCents: 10_000, debtCents: 3_030 })
+  expect(afterPartial.events.find(({ id }) => id === partial.eventId)).toMatchObject({ accountCents: 0, debtCents: 1_970 })
+
   await addSsjFundEvent(input)
   await addSsjFundEvent(input)
   const data = await getSsjFundData(userId)
-  expect(data).toMatchObject({ balanceCents: 995_000, debtCents: 5_000 })
-  expect(data.monthlyFunding[0]).toMatchObject({ directGrossCents: 1_000_000, directFeeCents: 15_000, remittanceKrw: 0 })
-  expect(data.events.find(({ id }) => id === input.eventId)).toMatchObject({ accountCents: 985_000 })
+  expect(data).toMatchObject({ balanceCents: 991_970, debtCents: 0 })
+  expect(data.monthlyFunding[0]).toMatchObject({ directGrossCents: 1_002_000, directFeeCents: 15_030, remittanceKrw: 0 })
+  expect(data.events.find(({ id }) => id === input.eventId)).toMatchObject({ accountCents: 981_970, debtCents: 3_030 })
+
+  await addSsjFundEvent({ ...partial, eventId: event('85') })
+  expect(await getSsjFundData(userId)).toMatchObject({ balanceCents: 993_940, debtCents: 0 })
+  await voidSsjFundEvent({ ...actor, userId, eventId: input.eventId })
+  expect(await getSsjFundData(userId)).toMatchObject({ balanceCents: 11_970, debtCents: 3_030 })
 })
 
 it('voids only orphaned, unpriced purchase debits and retains the audit record', async () => {

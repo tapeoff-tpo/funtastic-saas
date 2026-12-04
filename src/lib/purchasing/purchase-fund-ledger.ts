@@ -57,6 +57,17 @@ export type PurchaseFundDebitSnapshot = {
 
 export type PurchaseFundLedgerData = {
   monthly: FundMonth[]
+  agencyRemittances?: Array<{
+    id: string
+    occurredOn: string
+    amountKrw: number
+    creditedCny: number | null
+    receivedCny: number
+    feePercent: number
+    feeCny: number
+    personalCny: number
+    memo: string | null
+  }>
   requestReviewItems?: Array<{ id: string; occurredOn: string; sku: string; productName: string; reason: string }>
   missingDebitItems?: Array<{
     id: string
@@ -595,7 +606,7 @@ export async function getPurchaseFundLedgerData(
   fallbackExchangeRateKrw = 0,
 ): Promise<PurchaseFundLedgerData> {
   await ensurePurchaseFundLedgerSchema()
-  const rows = await db
+  const ledgerRows = await db
     .select({
       id: purchaseFundEntries.id,
       entryType: purchaseFundEntries.entryType,
@@ -619,6 +630,21 @@ export async function getPurchaseFundLedgerData(
       asc(purchaseFundEntries.createdAt),
       asc(purchaseFundEntries.id),
     )
+  const rows = ledgerRows.filter((row) => row.entryType !== 'deposit' || !row.details?.remittance)
+  const agencyRemittances = ledgerRows.flatMap((row) => {
+    const remittance = row.details?.remittance
+    if (row.entryType !== 'deposit' || !remittance || typeof remittance !== 'object'
+      || !('receivedCny' in remittance) || typeof remittance.receivedCny !== 'number'
+      || !('feePercent' in remittance) || typeof remittance.feePercent !== 'number'
+      || !('feeCny' in remittance) || typeof remittance.feeCny !== 'number'
+      || !('personalCny' in remittance) || typeof remittance.personalCny !== 'number') return []
+    return [{
+      id: row.id, occurredOn: row.occurredOn, amountKrw: numericValue(row.amountKrw),
+      creditedCny: nullableNumericValue(row.amountCny), receivedCny: remittance.receivedCny,
+      feePercent: remittance.feePercent, feeCny: remittance.feeCny, personalCny: remittance.personalCny,
+      memo: row.memo,
+    }]
+  }).sort((a, b) => b.occurredOn.localeCompare(a.occurredOn) || b.id.localeCompare(a.id))
   // The newest opening balance starts a fresh accounting period. This lets a
   // workspace begin with its actual balance today without old source rows
   // being deducted a second time. Created order is intentional: a late raw
@@ -762,6 +788,7 @@ export async function getPurchaseFundLedgerData(
       missingCnyDepositCount,
       missingCostOrderCount,
     },
+    agencyRemittances,
     entries: timeline.slice(-Math.max(1, limit)).reverse(),
   }
 }
@@ -893,10 +920,6 @@ function ledgerEntryDetail(row: {
   details: Record<string, unknown>
 }) {
   if (row.entryType !== 'purchase_debit') {
-    const remittance = row.details.remittance
-    if (remittance && typeof remittance === 'object' && 'receivedCny' in remittance && 'feeCny' in remittance && 'personalCny' in remittance) {
-      return [row.memo?.trim(), `받은 위안화 ${remittance.receivedCny} · 수수료 ${remittance.feeCny} · 개인 제외 ${remittance.personalCny} CNY`].filter(Boolean).join(' · ')
-    }
     return row.memo?.trim() || (row.entryType === 'opening_balance' ? '기초잔액' : '입금')
   }
   const productSummary = rawString(row.details.productSummary)

@@ -52,6 +52,7 @@ export default async function PurchasePaymentFlowPage() {
         </Link>
       </header>
 
+      <PurchaseFundLedgerPanel data={fundLedger} exchangeRateReference={exchangeRateReference} agencyOnly />
       <SsjFundPanel data={ssjFund} rate={exchangeRateReference} canOpen={Boolean(access?.superAdmin)}
         rawRankings={rawRankings} />
       <details className="space-y-3 rounded-lg border p-4">

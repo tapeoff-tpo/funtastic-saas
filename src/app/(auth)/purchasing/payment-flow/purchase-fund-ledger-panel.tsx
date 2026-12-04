@@ -22,10 +22,12 @@ export function PurchaseFundLedgerPanel({
   data,
   exchangeRateReference,
   previewOnly = false,
+  agencyOnly = false,
 }: {
   data: PurchaseFundLedgerData
   exchangeRateReference: CnyKrwReferenceRate
   previewOnly?: boolean
+  agencyOnly?: boolean
 }) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
@@ -35,7 +37,7 @@ export function PurchaseFundLedgerPanel({
   const [amountCny, setAmountCny] = useState('')
   const [feePercent, setFeePercent] = useState('3')
   const [personalCny, setPersonalCny] = useState('')
-  const remittance = entryType === 'deposit' ? calculatePurchaseFundDeposit(
+  const remittance = agencyOnly ? calculatePurchaseFundDeposit(
     parseFormattedNumber(amountCny), Number(feePercent), parseFormattedNumber(personalCny),
   ) : null
   const [memo, setMemo] = useState('')
@@ -94,13 +96,13 @@ export function PurchaseFundLedgerPanel({
 
       setOpen(false)
       resetForm()
-      toast.success(entryType === 'opening_balance' ? '기초잔액을 저장했습니다.' : '입금 내역을 저장했습니다.')
+      toast.success(agencyOnly ? '송금 내역을 저장했습니다.' : entryType === 'opening_balance' ? '기초잔액을 저장했습니다.' : '입금 내역을 저장했습니다.')
       router.refresh()
     })
   }
 
   function voidEntry(id: string) {
-    if (!window.confirm('이 입금 내역을 취소할까요? 잔액에서도 제외됩니다.')) return
+    if (!window.confirm(agencyOnly ? '이 송금 내역을 취소할까요?' : '이 입금 내역을 취소할까요? 잔액에서도 제외됩니다.')) return
     startTransition(async () => {
       const response = await fetch(`/api/purchasing/payment-flow/fund-entries/${id}`, {
         method: 'DELETE',
@@ -110,24 +112,12 @@ export function PurchaseFundLedgerPanel({
         toast.error(body.error ?? '입금 내역을 취소하지 못했습니다.')
         return
       }
-      toast.success('입금 내역을 취소했습니다.')
+      toast.success(agencyOnly ? '송금 내역을 취소했습니다.' : '입금 내역을 취소했습니다.')
       router.refresh()
     })
   }
 
-  return (
-    <section className="space-y-4 rounded-lg border bg-background p-4" aria-label="발주금액 및 입금 잔액 현황">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h2 className="flex items-center gap-2 text-base font-semibold">
-            <WalletCards className="size-4" />
-            발주금액 · 입금/잔액 현황
-          </h2>
-          <p className="mt-1 text-xs text-muted-foreground">
-            입금은 직접 기록하며, 2026년 11월 1일 이후 발주 중 구매완료된 건부터 자동 차감됩니다. 발주요청 단계에서는 차감하지 않습니다.
-          </p>
-          <p className="mt-1 text-xs text-muted-foreground">이전 출고완료 내역은 발주 정보로 추정하며, 연결 정보가 없는 경우 금액이 중복될 수 있습니다.</p>
-        </div>
+  const creditDialog = (
         <Dialog.Root
           open={open}
           onOpenChange={(nextOpen) => {
@@ -139,20 +129,22 @@ export function PurchaseFundLedgerPanel({
             render={(props) => (
               <Button {...props} type="button" size="sm" disabled={previewOnly}>
                 <Plus />
-                입금내역 추가
+                {agencyOnly ? '송금내역 추가' : '입금내역 추가'}
               </Button>
             )}
           />
           <Dialog.Portal>
             <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/40" />
             <Dialog.Popup className="fixed left-1/2 top-1/2 z-50 w-[min(480px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-lg border bg-background p-5 shadow-xl">
-              <Dialog.Title className="text-base font-semibold">입금내역 추가</Dialog.Title>
+              <Dialog.Title className="text-base font-semibold">{agencyOnly ? '구매대행 송금 등록' : '입금내역 추가'}</Dialog.Title>
               <Dialog.Description className="mt-1 text-sm text-muted-foreground">
-                실제 입금액을 기록합니다. 기초잔액은 선택한 날짜 이전 내역을 계산에서 제외하고 그날 잔액부터 새로 시작합니다.
+                {agencyOnly
+                  ? '구매대행 수수료와 개인 제외액을 뺀 현지 계좌 입금액을 기록합니다.'
+                  : '실제 입금액을 기록합니다. 기초잔액을 등록하면 해당 잔액부터 새로 시작합니다.'}
               </Dialog.Description>
               <form onSubmit={submit} className="mt-4 space-y-4">
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <div className="space-y-1.5">
+                  {!agencyOnly && <div className="space-y-1.5">
                     <Label htmlFor="purchase-fund-entry-type">구분</Label>
                     <select
                       id="purchase-fund-entry-type"
@@ -164,7 +156,7 @@ export function PurchaseFundLedgerPanel({
                       <option value="deposit">입금</option>
                       <option value="opening_balance">기초잔액</option>
                     </select>
-                  </div>
+                  </div>}
                   <div className="space-y-1.5">
                     <Label htmlFor="purchase-fund-date">입금일</Label>
                     <Input
@@ -250,6 +242,51 @@ export function PurchaseFundLedgerPanel({
             </Dialog.Popup>
           </Dialog.Portal>
         </Dialog.Root>
+  )
+
+  if (agencyOnly) {
+    const entries = data.agencyRemittances ?? []
+    return <section className="space-y-4 rounded-lg border bg-background p-4" aria-label="구매대행 송금 기록">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-base font-semibold">구매대행 송금 기록</h2>
+        {creditDialog}
+      </div>
+      {entries.length ? <div className="overflow-x-auto">
+        <table className="w-full whitespace-nowrap text-sm">
+          <thead className="bg-muted text-left"><tr>
+            {['입금일', '보낸 원화', '받은 위안화', '구매대행 수수료', '개인 제외액', '현지 계좌 입금액', '메모', '관리'].map((label) =>
+              <th key={label} className="px-3 py-2 font-medium">{label}</th>)}
+          </tr></thead>
+          <tbody>{entries.map((entry) => <tr key={entry.id} className="border-b last:border-0">
+            <td className="px-3 py-2">{entry.occurredOn}</td>
+            <td className="px-3 py-2">{entry.amountKrw.toLocaleString('ko-KR')}원</td>
+            <td className="px-3 py-2">{formatCny(entry.receivedCny)} 元</td>
+            <td className="px-3 py-2">{formatCny(entry.feeCny)} 元 ({entry.feePercent}%)</td>
+            <td className="px-3 py-2">{formatCny(entry.personalCny)} 元</td>
+            <td className="px-3 py-2 font-medium">{entry.creditedCny === null ? '—' : formatCny(entry.creditedCny) + ' 元'}</td>
+            <td className="px-3 py-2">{entry.memo}</td>
+            <td className="px-3 py-2"><Button type="button" size="icon-sm" variant="ghost" disabled={isPending || previewOnly}
+              onClick={() => voidEntry(entry.id)} aria-label="송금 내역 취소"><Trash2 /></Button></td>
+          </tr>)}</tbody>
+        </table>
+      </div> : <p className="text-sm text-muted-foreground">등록된 송금 내역이 없습니다.</p>}
+    </section>
+  }
+
+  return (
+    <section className="space-y-4 rounded-lg border bg-background p-4" aria-label="발주금액 및 입금 잔액 현황">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="flex items-center gap-2 text-base font-semibold">
+            <WalletCards className="size-4" />
+            발주금액 · 입금/잔액 현황
+          </h2>
+          <p className="mt-1 text-xs text-muted-foreground">
+            입금은 직접 기록하며, 2026년 11월 1일 이후 발주 중 구매완료된 건부터 자동 차감됩니다. 발주요청 단계에서는 차감하지 않습니다.
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">이전 출고완료 내역은 발주 정보로 추정하며, 연결 정보가 없는 경우 금액이 중복될 수 있습니다.</p>
+        </div>
+        {creditDialog}
       </div>
 
       <div className="rounded-md border bg-muted/30 px-3 py-2.5 text-xs" aria-label="발주금액 계산 환율">

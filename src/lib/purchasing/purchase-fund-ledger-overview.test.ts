@@ -21,6 +21,21 @@ describe('purchase fund overview', () => {
     dbMock.execute.mockResolvedValue([{ hasTable: true, hasSourceKeyIndex: true, hasOccurredOnIndex: true, hasRls: true }])
   })
 
+  it('keeps agency remittances outside the legacy balance', async () => {
+    mockRows([
+      { id: 'legacy', entryType: 'deposit', occurredOn: '2026-12-01', amountKrw: '200000', amountCny: '1000',
+        memo: null, missingCostCount: 0, details: {}, voidedAt: null, createdAt: new Date('2026-12-01') },
+      { id: 'agency', entryType: 'deposit', occurredOn: '2026-12-02', amountKrw: '10000000', amountCny: '46500',
+        memo: null, missingCostCount: 0, details: { remittance: { receivedCny: 50000, feePercent: 3, feeCny: 1500, personalCny: 2000 } },
+        voidedAt: null, createdAt: new Date('2026-12-02') },
+    ], [])
+
+    const result = await getPurchaseFundLedgerData('workspace', 100, 200)
+    expect(result.summary).toMatchObject({ totalDepositedKrw: 200000, balanceCny: 1000 })
+    expect(result.entries.map(({ id }) => id)).toEqual(['legacy'])
+    expect(result.agencyRemittances).toMatchObject([{ id: 'agency', creditedCny: 46500, feeCny: 1500, personalCny: 2000 }])
+  })
+
   it('does not deduct a purchase request before it moves to purchase-completed', async () => {
     mockRows([{ id: 'deposit', entryType: 'deposit', occurredOn: '2026-11-01', amountKrw: '0', amountCny: '1000', memo: null, supplierOrderNumber: null, missingCostCount: 0, details: {}, voidedAt: null, createdAt: new Date('2026-11-01T00:00:00Z') }], [candidate({ status: 'purchased' })])
     const result = await getPurchaseFundLedgerData('workspace', 100, 200)

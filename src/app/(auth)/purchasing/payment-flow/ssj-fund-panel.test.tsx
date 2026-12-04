@@ -11,12 +11,15 @@ vi.mock('./ssj-fund-actions', () => ({
 it('allows retrying missing debits from the account balance card', async () => {
   render(<SsjFundPanel
     data={{
-      openingAt: '2026-11-30T07:00:00.000Z', asOf: '2026-12-04', balanceCents: null,
-      debtCents: 0, unknownDebits: 1, pending: [], monthlyFunding: [], events: [],
+      openingAt: '2026-11-30T07:00:00.000Z', asOf: '2026-12-04', balanceCents: -10000,
+      debtCents: 20000, unknownDebits: 1, pending: [], monthlyFunding: [], events: [],
     }}
     rate={{ rate: 200, source: 'fallback', date: null }}
     canManage={false}
   />)
+  expect(screen.getByText('-100.00 元')).toBeVisible()
+  expect(screen.getByText('300.00 元')).toBeVisible()
+  expect(screen.getAllByText(/잠정 금액/)).toHaveLength(2)
   fireEvent.click(screen.getByRole('button', { name: '재확인' }))
   expect(await screen.findByText('재확인했어요. 아래 건은 차감액 확인이 더 필요해요.')).toBeVisible()
 })

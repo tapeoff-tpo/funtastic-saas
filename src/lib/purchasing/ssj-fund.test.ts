@@ -50,7 +50,7 @@ it('preserves old debits, charges an older carried request, and persists a bulk 
     ($1,$3,'purchase_completed','A','테스트 상품','bulk',120,120,true,'2026-12-10',0,null,null,'pending'),
     ($2,$3,'purchased','A','테스트 상품','regular',1,null,false,null,0,null,null,'pending')
   `, [bulk, regular, workspace])
-  const lines = (id: string, code: string, amount: number, quantity: number) => JSON.stringify({
+  const lines = (id: string, code: string, amount: number | null, quantity: number) => JSON.stringify({
     lines: [{ sourcePurchaseItemId: id, purchaseManagementCode: code, sku: 'A', productName: '테스트 상품', quantity, totalCostYuan: amount }],
   })
   await memory.client.query(`INSERT INTO purchase_fund_entries VALUES
@@ -71,6 +71,11 @@ it('preserves old debits, charges an older carried request, and persists a bulk 
     ($1,$2,'purchase_debit','2026-11-29','2026-12-01T00:00Z',$3,null)
   `, [event('14'), workspace, lines(regular, 'regular', 25, 1)])
   expect((await getSsjFundData(workspace)).balanceCents).toBe(4_997_500)
+
+  await memory.client.query(`INSERT INTO purchase_fund_entries VALUES
+    ($1,$2,'purchase_debit','2026-12-03','2026-12-03T00:00Z',$3,null)
+  `, [event('15'), workspace, lines(event('16'), 'missing', null, 30)])
+  expect(await getSsjFundData(workspace)).toMatchObject({ balanceCents: 4_997_500, unknownDebits: 1 })
 
   await memory.client.query("UPDATE purchase_request_items SET bulk_payment_pending=false, payment_status='paid', payment_paid_at='2026-12-10T00:00Z' WHERE id=$1", [bulk])
   await recordSsjBulkPayments(db, workspace, [bulk])

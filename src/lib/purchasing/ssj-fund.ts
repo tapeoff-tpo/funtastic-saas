@@ -174,7 +174,7 @@ export async function getSsjFundData(userId: string) {
   return {
     openingAt: opening?.occurred_at ?? null,
     asOf: dayInKorea(new Date().toISOString()),
-    balanceCents: opening && unknownDebits === 0
+    balanceCents: opening
       ? events.reduce((sum, event) => sum + Number(event.account_cents), 0) - debitCents : null,
     debtCents: opening ? events.reduce((sum, event) =>
       sum + (event.kind === 'remittance' ? -1 : 1) * Number(event.debt_cents), 0) : null,

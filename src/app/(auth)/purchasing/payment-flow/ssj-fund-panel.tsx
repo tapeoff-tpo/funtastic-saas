@@ -195,16 +195,17 @@ export function SsjFundPanel({ data, rate, canManage }: {
   const cards = [
     {
       label: '현재 계정 잔액', value: data.balanceCents, detail: '1688 계정 기준',
-      canRecheck: data.balanceCents === null && data.unknownDebits > 0,
+      canRecheck: data.unknownDebits > 0,
+      provisional: data.unknownDebits > 0,
     },
     { label: '선충전금', value: data.debtCents, detail: 'SSJ 미상환금' },
-    { label: '송금 필요 금액', value: remittance, detail: 'SSJ 상환액 + 전체 미결제 부족분' },
+    { label: '송금 필요 금액', value: remittance, detail: 'SSJ 상환액 + 전체 미결제 부족분', provisional: data.unknownDebits > 0 },
   ]
   return (
     <section aria-label="SSJ 정산" className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <UnpaidBalance pending={data.pending} unpaid={unpaid} applied={applied} />
-        {cards.map(({ label, value, detail, canRecheck }) => (
+        {cards.map(({ label, value, detail, canRecheck, provisional }) => (
           <div key={label} className={summaryCardClass}>
             <p className="text-sm text-muted-foreground">{label}</p>
             <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -220,7 +221,9 @@ export function SsjFundPanel({ data, rate, canManage }: {
             {value !== null && applied !== null && (
               <p className="text-xs tabular-nums text-muted-foreground">약 {Math.round(value / 100 * applied).toLocaleString('ko-KR')}원</p>
             )}
-            <p className="mt-1 text-xs text-muted-foreground">{detail}</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {detail}{value !== null && provisional && ' · 잠정 금액'}
+            </p>
           </div>
         ))}
       </div>
@@ -233,7 +236,9 @@ export function SsjFundPanel({ data, rate, canManage }: {
       {recheckResult.checked && <p role="status" className="text-sm text-muted-foreground">
         {data.unknownDebits > 0 ? '재확인했어요. 아래 건은 차감액 확인이 더 필요해요.' : '구매 차감액을 반영했어요.'}
       </p>}
-      {data.unknownDebits > 0 && <p role="status" className="text-sm">원가 확인이 필요한 구매 차감 {data.unknownDebits}건이 있어요.</p>}
+      {data.unknownDebits > 0 && <p role="status" className="text-sm">
+        금액을 확인할 수 없는 구매 차감 {data.unknownDebits}건은 잔액과 송금 필요 금액 계산에서 제외했어요.
+      </p>}
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="space-y-3 rounded-lg border p-4">
           <h2 className="text-base font-medium">SSJ 선충전·송금 기록</h2>

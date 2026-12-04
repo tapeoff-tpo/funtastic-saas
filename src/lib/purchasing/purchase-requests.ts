@@ -1088,14 +1088,16 @@ export async function getPurchaseRequests(input: {
     )!)
   }
 
-  const arrivalInventoryWarehouse = input.includeSaasArrival ? sql<string | null>`(
+  // Keep the correlated query nested so Drizzle retains table qualifiers
+  // when the outer warehouse-filter query selects from only one table.
+  const arrivalInventoryWarehouse = input.includeSaasArrival ? sql<string | null>`(${sql`
     SELECT ${saasChinaInventory.warehouseCode}
     FROM ${saasChinaPurchaseLinks} JOIN ${saasChinaInventory}
       ON ${saasChinaInventory.id} = ${saasChinaPurchaseLinks.inventoryId}
       AND ${saasChinaInventory.userId} = ${saasChinaPurchaseLinks.userId}
     WHERE ${saasChinaPurchaseLinks.userId} = ${purchaseRequestItems.userId}
       AND ${saasChinaPurchaseLinks.purchaseRequestItemId} = ${purchaseRequestItems.id}
-  )` : sql<string | null>`NULL`
+  `})` : sql<string | null>`NULL`
   if (input.arrivalWarehouse) {
     const candidates = await db.select({
       id: purchaseRequestItems.id,

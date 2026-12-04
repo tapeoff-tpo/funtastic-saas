@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { PgDialect } from 'drizzle-orm/pg-core'
+import { PgDialect, QueryBuilder } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
+import { purchaseRequestItems } from '@/lib/db/schema'
 
 const mocks = vi.hoisted(() => ({
   select: vi.fn(),
@@ -12,6 +13,10 @@ vi.mock('@/lib/db', () => ({ db: mocks }))
 vi.mock('./purchase-source-warehouse', () => ({ resolvePurchaseSourceWarehouses: mocks.warehouses }))
 vi.mock('./purchase-payment-tracking', () => ({ ensurePurchasePaymentTrackingSchema: async () => {} }))
 vi.mock('./purchase-inspection-issues', () => ({ ensurePurchaseInspectionIssueSchema: async () => {} }))
+vi.mock('./saas-china-outbound', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./saas-china-outbound')>(),
+  ensureSaasChinaOutboundSchema: async () => {},
+}))
 vi.mock('./inbound-board-store', () => ({
   getDomesticReceivedDatesByPurchaseId: async () => new Map(),
   getDomesticReceivedQuantitiesByPurchaseId: mocks.received,
@@ -335,6 +340,33 @@ describe('purchase list summary reads', () => {
       expect(query.params).toContain(JSON.stringify(['manual', 'source']))
       expect(query.sql).toContain('jsonb_array_elements_text')
     }
+  })
+
+  it('keeps the linked inventory query qualified when filtering China arrivals by warehouse', async () => {
+    mocks.select.mockImplementationOnce((fields: { arrivalInventoryWarehouse: SQL }) => ({
+      from: () => ({
+        where: (condition: SQL) => {
+          const query = new QueryBuilder()
+            .select({ arrivalInventoryWarehouse: fields.arrivalInventoryWarehouse })
+            .from(purchaseRequestItems)
+            .where(condition)
+            .toSQL()
+
+          expect(query.sql).toContain('"saas_china_inventory"."id" = "saas_china_purchase_links"."inventory_id"')
+          expect(query.sql).toContain('"saas_china_inventory"."user_id" = "saas_china_purchase_links"."user_id"')
+          expect(query.sql).toContain('"saas_china_purchase_links"."user_id" = "purchase_request_items"."user_id"')
+          expect(query.sql).toContain('"saas_china_purchase_links"."purchase_request_item_id" = "purchase_request_items"."id"')
+          return Promise.reject(new Error('candidate query checked'))
+        },
+      }),
+    }))
+
+    await expect(getPurchaseRequests({
+      userId: 'owner',
+      status: 'china_arrived',
+      arrivalWarehouse: '대량창고',
+      includeSaasArrival: true,
+    })).rejects.toThrow('candidate query checked')
   })
 
   it('returns zero delay counts for an empty workspace', async () => {

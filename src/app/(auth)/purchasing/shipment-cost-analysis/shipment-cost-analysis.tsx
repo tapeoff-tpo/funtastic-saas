@@ -15,7 +15,7 @@ function difference(current: number, previous: number) {
   return `${signed(delta)}${percent === null ? '' : ` (${percent >= 0.005 ? '+' : ''}${number.format(Math.abs(percent) < 0.005 ? 0 : percent)}%)`}`
 }
 
-type Channel = { id: string; label: string; registrationNumbers: string[]; price: number | null; fee: number | null; shipping: number | null }
+type Channel = { id: string; label: string; registrationNumbers?: string[]; price: number | null; fee: number | null; shipping: number | null }
 type Scope = 'urgent' | 'increased' | 'all'
 
 function channelBalance(channel: Channel, cost: number) {
@@ -207,7 +207,7 @@ function ItemDetail({ item, worksCost, masterCny, confirmed }: {
           </tr></thead>
           <tbody>{offers.map((offer) => <tr key={offer.id} className="border-t">
             <td className="p-2">{offer.label}</td>
-            <td className="p-2">{offer.registrationNumbers.map((registration) => <div key={registration} className="whitespace-pre-line">{registration}</div>)}</td>
+            <td className="p-2">{offer.registrationNumbers?.length ? offer.registrationNumbers.map((registration) => <div key={registration} className="whitespace-pre-line">{registration}</div>) : '—'}</td>
             <td className="p-2">{offer.price === null ? '미입력' : won(offer.price)}</td>
             <td className="p-2">{offer.shipping === null ? '미입력' : won(offer.shipping)}</td>
             <td className="p-2">{offer.fee === null ? '미입력' : `${number.format(offer.fee)}%`}</td>

@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-const mocks = vi.hoisted(() => ({ user: vi.fn(), access: vi.fn(), workspace: vi.fn(), detail: vi.fn(), locations: vi.fn().mockResolvedValue(new Map()), metadata: vi.fn(), prepare: vi.fn(), export: vi.fn(), images: vi.fn(), allItems: vi.fn(), calculate: vi.fn(), confirm: vi.fn(), revalidate: vi.fn(), preview: vi.fn(), draft: vi.fn(), saveDraft: vi.fn() }))
+const mocks = vi.hoisted(() => ({ user: vi.fn(), access: vi.fn(), workspace: vi.fn(), detail: vi.fn(), lots: vi.fn(), locations: vi.fn().mockResolvedValue(new Map()), metadata: vi.fn(), prepare: vi.fn(), export: vi.fn(), images: vi.fn(), allItems: vi.fn(), calculate: vi.fn(), confirm: vi.fn(), revalidate: vi.fn(), preview: vi.fn(), draft: vi.fn(), saveDraft: vi.fn() }))
 vi.mock('@/lib/auth/current-user', () => ({ getCurrentUser: mocks.user }))
 vi.mock('@/lib/auth/menu-access', () => ({ getUserMenuAccess: mocks.access }))
 vi.mock('@/lib/admin-accounts/queries', () => ({ getWorkspaceUserId: mocks.workspace }))
-vi.mock('@/lib/purchasing/saas-china-outbound', () => ({ getChinaOutboundShipmentDetail: mocks.detail }))
+vi.mock('@/lib/purchasing/saas-china-outbound', () => ({ getChinaOutboundShipmentDetail: mocks.detail, getChinaOutboundPurchasePriceAllocations: mocks.lots }))
 vi.mock('@/lib/purchasing/items', () => ({ getPurchasingItemLocationsBySku: mocks.locations, getPurchasingItemTradeDataBySku: mocks.metadata, getAllPurchasingItems: mocks.allItems }))
 vi.mock('@/lib/purchasing/china-import-document', () => ({ prepareImportDocument: mocks.prepare, exportChinaImportDocument: mocks.export }))
 vi.mock('@/lib/purchasing/import-document-product-images', () => ({ getImportDocumentProductImages: mocks.images }))
@@ -23,7 +23,8 @@ describe('import document export route', () => {
     mocks.user.mockResolvedValue({ id: 'admin2' })
     mocks.access.mockResolvedValue({ superAdmin: false, allowedMenus: ['/purchasing/import-documents'] })
     mocks.workspace.mockResolvedValue('shared-owner')
-    mocks.detail.mockResolvedValue({ items: [{ sku: 'SKU-A' }], boxItems: [] })
+    mocks.lots.mockResolvedValue([])
+    mocks.detail.mockResolvedValue({ shipment: { status: 'dispatched' }, items: [{ sku: 'SKU-A' }], boxItems: [] })
     mocks.metadata.mockResolvedValue(new Map())
     mocks.prepare.mockReturnValue({ shipmentNo: 'CN-1', items: [], boxes: [] })
     mocks.export.mockResolvedValue(Buffer.from('xlsx'))
@@ -50,6 +51,32 @@ describe('import document export route', () => {
     expect((await GET(new Request('http://localhost?document=korea'), context())).status).toBe(403)
     expect(mocks.draft).not.toHaveBeenCalled()
   })
+  it('uses dispatched quantities and fills unpriced stock with the master cost only in cost mode', async () => {
+    mocks.access.mockResolvedValue({
+      superAdmin: false, allowedMenus: ['/purchasing/shipment-costs', '/purchasing/import-documents'],
+    })
+    mocks.prepare.mockReturnValue({
+      shipmentNo: 'CN-1', boxes: [],
+      items: [{ id: 'item', quantity: 100, unitPriceCny: 10 }, { id: 'legacy', quantity: 2, unitPriceCny: 5 }],
+    })
+    mocks.lots.mockResolvedValue([
+      { shipmentItemId: 'item', reservedQuantity: 80, releasedQuantity: 10, dispatchedQuantity: 70,
+        purchasePrice: { purchasePriceComparison: { actualUnitPriceCny: 12 } } },
+      { shipmentItemId: 'item', reservedQuantity: 5, releasedQuantity: 5, dispatchedQuantity: 0,
+        purchasePrice: { purchasePriceComparison: { actualUnitPriceCny: 99 } } },
+    ])
+    const costs = await (await GET(new Request('http://localhost?mode=cost'), context())).json()
+    expect(costs.items).toMatchObject([
+      { id: 'item', unitPriceCny: 11.4, purchasePriceSource: 'mixed' },
+      { id: 'legacy', unitPriceCny: 5, purchasePriceSource: 'master' },
+    ])
+    expect(mocks.lots).toHaveBeenCalledWith({ userId: 'shared-owner', shipmentId })
+
+    const document = await (await GET(new Request('http://localhost'), context())).json()
+    expect(document.items[0].unitPriceCny).toBe(10)
+    expect(mocks.lots).toHaveBeenCalledTimes(1)
+  })
+
   it('recalculates on the server and records the confirmed cost under the workspace owner', async () => {
     const snapshot = (await (await GET(new Request('http://localhost'), context())).json()).snapshot
     const inputs = { charges: 2538506, vat: 1136460, exchangeRate: 207.5, prices: {} }
@@ -60,7 +87,7 @@ describe('import document export route', () => {
     expect((await POST(request({ ...body, snapshot: 'a'.repeat(64) }), context())).status).toBe(409)
     expect(mocks.calculate).not.toHaveBeenCalled()
     expect((await POST(request(body), context())).status).toBe(200)
-    expect(mocks.calculate).toHaveBeenCalledWith({ items: [{ sku: 'SKU-A' }], boxItems: [] }, inputs)
+    expect(mocks.calculate).toHaveBeenCalledWith(expect.objectContaining({ items: [{ sku: 'SKU-A' }], boxItems: [] }), inputs)
     expect(mocks.confirm).toHaveBeenCalledWith({
       userId: 'shared-owner', actorId: 'admin2', shipmentId, snapshot, bl: 'BL-01', date: '2026-10-19', inputs, result,
     })

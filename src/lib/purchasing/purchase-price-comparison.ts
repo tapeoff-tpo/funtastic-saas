@@ -55,3 +55,20 @@ export function purchasePriceDifference(actual: number | null, baseline: number 
 export function purchaseShippingPerUnit(shipping: number | null, quantity: number) {
   return shipping === null || quantity <= 0 ? null : shipping / quantity
 }
+
+export function resolveShipmentPurchasePrice(
+  quantity: number,
+  masterPrice: number | null,
+  lots: ReadonlyArray<{ quantity: number; price: number }>,
+) {
+  const pricedQuantity = lots.reduce((sum, lot) => sum + lot.quantity, 0)
+  if (!pricedQuantity) return { unitPriceCny: masterPrice, purchasePriceSource: 'master' as const }
+  if (pricedQuantity > quantity) throw new Error('발주 단가에 연결된 출고수량을 확인해주세요.')
+
+  const remaining = quantity - pricedQuantity
+  const amount = lots.reduce((sum, lot) => sum + lot.quantity * lot.price, 0)
+  return {
+    unitPriceCny: remaining > 0 && masterPrice === null ? null : (amount + remaining * (masterPrice ?? 0)) / quantity,
+    purchasePriceSource: remaining > 0 ? 'mixed' as const : 'purchase' as const,
+  }
+}

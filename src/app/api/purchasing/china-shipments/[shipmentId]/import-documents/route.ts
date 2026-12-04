@@ -13,7 +13,8 @@ import { getUserMenuAccess } from '@/lib/auth/menu-access'
 import { canUseMenu } from '@/lib/auth/menu-permissions'
 import { exportChinaImportDocument, prepareImportDocument } from '@/lib/purchasing/china-import-document'
 import { getAllPurchasingItems, getPurchasingItemTradeDataBySku, getPurchasingItemLocationsBySku } from '@/lib/purchasing/items'
-import { getChinaOutboundShipmentDetail } from '@/lib/purchasing/saas-china-outbound'
+import { readPurchasePriceComparison, resolveShipmentPurchasePrice } from '@/lib/purchasing/purchase-price-comparison'
+import { getChinaOutboundPurchasePriceAllocations, getChinaOutboundShipmentDetail } from '@/lib/purchasing/saas-china-outbound'
 import { getImportDocumentProductImages } from '@/lib/purchasing/import-document-product-images'
 
 import { exportKoreaShippingDocument } from '@/lib/purchasing/korea-shipping-document'
@@ -68,9 +69,34 @@ async function load(context: Context, costMode: boolean) {
   const detail = await getChinaOutboundShipmentDetail({ userId, shipmentId })
   if (!detail) return { response: NextResponse.json({ error: '출고작업을 찾을 수 없습니다.' }, { status: 404 }) }
   const metadata = await getPurchasingItemTradeDataBySku(userId, detail.items.map((item) => item.sku))
-  const prepared = prepareImportDocument(detail, metadata)
+  const document = prepareImportDocument(detail, metadata)
+  const prepared = costMode ? {
+    ...document,
+    items: await loadShipmentPurchasePrices(document.items, detail.shipment.status === 'dispatched', { userId, shipmentId }),
+  } : document
   const snapshot = createHash('sha256').update(JSON.stringify({ prepared, boxes: detail.boxes, pallets: detail.pallets, allocations: detail.boxItems })).digest('hex')
   return { detail, metadata, prepared, snapshot, userId, requestedByUserId: user.id }
+}
+
+async function loadShipmentPurchasePrices(
+  items: ReturnType<typeof prepareImportDocument>['items'],
+  dispatched: boolean,
+  shipment: { userId: string; shipmentId: string },
+) {
+  const rows = await getChinaOutboundPurchasePriceAllocations(shipment)
+  const lotsByItem = new Map<string, Array<{ quantity: number; price: number }>>()
+  for (const row of rows) {
+    const price = readPurchasePriceComparison(row.purchasePrice).actualUnitPriceCny
+    const quantity = dispatched ? row.dispatchedQuantity : row.reservedQuantity - row.releasedQuantity
+    if (price == null || quantity <= 0) continue
+    const lots = lotsByItem.get(row.shipmentItemId) ?? []
+    lots.push({ quantity, price })
+    lotsByItem.set(row.shipmentItemId, lots)
+  }
+  return items.map((item) => ({
+    ...item,
+    ...resolveShipmentPurchasePrice(item.quantity, item.unitPriceCny, lotsByItem.get(item.id) ?? []),
+  }))
 }
 
 export async function GET(_request: Request, context: Context) {

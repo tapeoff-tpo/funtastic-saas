@@ -1094,6 +1094,28 @@ export async function listChinaOutboundShipments(
   }))
 }
 
+export async function getChinaOutboundPurchasePriceAllocations(input: { userId: string; shipmentId: string }) {
+  const allocations = saasChinaShipmentPurchaseAllocations
+  return db.select({
+    shipmentItemId: allocations.shipmentItemId,
+    reservedQuantity: allocations.reservedQuantity,
+    dispatchedQuantity: allocations.dispatchedQuantity,
+    releasedQuantity: allocations.releasedQuantity,
+    purchasePrice: sql<Record<string, unknown>>`jsonb_build_object('purchasePriceComparison', ${purchaseRequestItems.rawData}->'purchasePriceComparison')`,
+  })
+    .from(allocations)
+    .innerJoin(saasChinaPurchaseLinks, and(
+      eq(allocations.purchaseLinkId, saasChinaPurchaseLinks.id),
+      eq(allocations.userId, saasChinaPurchaseLinks.userId),
+    ))
+    .innerJoin(purchaseRequestItems, and(
+      eq(saasChinaPurchaseLinks.purchaseRequestItemId, purchaseRequestItems.id),
+      eq(saasChinaPurchaseLinks.userId, purchaseRequestItems.userId),
+    ))
+    .where(and(eq(allocations.userId, input.userId), eq(allocations.shipmentId, input.shipmentId)))
+    .orderBy(asc(allocations.id))
+}
+
 export async function getChinaOutboundShipmentDetail(input: { userId: string; shipmentId: string }) {
   await ensureSaasChinaOutboundSchema()
   // All reads are scoped independently; package reads need not wait for the

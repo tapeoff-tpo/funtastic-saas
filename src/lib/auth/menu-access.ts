@@ -1,5 +1,5 @@
 import { cache } from 'react'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { userMenuPermissions, userProfiles } from '@/lib/db/schema'
 import { getCurrentUser, type CurrentUser } from './current-user'
@@ -12,7 +12,7 @@ export const getUserAuthorization = cache(async (userId: string, sessionUser?: C
   const [row] = await db.select({
     role: userProfiles.role, deactivatedAt: userProfiles.deactivatedAt, email: userProfiles.email,
     allowedMenus: userMenuPermissions.allowedMenus,
-    newProductsReadOnly: userMenuPermissions.newProductsReadOnly,
+    newProductsReadOnly: sql<boolean | null>`(to_jsonb(${userMenuPermissions})->>'new_products_read_only')::boolean`,
     canDeletePurchases: userMenuPermissions.canDeletePurchases,
   }).from(userProfiles)
     .leftJoin(userMenuPermissions, eq(userMenuPermissions.userId, userProfiles.id))

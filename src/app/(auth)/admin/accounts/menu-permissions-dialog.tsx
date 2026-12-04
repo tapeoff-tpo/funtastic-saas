@@ -7,8 +7,9 @@ import { Button } from '@/components/ui/button'
 import { MENU_PATHS, MENU_PERMISSION_GROUPS, NEW_PRODUCTS_MENU } from '@/lib/auth/menu-permissions'
 import { saveMenuPermissions } from '@/lib/admin-accounts/actions'
 
-export function MenuPermissionsDialog({ account, onClose }: {
+export function MenuPermissionsDialog({ account, productPermissionsReady = true, onClose }: {
   account: { id: string; email: string; allowedMenus: string[] | null; canDeletePurchases?: boolean; newProductsReadOnly?: boolean }
+  productPermissionsReady?: boolean
   onClose: () => void
 }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -28,6 +29,7 @@ export function MenuPermissionsDialog({ account, onClose }: {
     aria-labelledby="menu-permissions-title" className="fixed inset-0 m-auto max-h-[90dvh] w-[min(48rem,95vw)] rounded-xl border bg-background p-0 text-foreground shadow-xl backdrop:bg-black/40">
     <form onSubmit={(event) => {
       event.preventDefault()
+      if (!productPermissionsReady) return
       startTransition(async () => {
         try {
           const result = await saveMenuPermissions({ targetId: account.id, allowedMenus: unrestricted ? null : selected, canDeletePurchases, ...(unrestricted || selected.includes(NEW_PRODUCTS_MENU) || account.newProductsReadOnly !== undefined ? { newProductsReadOnly } : {}) })
@@ -84,7 +86,8 @@ export function MenuPermissionsDialog({ account, onClose }: {
       </label>
       <div className="sticky bottom-0 flex justify-end gap-2 border-t bg-background p-4">
         <Button type="button" variant="outline" disabled={pending} onClick={() => ref.current?.close()}>취소</Button>
-        <Button type="submit" disabled={pending}>{pending ? '저장 중…' : '권한 저장'}</Button>
+        {!productPermissionsReady && <p className="mr-auto self-center text-xs text-muted-foreground">권한 설정은 미리보기입니다. DB 마이그레이션 후 저장할 수 있습니다.</p>}
+        <Button type="submit" disabled={pending || !productPermissionsReady}>{pending ? '저장 중…' : '권한 저장'}</Button>
       </div>
     </form>
   </dialog>

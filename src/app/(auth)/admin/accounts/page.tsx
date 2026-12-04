@@ -3,6 +3,7 @@ import { createClient } from '@/lib/auth/server'
 import { getProfile, getWorkspaceUserId, listAdmins } from '@/lib/admin-accounts/queries'
 import { AccountsTable } from './accounts-table'
 import { CreateAccountDialog } from './create-account-dialog'
+import { sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { userMenuPermissions } from '@/lib/db/schema'
 
@@ -22,11 +23,25 @@ export default async function AccountsPage() {
 
   const accounts = await listAdmins()
   const workspaceOwnerId = await getWorkspaceUserId(me.id)
-  const permissions = await db.select().from(userMenuPermissions)
+  const [permissions, [schema]] = await Promise.all([
+    db.select({
+      userId: userMenuPermissions.userId,
+      allowedMenus: userMenuPermissions.allowedMenus,
+      canDeletePurchases: userMenuPermissions.canDeletePurchases,
+      newProductsReadOnly: sql<boolean | null>`(to_jsonb(${userMenuPermissions})->>'new_products_read_only')::boolean`,
+    }).from(userMenuPermissions),
+    db.execute<{ ready: boolean }>(sql`
+      SELECT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'user_menu_permissions'
+          AND column_name = 'new_products_read_only'
+      ) AS ready
+    `),
+  ])
   const menuPermissions = Object.fromEntries(permissions.map((row) => [row.userId, row.allowedMenus]))
   const purchaseDeletePermissions = Object.fromEntries(permissions.map((row) => [row.userId, row.canDeletePurchases]))
 
-  const productReadOnlyPermissions = Object.fromEntries(permissions.map((row) => [row.userId, row.newProductsReadOnly]))
+  const productReadOnlyPermissions = Object.fromEntries(permissions.map((row) => [row.userId, row.newProductsReadOnly ?? false]))
 
   return (
     <div className="space-y-6">
@@ -37,7 +52,7 @@ export default async function AccountsPage() {
         <CreateAccountDialog />
       </div>
 
-      <AccountsTable accounts={accounts} currentUserId={me.id} workspaceOwnerId={workspaceOwnerId} canDeleteAccounts={process.env.AUTH_PROVIDER === 'local'} menuPermissions={menuPermissions} purchaseDeletePermissions={purchaseDeletePermissions} productReadOnlyPermissions={productReadOnlyPermissions} />
+      <AccountsTable accounts={accounts} currentUserId={me.id} workspaceOwnerId={workspaceOwnerId} canDeleteAccounts={process.env.AUTH_PROVIDER === 'local'} menuPermissions={menuPermissions} purchaseDeletePermissions={purchaseDeletePermissions} productPermissionsReady={schema?.ready === true} productReadOnlyPermissions={productReadOnlyPermissions} />
     </div>
   )
 }

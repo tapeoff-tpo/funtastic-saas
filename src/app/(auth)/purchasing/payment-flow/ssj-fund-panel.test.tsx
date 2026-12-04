@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { SsjFundPanel } from './ssj-fund-panel'
 
-vi.mock('./ssj-fund-actions', () => ({ saveSsjFundEvent: vi.fn() }))
+vi.mock('./ssj-fund-actions', () => ({ saveSsjFundEvent: vi.fn(), deleteSsjFundEvent: vi.fn() }))
 
 it('previews the fee and net yuan credited from a won deposit', () => {
   render(<SsjFundPanel
@@ -11,7 +11,7 @@ it('previews the fee and net yuan credited from a won deposit', () => {
       debtCents: 0, unknownDebits: 0, pending: [], monthlyFunding: [], events: [],
     }}
     rate={{ rate: 200, source: 'fallback', date: null }}
-    canOpen
+    canManage
   />)
   fireEvent.change(screen.getByLabelText('거래 유형'), { target: { value: 'remittance' } })
   fireEvent.change(screen.getByLabelText('우리 회사 입금액 (원)'), { target: { value: '2100000' } })
@@ -30,7 +30,7 @@ it('keeps the regular transaction sections visible before the opening balance is
       pending: [], monthlyFunding: [], events: [],
     }}
     rate={{ rate: 200, source: 'fallback', date: null }}
-    canOpen
+    canManage
   />)
 
   expect(screen.getByRole('heading', { name: 'SSJ 선충전·송금 기록' })).toBeVisible()
@@ -56,7 +56,7 @@ it.each([
       ],
     }}
     rate={{ rate: 200, source: 'fallback', date: null }}
-    canOpen
+    canManage
   />)
 
   expect(screen.getByText('송금 필요 금액').parentElement).toHaveTextContent(expected)

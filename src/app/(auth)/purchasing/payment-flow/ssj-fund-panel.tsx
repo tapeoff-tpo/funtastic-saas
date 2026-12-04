@@ -5,7 +5,7 @@ import type { CnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { calculateAppliedPurchaseExchangeRateKrw } from '@/lib/purchasing/purchase-costs'
 import type { SsjFundData } from '@/lib/purchasing/ssj-fund'
 import { calculateSsjRemittance } from '@/lib/purchasing/ssj-remittance'
-import { saveSsjFundEvent } from './ssj-fund-actions'
+import { deleteSsjFundEvent, saveSsjFundEvent } from './ssj-fund-actions'
 
 const yuan = (cents: number) => (cents / 100).toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' 元'
 const dateTime = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' })
@@ -92,11 +92,24 @@ function EventForm({ referenceRate, opening = false, unavailable = false }: {
   )
 }
 
-export function SsjFundPanel({ data, rate, canOpen }: {
+export function SsjFundPanel({ data, rate, canManage }: {
   data: SsjFundData
   rate: CnyKrwReferenceRate
-  canOpen: boolean
+  canManage: boolean
 }) {
+  const [selectedMonth, setSelectedMonth] = useState('')
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
+  const [deleteResult, deleteAction, isDeleting] = useActionState<{ eventId: string; error?: string; saved?: string }, FormData>(
+    async (previous, form) => {
+      const result = await deleteSsjFundEvent(previous, form)
+      if (result.saved) setDeleteTarget(null)
+      return { ...result, eventId: String(form.get('eventId') ?? '') }
+    },
+    { eventId: '' },
+  )
+  const month = selectedMonth || data.asOf.slice(0, 7)
+  const months = [...new Set([month, data.asOf.slice(0, 7), ...data.monthlyFunding.map((funding) => funding.month)])].sort().reverse()
+  const monthlyFunding = data.monthlyFunding.find((funding) => funding.month === month)
   const applied = calculateAppliedPurchaseExchangeRateKrw(rate.rate)
   const unpaid = data.pending.some((row) => row.amountCents === null)
     ? null : data.pending.reduce((total, row) => total + (row.amountCents ?? 0), 0)
@@ -156,6 +169,11 @@ export function SsjFundPanel({ data, rate, canOpen }: {
         </section>
         <section className="space-y-3 rounded-lg border p-4">
           <h2 className="text-base font-medium">월별 송금·SSJ 선충전</h2>
+          <label className="block text-sm">조회 월
+            <select className={inputClass} value={month} onChange={(event) => setSelectedMonth(event.target.value)}>
+              {months.map((option) => <option value={option} key={option}>{option}</option>)}
+            </select>
+          </label>
           <p className="text-xs text-muted-foreground">우리 회사 송금액은 수수료 차감 전 위안화 합계예요.</p>
           <div className="max-h-72 overflow-auto">
             <table className="w-full text-sm">
@@ -167,16 +185,11 @@ export function SsjFundPanel({ data, rate, canOpen }: {
                 </tr>
               </thead>
               <tbody>
-                {data.monthlyFunding.map(({ month, remittanceCents, advanceCents }) => (
-                  <tr key={month} className="border-t tabular-nums">
-                    <th scope="row" className="whitespace-nowrap py-2 text-left font-normal">{month}</th>
-                    <td className="whitespace-nowrap px-2 text-right">{yuan(remittanceCents)}</td>
-                    <td className="whitespace-nowrap text-right">{yuan(advanceCents)}</td>
-                  </tr>
-                ))}
-                {data.monthlyFunding.length === 0 && (
-                  <tr><td colSpan={3} className="border-t py-2 text-muted-foreground">등록된 송금·선충전 거래가 없어요.</td></tr>
-                )}
+                <tr className="border-t tabular-nums">
+                  <th scope="row" className="whitespace-nowrap py-2 text-left font-normal">{month}</th>
+                  <td className="whitespace-nowrap px-2 text-right">{yuan(monthlyFunding?.remittanceCents ?? 0)}</td>
+                  <td className="whitespace-nowrap text-right">{yuan(monthlyFunding?.advanceCents ?? 0)}</td>
+                </tr>
               </tbody>
             </table>
           </div>
@@ -184,11 +197,12 @@ export function SsjFundPanel({ data, rate, canOpen }: {
       </div>
       <section className="space-y-3 rounded-lg border p-4">
         <h2 className="text-base font-medium">거래내역</h2>
+        {deleteResult.saved && !deleteTarget && <p role="status" className="text-sm text-muted-foreground">거래를 삭제했어요.</p>}
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead className="text-muted-foreground"><tr><th>거래일</th><th>유형</th><th>계정 반영액</th><th>선충전금 변동</th><th>메모</th></tr></thead>
+            <thead className="text-muted-foreground"><tr><th>거래일</th><th>유형</th><th>계정 반영액</th><th>선충전금 변동</th><th>메모</th>{canManage && <th>관리</th>}</tr></thead>
             <tbody>
-              {data.events.length === 0 && <tr><td colSpan={5} className="py-2">등록된 거래가 없어요.</td></tr>}
+              {data.events.length === 0 && <tr><td colSpan={canManage ? 6 : 5} className="py-2">등록된 거래가 없어요.</td></tr>}
               {data.events.map((event) => (
                 <tr className="border-t" key={event.id}>
                   <td className="py-2">{dateTime.format(new Date(event.occurredAt))}</td>
@@ -201,13 +215,31 @@ export function SsjFundPanel({ data, rate, canOpen }: {
                   </td>
                   <td>{yuan(event.kind === 'remittance' && event.debtCents > 0 ? -event.debtCents : event.debtCents)}</td>
                   <td>{event.memo ?? '—'}</td>
+                  {canManage && <td className="py-2">
+                    {event.kind !== 'opening' && (deleteTarget === event.id ? (
+                      <form action={deleteAction} className="space-y-1">
+                        <input type="hidden" name="eventId" value={event.id} />
+                        <p>이 거래를 삭제할까요?</p>
+                        <div className="flex gap-2">
+                          <button className="text-destructive disabled:opacity-50" disabled={isDeleting}>삭제 확인</button>
+                          <button type="button" disabled={isDeleting} onClick={() => setDeleteTarget(null)}>취소</button>
+                        </div>
+                        {deleteResult.eventId === event.id && deleteResult.error && (
+                          <p role="alert" className="text-destructive">{deleteResult.error}</p>
+                        )}
+                      </form>
+                    ) : (
+                      <button type="button" className="text-destructive disabled:opacity-50" disabled={isDeleting}
+                        onClick={() => setDeleteTarget(event.id)}>삭제</button>
+                    ))}
+                  </td>}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       </section>
-      {!data.openingAt && canOpen && (
+      {!data.openingAt && canManage && (
         <details className="rounded-lg border p-4">
           <summary className="cursor-pointer text-sm font-medium">마감 잔액 설정</summary>
           <div className="mt-3 max-w-xl">

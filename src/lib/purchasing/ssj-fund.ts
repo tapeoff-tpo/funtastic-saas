@@ -99,7 +99,7 @@ function pendingPurchases(rows: PurchaseRow[]) {
 async function loadEvents(executor: Executor, userId: string) {
   return executor.execute<EventRow>(sql`
     SELECT event_id, kind, account_cents, debt_cents, occurred_at, memo, opening_unpaid_keys, remittance_conversion
-    FROM public.ssj_fund_events WHERE workspace_id = ${userId}::uuid
+    FROM public.ssj_fund_events WHERE workspace_id = ${userId}::uuid AND voided_at IS NULL
     ORDER BY created_at, event_id
   `)
 }
@@ -228,6 +228,30 @@ export async function addSsjFundEvent(input: {
         COALESCE(${input.openingAt ?? null}::timestamptz, now()), ${input.actorId}::uuid,
         ${input.memo}, ${JSON.stringify(openingKeys)}::jsonb, ${conversion ? JSON.stringify(conversion) : null}::jsonb
       )
+      ON CONFLICT (workspace_id, event_id) DO NOTHING
+    `)
+  })
+}
+
+export async function voidSsjFundEvent(input: { userId: string; actorId: string; eventId: string }) {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'ssj-fund:' + input.userId}, 0))`)
+    const events = await loadEvents(tx, input.userId)
+    const target = events.find((event) => event.event_id === input.eventId)
+    if (!target) return
+    if (target.kind === 'opening') return '기초 정산은 거래내역에서 삭제할 수 없어요.'
+
+    let debtCents = 0
+    for (const event of events) {
+      if (event.event_id === input.eventId) continue
+      debtCents += (event.kind === 'remittance' ? -1 : 1) * Number(event.debt_cents)
+      if (debtCents < 0) return '이 거래를 삭제하면 기존 SSJ 상환액이 선충전 잔액을 초과해요.'
+    }
+    await tx.execute(sql`
+      UPDATE public.ssj_fund_events
+      SET voided_at = now(), voided_by = ${input.actorId}::uuid
+      WHERE workspace_id = ${input.userId}::uuid AND event_id = ${input.eventId}::uuid
+        AND voided_at IS NULL AND kind <> 'opening'
     `)
   })
 }
@@ -240,7 +264,7 @@ export async function recordSsjBulkPayments(executor: Executor, userId: string, 
   `)
   if (!schema?.ready) return
   const [opening] = await executor.execute<{ occurred_at: string }>(sql`
-    SELECT occurred_at FROM public.ssj_fund_events WHERE workspace_id = ${userId}::uuid AND kind = 'opening'
+    SELECT occurred_at FROM public.ssj_fund_events WHERE workspace_id = ${userId}::uuid AND kind = 'opening' AND voided_at IS NULL
   `)
   if (!opening) return
   const cutoff = new Date(opening.occurred_at).getTime()

@@ -50,7 +50,7 @@ export default async function PurchasePaymentFlowPage() {
         </Link>
       </header>
 
-      <SsjFundPanel data={ssjFund} rate={exchangeRateReference} canOpen={Boolean(access?.superAdmin)} />
+      <SsjFundPanel data={ssjFund} rate={exchangeRateReference} canManage={Boolean(access?.superAdmin)} />
       <details className="space-y-3 rounded-lg border p-4">
         <summary className="cursor-pointer text-sm font-medium">기존 발주 차감·입금 장부</summary>
         <PurchaseFundLedgerPanel data={fundLedger} exchangeRateReference={exchangeRateReference} />

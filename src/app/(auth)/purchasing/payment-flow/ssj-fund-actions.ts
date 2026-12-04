@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { assertMenuAccess, getUserMenuAccess } from '@/lib/auth/menu-access'
-import { addSsjFundEvent } from '@/lib/purchasing/ssj-fund'
+import { addSsjFundEvent, voidSsjFundEvent } from '@/lib/purchasing/ssj-fund'
 import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { calculateSsjRemittance } from '@/lib/purchasing/ssj-remittance'
 
@@ -63,4 +63,24 @@ export async function saveSsjFundEvent(_state: ActionState, form: FormData): Pro
   }
   revalidatePath(path)
   return { saved: value.eventId }
+}
+
+export async function deleteSsjFundEvent(_state: ActionState, form: FormData): Promise<ActionState> {
+  const user = await getCurrentUser()
+  if (!user || user.mustChangePassword || !(await getUserMenuAccess(user.id, user))?.superAdmin) {
+    return { error: '거래를 삭제하려면 최고관리자 권한이 필요해요.' }
+  }
+  const eventId = z.string().uuid().safeParse(form.get('eventId'))
+  if (!eventId.success) return { error: '삭제할 거래를 확인해 주세요.' }
+  try {
+    const error = await voidSsjFundEvent({
+      userId: await getWorkspaceUserId(user.id), actorId: user.id, eventId: eventId.data,
+    })
+    if (error) return { error }
+  } catch (error) {
+    console.error('SSJ fund event deletion failed', error instanceof Error ? error.name : 'unknown')
+    return { error: '거래를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.' }
+  }
+  revalidatePath(path)
+  return { saved: eventId.data }
 }

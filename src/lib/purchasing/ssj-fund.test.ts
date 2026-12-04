@@ -17,7 +17,7 @@ vi.mock('@/lib/db', async () => {
 })
 
 import { db } from '@/lib/db'
-import { addSsjFundEvent, getSsjFundData, recordSsjBulkPayments } from './ssj-fund'
+import { addSsjFundEvent, getSsjFundData, recordSsjBulkPayments, voidSsjFundEvent } from './ssj-fund'
 
 const workspace = '00000000-0000-4000-8000-000000000001'
 const bulk = '00000000-0000-4000-8000-000000000002'
@@ -39,6 +39,7 @@ beforeAll(async () => {
   `)
   await memory.client.exec(await readFile('supabase/migrations/20261130000000_ssj_fund_events.sql', 'utf8'))
   await memory.client.exec(await readFile('supabase/migrations/20261204021036_ssj_remittance_conversion.sql', 'utf8'))
+  await memory.client.exec(await readFile('supabase/migrations/20261204025017_ssj_fund_event_voiding.sql', 'utf8'))
 })
 
 afterAll(async () => memory.client.close())
@@ -94,6 +95,21 @@ it('preserves old debits, charges an older carried request, and persists a bulk 
     },
   })
   expect(remitted.monthlyFunding[0].remittanceCents).toBe(10_000_000)
+  expect(await voidSsjFundEvent({ ...actor, eventId: event('10') })).toContain('기초 정산')
+  await voidSsjFundEvent({ ...actor, userId: event('30'), eventId: event('21') })
+  expect((await getSsjFundData(workspace)).balanceCents).toBe(14_597_500)
+  await voidSsjFundEvent({ ...actor, eventId: event('21') })
+  await voidSsjFundEvent({ ...actor, eventId: event('21') })
+  await addSsjFundEvent(remittance)
+  const afterDeletion = await getSsjFundData(workspace)
+  expect(afterDeletion.balanceCents).toBe(4_697_500)
+  expect(afterDeletion.monthlyFunding[0].remittanceCents).toBe(0)
+  expect(afterDeletion.events.some(({ id }) => id === event('21'))).toBe(false)
+  const audit = await memory.client.query<{ voided_by: string }>(
+    'SELECT voided_by FROM ssj_fund_events WHERE workspace_id = $1 AND event_id = $2 AND voided_at IS NOT NULL',
+    [workspace, event('21')],
+  )
+  expect(audit.rows).toEqual([{ voided_by: workspace }])
 })
 
 it('groups all transfers by Korean calendar month and includes the repaid portion of remittances', async () => {
@@ -110,4 +126,6 @@ it('groups all transfers by Korean calendar month and includes the repaid portio
     { month: '2026-12', remittanceCents: 9000, advanceCents: 0 },
     { month: '2026-11', remittanceCents: 0, advanceCents: 2500 },
   ])
+  expect(await voidSsjFundEvent({ userId: anotherWorkspace, actorId: anotherWorkspace, eventId: event('32') }))
+    .toContain('SSJ 상환액')
 })

@@ -159,6 +159,7 @@ export async function POST(request: Request, context: Context) {
       const saved = await confirmShipmentCost({ ...cost.data, userId: loaded.userId, shipmentId, actorId: loaded.requestedByUserId, result })
       if (!saved) return NextResponse.json({ error: '이미 원가를 확정한 출고 회차입니다.' }, { status: 409 })
       revalidatePath('/costs')
+      revalidatePath('/purchasing/shipment-costs')
       return NextResponse.json({ saved: true })
     }
     if (costMode) return NextResponse.json({ error: '원가 계산 요청을 확인해주세요.' }, { status: 400 })

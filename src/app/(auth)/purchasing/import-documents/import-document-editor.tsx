@@ -244,7 +244,7 @@ export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'docume
 
       </section>}
     </section>}
-    {mode === 'cost' && data?.costPacking && <ShipmentCostPanel key={data.snapshot} packing={data.costPacking} url={url} snapshot={data.snapshot} comparison={data.costComparison}
+    {mode === 'cost' && data?.costPacking && <ShipmentCostPanel key={data.snapshot} shipmentId={shipmentId} packing={data.costPacking} url={url} snapshot={data.snapshot} comparison={data.costComparison}
       prices={Object.fromEntries(Object.entries(items).map(([id, value]) => [id, value.unitPriceCny]))} />}
     {mode === 'cost' && <section aria-label="회차 원가 상품 단가" className="space-y-3 rounded-lg border bg-background p-4">
       {busy && !data && <p>회차 원가 정보를 불러오는 중…</p>}

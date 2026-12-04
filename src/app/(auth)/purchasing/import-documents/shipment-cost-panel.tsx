@@ -1,5 +1,6 @@
 'use client'
 
+import { useRouter } from 'next/navigation'
 import { useRef, useState } from 'react'
 import { calculateShipmentCost, SHIPMENT_PURCHASE_FEE_PERCENT, SHIPMENT_PURCHASE_RATE_KRW } from '@/lib/purchasing/shipment-cost'
 import type { ShipmentCostHistoryRow } from '@/lib/purchasing/shipment-cost-store'
@@ -22,13 +23,15 @@ function CostDifference({ current, reference }: { current: number; reference: nu
   </span>
 }
 
-export function ShipmentCostPanel({ packing, prices, url, snapshot, comparison }: {
+export function ShipmentCostPanel({ packing, prices, url, snapshot, comparison, shipmentId }: {
   url: string
+  shipmentId: string
   snapshot: string
   packing: ImportDocumentDetail
   prices: Record<string, string>
   comparison?: ShipmentCostComparison
 }) {
+  const router = useRouter()
   const costForm = useRef<HTMLFormElement>(null)
   const [invoice, setInvoice] = useState<Invoice | null>(null)
   const [bl, setBl] = useState('')
@@ -179,7 +182,7 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot, comparison }
           </tr>
         })}</tbody>
       </table></div>
-      {saved ? <p role="status" className="text-sm">회차 원가를 확정했습니다. 품목리스트에서 확인할 수 있습니다.</p> :
+      {saved ? <p role="status" className="text-sm">회차 원가를 확정했습니다. 분석 화면을 여는 중입니다.</p> :
         <form id="confirm-shipment-cost" className="flex flex-wrap items-end gap-2" onSubmit={async (event) => {
           event.preventDefault()
           if (!preview || saving || uploading) return
@@ -193,6 +196,7 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot, comparison }
             })
             if (!response.ok) throw new Error((await response.json()).error || '회차 원가를 저장하지 못했습니다.')
             setSaved(true)
+            router.replace(`/purchasing/shipment-costs?shipment=${encodeURIComponent(shipmentId)}&view=analysis`)
           } catch (cause) {
             setError(cause instanceof Error ? cause.message : '회차 원가를 저장하지 못했습니다.')
           } finally {

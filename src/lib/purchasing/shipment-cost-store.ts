@@ -34,18 +34,42 @@ export async function confirmShipmentCost(entry: {
   })
 }
 
-export type ShipmentCostHistoryRow = { sku: string; bl: string; date: string; quantity: number; unitCost: number }
+type ConfirmedShipmentCost = {
+  bl: string
+  date: string
+  confirmedAt: string
+  inputs: Parameters<typeof calculateShipmentCost>[1]
+  result: ReturnType<typeof calculateShipmentCost>
+}
 
-export async function listShipmentCostHistory(userId: string, skus: string[], excludeShipmentId?: string) {
-  if (!skus.length) return []
+async function hasShipmentCostsTable() {
   const [state] = await db.execute<{ exists: boolean }>(sql`SELECT to_regclass('shipment_landed_costs') IS NOT NULL AS exists`)
-  if (!state?.exists) return []
+  return Boolean(state?.exists)
+}
+
+export async function getConfirmedShipmentCost(userId: string, shipmentId: string) {
+  if (!await hasShipmentCostsTable()) return null
+  const [entry] = await db.execute<ConfirmedShipmentCost>(sql`
+    SELECT bl, cost_date::text AS date, confirmed_at::text AS "confirmedAt", inputs, result
+    FROM shipment_landed_costs
+    WHERE user_id = ${userId} AND shipment_id = ${shipmentId}
+  `)
+  return entry ?? null
+}
+
+export type ShipmentCostHistoryRow = { sku: string; bl: string; date: string; quantity: number; unitCost: number; goods?: number | null; allocated?: number | null; cbm?: number | null; exchangeRate?: number | null }
+
+export async function listShipmentCostHistory(userId: string, skus: string[], excludeShipmentId?: string, before?: Pick<ConfirmedShipmentCost, 'date' | 'confirmedAt'>) {
+  if (!skus.length || !await hasShipmentCostsTable()) return []
   return db.execute<ShipmentCostHistoryRow>(sql`
     SELECT item->>'sku' AS sku, bl, cost_date::text AS date,
-      (item->>'quantity')::integer AS quantity, (item->>'unitCost')::numeric::float8 AS "unitCost"
+      (item->>'quantity')::integer AS quantity, (item->>'unitCost')::numeric::float8 AS "unitCost",
+      (item->>'goods')::float8 AS goods, (item->>'allocated')::float8 AS allocated,
+      (item->>'cbm')::float8 AS cbm, (inputs->>'exchangeRate')::float8 AS "exchangeRate"
     FROM shipment_landed_costs CROSS JOIN LATERAL jsonb_array_elements(result->'rows') AS items(item)
     WHERE user_id = ${userId} AND item->>'sku' IN (${sql.join(skus.map((sku) => sql`${sku}`), sql`, `)})
     ${excludeShipmentId ? sql`AND shipment_id <> ${excludeShipmentId}` : sql``}
+    ${before ? sql`AND (cost_date, confirmed_at) < (${before.date}::date, ${before.confirmedAt}::timestamptz)` : sql``}
     ORDER BY cost_date DESC, confirmed_at DESC, shipment_id DESC
   `)
 }

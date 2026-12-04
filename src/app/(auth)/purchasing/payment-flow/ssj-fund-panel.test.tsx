@@ -2,7 +2,24 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { SsjFundPanel } from './ssj-fund-panel'
 
-vi.mock('./ssj-fund-actions', () => ({ saveSsjFundEvent: vi.fn(), deleteSsjFundEvent: vi.fn() }))
+vi.mock('./ssj-fund-actions', () => ({
+  saveSsjFundEvent: vi.fn(),
+  deleteSsjFundEvent: vi.fn(),
+  recheckSsjFundDebits: vi.fn().mockResolvedValue({ checked: true }),
+}))
+
+it('allows retrying missing debits from the account balance card', async () => {
+  render(<SsjFundPanel
+    data={{
+      openingAt: '2026-11-30T07:00:00.000Z', asOf: '2026-12-04', balanceCents: null,
+      debtCents: 0, unknownDebits: 1, pending: [], monthlyFunding: [], events: [],
+    }}
+    rate={{ rate: 200, source: 'fallback', date: null }}
+    canManage={false}
+  />)
+  fireEvent.click(screen.getByRole('button', { name: '재확인' }))
+  expect(await screen.findByText('재확인했어요. 아래 건은 차감액 확인이 더 필요해요.')).toBeVisible()
+})
 
 it('previews the fee and net yuan credited from a won deposit', () => {
   render(<SsjFundPanel

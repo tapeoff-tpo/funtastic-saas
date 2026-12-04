@@ -8,6 +8,7 @@ import { assertMenuAccess, getUserMenuAccess } from '@/lib/auth/menu-access'
 import { addSsjFundEvent, voidSsjFundEvent } from '@/lib/purchasing/ssj-fund'
 import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { calculateSsjRemittance } from '@/lib/purchasing/ssj-remittance'
+import { ensurePurchaseFundDebitBackfill } from '@/lib/purchasing/purchase-fund-ledger'
 
 const path = '/purchasing/payment-flow'
 const amount = z.coerce.number().finite().min(0).max(1_000_000_000)
@@ -21,6 +22,25 @@ const schema = z.object({
 })
 
 type ActionState = { error?: string; saved?: string }
+
+export async function recheckSsjFundDebits(): Promise<{ error?: string; checked?: boolean }> {
+  await assertMenuAccess(path)
+  const user = await getCurrentUser()
+  if (!user) return { error: '로그인이 필요해요.' }
+
+  try {
+    const [userId, reference] = await Promise.all([
+      getWorkspaceUserId(user.id),
+      getLatestCnyKrwReferenceRate(),
+    ])
+    await ensurePurchaseFundDebitBackfill({ userId, fallbackExchangeRateKrw: reference.rate })
+  } catch (error) {
+    console.error('SSJ fund debit recheck failed', error instanceof Error ? error.name : 'unknown')
+    return { error: '구매 차감액을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.' }
+  }
+  revalidatePath(path)
+  return { checked: true }
+}
 
 export async function saveSsjFundEvent(_state: ActionState, form: FormData): Promise<ActionState> {
   await assertMenuAccess(path)

@@ -6,7 +6,7 @@ import type { CnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { calculateAppliedPurchaseExchangeRateKrw } from '@/lib/purchasing/purchase-costs'
 import type { SsjFundData } from '@/lib/purchasing/ssj-fund'
 import { calculateSsjRemittance } from '@/lib/purchasing/ssj-remittance'
-import { deleteSsjFundEvent, saveSsjFundEvent } from './ssj-fund-actions'
+import { deleteSsjFundEvent, recheckSsjFundDebits, saveSsjFundEvent } from './ssj-fund-actions'
 
 const yuan = (cents: number) => (cents / 100).toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' 元'
 const dateTime = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' })
@@ -174,6 +174,7 @@ export function SsjFundPanel({ data, rate, canManage }: {
   rate: CnyKrwReferenceRate
   canManage: boolean
 }) {
+  const [recheckResult, recheckAction, isRechecking] = useActionState(recheckSsjFundDebits, {})
   const [selectedMonth, setSelectedMonth] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
   const [deleteResult, deleteAction, isDeleting] = useActionState<{ eventId: string; error?: string; saved?: string }, FormData>(
@@ -192,7 +193,10 @@ export function SsjFundPanel({ data, rate, canManage }: {
   const remittance = unpaid !== null && data.balanceCents !== null && data.debtCents !== null
     ? data.debtCents + Math.max(0, unpaid - data.balanceCents) : null
   const cards = [
-    { label: '현재 계정 잔액', value: data.balanceCents, detail: '1688 계정 기준' },
+    {
+      label: '현재 계정 잔액', value: data.balanceCents, detail: '1688 계정 기준',
+      canRecheck: data.balanceCents === null && data.unknownDebits > 0,
+    },
     { label: '선충전금', value: data.debtCents, detail: 'SSJ 미상환금' },
     { label: '송금 필요 금액', value: remittance, detail: 'SSJ 상환액 + 전체 미결제 부족분' },
   ]
@@ -200,10 +204,19 @@ export function SsjFundPanel({ data, rate, canManage }: {
     <section aria-label="SSJ 정산" className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <UnpaidBalance pending={data.pending} unpaid={unpaid} applied={applied} />
-        {cards.map(({ label, value, detail }) => (
+        {cards.map(({ label, value, detail, canRecheck }) => (
           <div key={label} className={summaryCardClass}>
             <p className="text-sm text-muted-foreground">{label}</p>
-            <p className="mt-1 text-xl font-normal tabular-nums">{value === null ? '확인 필요' : yuan(value)}</p>
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              <p className="text-xl font-normal tabular-nums">{value === null ? '확인 필요' : yuan(value)}</p>
+              {canRecheck && (
+                <form action={recheckAction}>
+                  <button type="submit" disabled={isRechecking} className="rounded-md border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50">
+                    {isRechecking ? '확인 중…' : '재확인'}
+                  </button>
+                </form>
+              )}
+            </div>
             {value !== null && applied !== null && (
               <p className="text-xs tabular-nums text-muted-foreground">약 {Math.round(value / 100 * applied).toLocaleString('ko-KR')}원</p>
             )}
@@ -216,6 +229,10 @@ export function SsjFundPanel({ data, rate, canManage }: {
         <span>원화 환산 {applied?.toLocaleString('ko-KR')}원/元 · 기준환율 × 1.05</span>
         <span>원화는 예산용 환산액이에요.</span>
       </div>
+      {recheckResult.error && <p role="alert" className="text-sm text-destructive">{recheckResult.error}</p>}
+      {recheckResult.checked && <p role="status" className="text-sm text-muted-foreground">
+        {data.unknownDebits > 0 ? '재확인했어요. 아래 건은 차감액 확인이 더 필요해요.' : '구매 차감액을 반영했어요.'}
+      </p>}
       {data.unknownDebits > 0 && <p role="status" className="text-sm">원가 확인이 필요한 구매 차감 {data.unknownDebits}건이 있어요.</p>}
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="space-y-3 rounded-lg border p-4">

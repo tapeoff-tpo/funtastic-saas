@@ -7,7 +7,7 @@ import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { listChinaOutboundShipments } from '@/lib/purchasing/saas-china-outbound'
 import { getConfirmedShipmentCost, listConfirmedShipmentCostIds, listShipmentCostHistory, listShipmentCostSellingPrices } from '@/lib/purchasing/shipment-cost-store'
 import { getPurchasingItemTradeDataBySku, getPurchasingItemWorksCostsBySku } from '@/lib/purchasing/items'
-import { ShipmentCostAnalysis } from '../shipment-costs/shipment-cost-analysis'
+import { ShipmentCostAnalysis } from './shipment-cost-analysis'
 
 const path = '/purchasing/shipment-cost-analysis'
 export const metadata: Metadata = { title: '원가분석' }

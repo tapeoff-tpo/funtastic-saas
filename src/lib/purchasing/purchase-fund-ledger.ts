@@ -6,6 +6,7 @@ import {
   purchaseFundEntries,
   purchaseRequestItems,
 } from '@/lib/db/schema'
+import { calculatePurchaseFundDeposit } from './purchase-fund-rate'
 import { calculatePurchaseCosts } from './purchase-costs'
 import { summarizeFundMonths, type FundMonth } from './purchase-fund-monthly'
 import { buildRequestedFundCharges, requestedChargeOpeningBoundary } from './purchase-fund-requested'
@@ -82,6 +83,7 @@ export type PurchaseFundLedgerData = {
     entryType: PurchaseFundEntryType
     occurredOn: string
     amountKrw: number
+    personalCny?: number
     amountCny: number | null
     memo: string | null
     detail: string
@@ -524,6 +526,7 @@ export async function createPurchaseFundCredit(input: {
   occurredOn: string
   amountKrw?: number
   amountCny: number
+  remittance?: { receivedCny: number; feePercent: number; personalCny: number }
   memo?: string | null
 }) {
   await ensurePurchaseFundLedgerSchema()
@@ -535,7 +538,14 @@ export async function createPurchaseFundCredit(input: {
   if (!Number.isFinite(amountKrw) || amountKrw < 0) {
     throw new Error('입금액(원화)은 0원 이상이어야 합니다.')
   }
-  if (!Number.isFinite(input.amountCny) || input.amountCny < 0.01) {
+  const remittance = input.remittance && calculatePurchaseFundDeposit(
+    input.remittance.receivedCny, input.remittance.feePercent, input.remittance.personalCny,
+  )
+  if (remittance && (input.entryType !== 'deposit' || amountKrw < 1)) {
+    throw new Error('송금 내역의 보낸 원화를 확인해주세요.')
+  }
+  const creditedCny = remittance?.creditedCny ?? input.amountCny
+  if (!Number.isFinite(creditedCny) || creditedCny < 0.01) {
     throw new Error('위안화 입금액은 0.01위안 이상이어야 합니다.')
   }
 
@@ -546,7 +556,8 @@ export async function createPurchaseFundCredit(input: {
       entryType: input.entryType,
       occurredOn: input.occurredOn,
       amountKrw: String(Math.round(amountKrw)),
-      amountCny: String(Math.round(input.amountCny * 100) / 100),
+      amountCny: String(Math.round(creditedCny * 100) / 100),
+      ...(remittance && { details: { remittance } }),
       memo: normalizeMemo(input.memo),
       createdBy: input.createdBy,
     })
@@ -694,6 +705,10 @@ export async function getPurchaseFundLedgerData(
       amountCny,
       memo: row.memo,
       detail: ledgerEntryDetail(row),
+      ...(row.details.remittance && typeof row.details.remittance === 'object' && 'personalCny' in row.details.remittance
+        && typeof row.details.remittance.personalCny === 'number'
+        ? { personalCny: row.details.remittance.personalCny }
+        : {}),
       balanceKrw: Math.round(balanceKrw),
       balanceCny: cnyBalanceKnown ? Math.round(balanceCny * 100) / 100 : null,
       isManualCredit,
@@ -883,6 +898,10 @@ function ledgerEntryDetail(row: {
   details: Record<string, unknown>
 }) {
   if (row.entryType !== 'purchase_debit') {
+    const remittance = row.details.remittance
+    if (remittance && typeof remittance === 'object' && 'receivedCny' in remittance && 'feeCny' in remittance && 'personalCny' in remittance) {
+      return [row.memo?.trim(), `받은 위안화 ${remittance.receivedCny} · 수수료 ${remittance.feeCny} · 개인 제외 ${remittance.personalCny} CNY`].filter(Boolean).join(' · ')
+    }
     return row.memo?.trim() || (row.entryType === 'opening_balance' ? '기초잔액' : '입금')
   }
   const productSummary = rawString(row.details.productSummary)

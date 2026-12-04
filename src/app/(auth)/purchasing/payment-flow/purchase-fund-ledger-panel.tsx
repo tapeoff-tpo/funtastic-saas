@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import type { CnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
+import { calculatePurchaseFundDeposit } from '@/lib/purchasing/purchase-fund-rate'
 import { calculateAppliedPurchaseExchangeRateKrw } from '@/lib/purchasing/purchase-costs'
 import type {
   PurchaseFundLedgerData,
@@ -32,6 +33,11 @@ export function PurchaseFundLedgerPanel({
   const [occurredOn, setOccurredOn] = useState(todayKst())
   const [amountKrw, setAmountKrw] = useState('')
   const [amountCny, setAmountCny] = useState('')
+  const [feePercent, setFeePercent] = useState('3')
+  const [personalCny, setPersonalCny] = useState('')
+  const remittance = entryType === 'deposit' ? calculatePurchaseFundDeposit(
+    parseFormattedNumber(amountCny), Number(feePercent), parseFormattedNumber(personalCny),
+  ) : null
   const [memo, setMemo] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [isPending, startTransition] = useTransition()
@@ -43,6 +49,8 @@ export function PurchaseFundLedgerPanel({
     setOccurredOn(todayKst())
     setAmountKrw('')
     setAmountCny('')
+    setFeePercent('3')
+    setPersonalCny('')
     setMemo('')
     setError(null)
   }
@@ -50,8 +58,8 @@ export function PurchaseFundLedgerPanel({
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const parsedKrw = amountKrw.trim() ? parseFormattedNumber(amountKrw) : 0
-    const parsedCny = parseFormattedNumber(amountCny)
-    if (!Number.isFinite(parsedKrw) || parsedKrw < 0) {
+    const parsedCny = remittance?.creditedCny ?? parseFormattedNumber(amountCny)
+    if (!Number.isFinite(parsedKrw) || parsedKrw < (remittance ? 1 : 0)) {
       setError('입금액(원화)을 올바르게 입력해주세요.')
       return
     }
@@ -70,6 +78,11 @@ export function PurchaseFundLedgerPanel({
           occurredOn,
           amountKrw: parsedKrw,
           amountCny: parsedCny,
+          ...(remittance && { remittance: {
+            receivedCny: remittance.receivedCny,
+            feePercent: remittance.feePercent,
+            personalCny: remittance.personalCny,
+          } }),
           memo: memo.trim() || null,
         }),
       })
@@ -166,7 +179,7 @@ export function PurchaseFundLedgerPanel({
                 </div>
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div className="space-y-1.5">
-                    <Label htmlFor="purchase-fund-krw">입금액 (원화, 선택)</Label>
+                    <Label htmlFor="purchase-fund-krw">{remittance ? '보낸 원화 *' : '입금액 (원화, 선택)'}</Label>
                     <div className="relative">
                       <Input
                         id="purchase-fund-krw"
@@ -181,7 +194,7 @@ export function PurchaseFundLedgerPanel({
                     </div>
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="purchase-fund-cny">입금액 (위안화) *</Label>
+                    <Label htmlFor="purchase-fund-cny">{remittance ? '받은 위안화 (수수료 차감 전) *' : '입금액 (위안화) *'}</Label>
                     <div className="relative">
                       <Input
                         id="purchase-fund-cny"
@@ -197,6 +210,19 @@ export function PurchaseFundLedgerPanel({
                     </div>
                   </div>
                 </div>
+                {remittance && <div className="grid grid-cols-2 gap-3">
+                  <label className="grid gap-1.5 text-sm">구매대행 수수료 (%)
+                    <Input type="number" min="0" max="100" step="0.01" required value={feePercent}
+                      onChange={(event) => setFeePercent(event.target.value)} disabled={isPending} />
+                  </label>
+                  <label className="grid gap-1.5 text-sm">개인 제외액 (위안)
+                    <Input inputMode="decimal" value={personalCny} placeholder="0"
+                      onChange={(event) => setPersonalCny(formatDecimalInput(event.target.value))} disabled={isPending} />
+                  </label>
+                  <p className="col-span-2 text-sm text-muted-foreground">
+                    수수료 {formatCny(remittance.feeCny)} 元 · 현지 계좌 입금액 <strong>{formatCny(remittance.creditedCny)} 元</strong>
+                  </p>
+                </div>}
                 <div className="space-y-1.5">
                   <Label htmlFor="purchase-fund-memo">메모</Label>
                   <Input
@@ -295,7 +321,7 @@ export function PurchaseFundLedgerPanel({
             <div className="mt-2 divide-y rounded-md border">
               {data.entries.filter((entry) => entry.isManualCredit).map((entry) => (
                 <div key={entry.id} className="flex items-center justify-between gap-3 p-3 text-sm">
-                  <div><span>{entry.occurredOn} · {entryTypeLabel(entry.entryType)}</span>{entry.memo ? <span className="ml-2 text-muted-foreground">{entry.memo}</span> : null}</div>
+                  <div><span>{entry.occurredOn} · {entryTypeLabel(entry.entryType)}</span><span className="ml-2 text-muted-foreground">{entry.detail}</span></div>
                   <div className="flex items-center gap-2"><LedgerAmount amountCny={entry.amountCny} amountKrw={entry.amountKrw} /><Button type="button" size="icon-sm" variant="ghost" onClick={() => voidEntry(entry.id)} disabled={isPending} aria-label="입금 내역 취소"><Trash2 /></Button></div>
                 </div>
               ))}

@@ -4,8 +4,10 @@ import { z } from 'zod'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import {
   createPurchaseFundCredit,
+  getPurchaseFundLedgerData,
   PURCHASE_FUND_MANUAL_ENTRY_TYPES,
 } from '@/lib/purchasing/purchase-fund-ledger'
+import { calculatePurchaseFundBalanceRate } from '@/lib/purchasing/purchase-fund-rate'
 import { createClient } from '@/lib/auth/server'
 
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isCalendarDate)
@@ -15,8 +17,27 @@ const bodySchema = z.object({
   occurredOn: dateSchema,
   amountKrw: z.number().nonnegative().max(100_000_000_000).default(0),
   amountCny: z.number().min(0.01).max(1_000_000_000),
+  remittance: z.object({
+    receivedCny: z.number().min(0.01).max(1_000_000_000),
+    feePercent: z.number().min(0).max(100),
+    personalCny: z.number().nonnegative().max(1_000_000_000),
+  }).strict().optional(),
   memo: z.string().trim().max(500).nullable().optional(),
 }).strict()
+
+export async function GET(request: NextRequest) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: '로그인이 필요합니다.' }, { status: 401 })
+  const date = dateSchema.safeParse(request.nextUrl.searchParams.get('rateDate'))
+  if (!date.success) return NextResponse.json({ error: '매입 기준일을 확인해주세요.' }, { status: 400 })
+
+  const ledger = await getPurchaseFundLedgerData(await getWorkspaceUserId(user.id))
+  const entries = ledger.entries.filter(({ id }) => !id.startsWith('request:'))
+  return NextResponse.json({ result: calculatePurchaseFundBalanceRate(entries, date.data) }, {
+    headers: { 'Cache-Control': 'private, no-store' },
+  })
+}
 
 export async function POST(request: NextRequest) {
   const supabase = await createClient()

@@ -18,6 +18,9 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
   const [invoice, setInvoice] = useState<Invoice | null>(null)
   const [bl, setBl] = useState('')
   const [date, setDate] = useState('')
+  const [rateDate, setRateDate] = useState(packing.shipment.plannedOutboundDate ?? '')
+  const [loadingRate, setLoadingRate] = useState(false)
+  const [rateNotice, setRateNotice] = useState('')
   const [uploading, setUploading] = useState(false)
   const [preview, setPreview] = useState<{ result: ReturnType<typeof calculateShipmentCost>; inputs: Parameters<typeof calculateShipmentCost>[1]; prices: string; billedCbm: number | null }>()
   const priceSnapshot = JSON.stringify(prices)
@@ -39,6 +42,29 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
       setPreview({ result, inputs, prices: priceSnapshot, billedCbm })
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '원가를 계산하지 못했습니다.')
+    }
+  }
+
+  async function loadPurchaseFundRate() {
+    setLoadingRate(true)
+    setRateNotice('')
+    setError('')
+    try {
+      const response = await fetch(`/api/purchasing/payment-flow/fund-entries?rateDate=${encodeURIComponent(rateDate)}`)
+      const body = await response.json()
+      if (!response.ok) throw new Error(body.error ?? '발주금액 환율을 불러오지 못했습니다.')
+      if (!body.result) throw new Error('해당 날짜의 잔액 환율을 계산할 수 없습니다. 입금 내역을 확인하거나 직접 입력해주세요.')
+      const form = costForm.current
+      const field = form?.elements.namedItem('rate')
+      if (field instanceof HTMLInputElement) {
+        field.value = String(Math.round(body.result.rate * 1_000_000) / 1_000_000)
+        setPreview(undefined)
+        setRateNotice(`${rateDate} 기준 · 발주 잔액 ${won(body.result.balanceCny)}위안 · 가중평균 ${won(body.result.rate)}원/위안`)
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '발주금액 환율을 불러오지 못했습니다.')
+    } finally {
+      setLoadingRate(false)
     }
   }
 
@@ -99,7 +125,23 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
       청구서 {invoice.invoiceNo} · B/L {invoice.bl}
       {invoice.customsRate != null && ` · 신고 환율 ${invoice.customsRate}원/CNY`}
     </p>}
-    <form ref={costForm} className="space-y-3" onChange={() => setPreview(undefined)} onSubmit={(event) => {
+    <div className="flex flex-wrap items-end gap-2">
+      <label className="grid gap-1 text-sm">매입 기준일
+        <input type="date" value={rateDate} disabled={loadingRate} onChange={(event) => {
+          setRateDate(event.target.value)
+          setRateNotice('')
+        }} className="rounded border bg-background px-2 py-1.5" />
+      </label>
+      <button type="button" disabled={!rateDate || loadingRate || saving} onClick={() => void loadPurchaseFundRate()}
+        className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">
+        {loadingRate ? '불러오는 중…' : '발주금액 환율 적용'}
+      </button>
+      {rateNotice && <p role="status" className="text-sm text-muted-foreground">{rateNotice}</p>}
+    </div>
+    <form ref={costForm} className="space-y-3" onChange={(event) => {
+      setPreview(undefined)
+      if (event.target instanceof HTMLInputElement && event.target.name === 'rate') setRateNotice('')
+    }} onSubmit={(event) => {
       event.preventDefault()
       calculate(event.currentTarget)
     }}>

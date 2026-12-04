@@ -39,7 +39,7 @@ describe('숏미팅 상품에서 원본 주문으로 이동', () => {
     expect(JSON.parse(fetchMock.mock.calls.at(-1)![1].body).sku).toBeFalsy()
   })
 
-  it('크게 보기에서 상품을 선택하면 팝업이 닫히고 원본 필터가 적용된다', async () => {
+  it('크게 보기에서 상품을 선택하면 팝업 안에 필터된 원본이 열린다', async () => {
     const fetchMock = mockSource()
     vi.stubGlobal('fetch', fetchMock)
     render(<ShortMeetingTabs {...base} meetingRound="2" />)
@@ -47,9 +47,9 @@ describe('숏미팅 상품에서 원본 주문으로 이동', () => {
     const dialog = await screen.findByRole('dialog')
     const firstRow = within(dialog).getByText('001-01').closest('tr')!
     fireEvent.click(within(firstRow).getByRole('button', { name: /원목 테이블/ }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(screen.getByRole('tab', { name: '주문서 원본' })).toHaveAttribute('aria-selected', 'true')
-    expect(await screen.findByText('고객A')).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(within(dialog).getByRole('tab', { name: '주문서 원본' })).toHaveAttribute('aria-selected', 'true')
+    expect(await within(dialog).findByText('고객A')).toBeInTheDocument()
     expect(JSON.parse(fetchMock.mock.calls.at(-1)![1].body)).toMatchObject({ round: '2', sku: '001-01' })
   })
 

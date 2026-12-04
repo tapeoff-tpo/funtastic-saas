@@ -13,15 +13,21 @@ it('compares the confirmed unit cost and explains the change from the preceding 
       ] },
     }}
     history={[{ sku: 'A', bl: 'OLD', date: '2026-11-20', quantity: 20, goods: 40_000, allocated: 8000, cbm: 3, unitCost: 2400, exchangeRate: 200 }]}
+    channels={new Map([['A', [
+      { id: 'mall', label: '판매몰', price: 3000, fee: 10, shipping: 300 },
+      { id: 'other', label: '다른 판매몰', price: 3100, fee: null, shipping: null },
+    ]]])}
     masterPrices={new Map([['A', { unitPriceCny: 10 }]])}
     sellingPrices={new Map([['A', { b2b: 2200, b2c: 3000 }]])}
     works={new Map([['A', 2000]])}
   />)
 
   expect(screen.getByText('B2B 2,200원 · 원가보다 300원 낮음')).toBeInTheDocument()
-  const row = within(screen.getByRole('row', { name: /상품 A/ }))
-  expect(row.getByText('웍스 대비 +1.4 위안')).toBeInTheDocument()
+  const row = within(screen.getByRole('region', { name: '선택 품목 원가 상세' }))
+  expect(row.getByText(/웍스 대비 \+1.4 위안/)).toBeInTheDocument()
   expect(row.getByText('+500원 (+25%)')).toBeInTheDocument()
-  expect(row.getByText('개당 매입액 +200원 · 개당 부대비용 -100원')).toBeInTheDocument()
-  expect(row.getByText('적용 환율 200원 → 205원/위안')).toBeInTheDocument()
+  expect(row.getByText(/개당 매입액 \+200원 · 개당 부대비용 -100원/)).toBeInTheDocument()
+  expect(row.getByText('-100원', { exact: true })).toBeInTheDocument()
+  expect(row.getByText('비용 확인 필요')).toBeInTheDocument()
+  expect(row.getByText('200원 → 205원/위안')).toBeInTheDocument()
 })

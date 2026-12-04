@@ -113,8 +113,10 @@ export async function listShipmentCostHistory(userId: string, skus: string[], ex
   `)
 }
 
-export async function listShipmentCostSellingPrices(userId: string, skus: string[]) {
-  if (!skus.length) return new Map<string, { b2b: number | null; b2c: number | null }>()
+type ShipmentSellingPrice = { b2b: number | null; b2c: number | null; registration: Record<string, unknown> | null }
+
+export async function listShipmentCostSellingPrices(userId: string, skus: string[]): Promise<Map<string, ShipmentSellingPrice>> {
+  if (!skus.length) return new Map()
   const skuList = sql.join(skus.map((sku) => sql`${sku}`), sql`, `)
   const rows = await db.execute<{ sku: string; raw: Record<string, unknown> | null; b2b: string | number | null; b2c: string | number | null }>(sql`
     WITH registered AS (
@@ -134,6 +136,6 @@ export async function listShipmentCostSellingPrices(userId: string, skus: string
     const common = getCommonPrice(raw ?? {})
     const resolve = (workflow: string | number | null, field: string) =>
       [priceAmount(workflow), priceAmount(raw?.[field]), common].find((value) => value != null && value > 0) ?? null
-    return [sku, { b2b: resolve(b2b, 'B2B 판매가'), b2c: resolve(b2c, 'B2C 판매가') }]
+    return [sku, { b2b: resolve(b2b, 'B2B 판매가'), b2c: resolve(b2c, 'B2C 판매가'), registration: raw === null ? null : { ...raw, __productB2BPrice: b2b, __productB2CPrice: b2c } }]
   }))
 }

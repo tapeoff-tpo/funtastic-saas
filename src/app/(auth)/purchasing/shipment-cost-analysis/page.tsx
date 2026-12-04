@@ -7,6 +7,9 @@ import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { listChinaOutboundShipments } from '@/lib/purchasing/saas-china-outbound'
 import { getConfirmedShipmentCost, listConfirmedShipmentCostIds, listShipmentCostHistory, listShipmentCostSellingPrices } from '@/lib/purchasing/shipment-cost-store'
 import { getPurchasingItemTradeDataBySku, getPurchasingItemWorksCostsBySku } from '@/lib/purchasing/items'
+import { getPriceRegistrationFees } from '@/lib/analytics/price-registration-fees'
+import { getMallBasePrice, marketplaceFeeId, priceAmount, registrationPriceKey, registrationShippingKey } from '@/lib/analytics/price-registration-values'
+import { findMarketplaceProductIds, getManualRegistrationTargets } from '../../analytics/price-table/price-table-columns'
 import { ShipmentCostAnalysis } from './shipment-cost-analysis'
 
 const path = '/purchasing/shipment-cost-analysis'
@@ -67,12 +70,28 @@ async function ConfirmedCostDetails({ workspaceId, shipmentId, confirmed }: {
   confirmed: NonNullable<Awaited<ReturnType<typeof getConfirmedShipmentCost>>>
 }) {
   const skus = [...new Set(confirmed.result.rows.map(({ sku }) => sku.trim()))]
-  const [history, works, masterPrices, sellingPrices] = await Promise.all([
+  const [history, works, masterPrices, sellingPrices, fees] = await Promise.all([
     listShipmentCostHistory(workspaceId, skus, shipmentId, confirmed),
     getPurchasingItemWorksCostsBySku(workspaceId, skus),
     getPurchasingItemTradeDataBySku(workspaceId, skus),
     listShipmentCostSellingPrices(workspaceId, skus),
+    getPriceRegistrationFees(workspaceId),
   ])
+  const targets = getManualRegistrationTargets('상품등록').filter(({ id }) => id !== 'b2b' && id !== 'b2c')
+  const channels = new Map([...sellingPrices].flatMap(([sku, { registration }]) => {
+    if (!registration) return []
+    const identifiers = Object.fromEntries(Object.entries(registration).filter(([, value]) => typeof value === 'string')) as Record<string, string>
+    return [[sku, targets.flatMap((target) => {
+      if (!findMarketplaceProductIds(identifiers, target).length) return []
+      const price = priceAmount(registration[registrationPriceKey(target.id)]) ?? getMallBasePrice(registration, target.id, target.valueKey)
+      if (price === null || price <= 0) return []
+      return [{
+        id: target.id, label: target.label, price,
+        fee: fees[marketplaceFeeId(target.id)] ?? null,
+        shipping: priceAmount(registration[registrationShippingKey(target.id)]),
+      }]
+    })] as const]
+  }))
   return <ShipmentCostAnalysis confirmed={confirmed} history={history} works={works}
-    masterPrices={masterPrices} sellingPrices={sellingPrices} />
+    masterPrices={masterPrices} sellingPrices={new Map([...sellingPrices].map(([sku, { b2b, b2c }]) => [sku, { b2b, b2c }]))} channels={channels} />
 }

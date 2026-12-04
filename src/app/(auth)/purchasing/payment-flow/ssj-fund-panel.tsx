@@ -1,6 +1,7 @@
 'use client'
 
 import { useActionState, useRef, useState } from 'react'
+import { Dialog } from '@base-ui/react/dialog'
 import type { CnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { calculateAppliedPurchaseExchangeRateKrw } from '@/lib/purchasing/purchase-costs'
 import type { SsjFundData } from '@/lib/purchasing/ssj-fund'
@@ -11,6 +12,82 @@ const yuan = (cents: number) => (cents / 100).toLocaleString('ko-KR', { minimumF
 const dateTime = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' })
 const inputClass = 'block w-full rounded-md border bg-background px-2.5 py-2 text-sm'
 const buttonClass = 'rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50'
+const summaryCardClass = 'rounded-lg border bg-muted/20 p-4'
+
+function pendingTotal(rows: SsjFundData['pending']) {
+  return rows.some((row) => row.amountCents === null)
+    ? null : rows.reduce((total, row) => total + (row.amountCents ?? 0), 0)
+}
+
+function UnpaidBalance({ pending, unpaid, applied }: {
+  pending: SsjFundData['pending']; unpaid: number | null; applied: number | null
+}) {
+  const bulk = pending.filter((row) => row.bulk)
+  const regularCents = pendingTotal(pending.filter((row) => !row.bulk))
+  const bulkCents = pendingTotal(bulk)
+  const bulkAmount = bulkCents === null ? '원가 확인 필요' : yuan(bulkCents)
+  return (
+    <Dialog.Root>
+      <Dialog.Trigger className={`${summaryCardClass} text-left hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring`}>
+        <span className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
+          <span>발주 미결제 잔액</span>
+          <span className="text-xs">상세 보기</span>
+        </span>
+        <span className="mt-1 block text-xl tabular-nums">{unpaid === null ? '확인 필요' : yuan(unpaid)}</span>
+        {unpaid !== null && applied !== null && (
+          <span className="block text-xs tabular-nums text-muted-foreground">약 {Math.round(unpaid / 100 * applied).toLocaleString('ko-KR')}원</span>
+        )}
+        {bulk.length > 0 && (
+          <span className="mt-1 block text-xs tabular-nums text-muted-foreground">대량결제대기 포함 · {bulkAmount}</span>
+        )}
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/40" />
+        <Dialog.Popup className="fixed left-1/2 top-1/2 z-50 max-h-[85dvh] w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border bg-background p-5 shadow-xl">
+          <div className="flex items-center justify-between gap-3">
+            <Dialog.Title className="text-lg font-semibold">발주 미결제 잔액 상세</Dialog.Title>
+            <Dialog.Close className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted">닫기</Dialog.Close>
+          </div>
+          <dl className="my-4 grid grid-cols-2 gap-3">
+            <div className="rounded-md border bg-muted/20 p-3">
+              <dt className="text-sm text-muted-foreground">일반 발주 미결제</dt>
+              <dd className="mt-1 font-medium tabular-nums">{regularCents === null ? '원가 확인 필요' : yuan(regularCents)}</dd>
+            </div>
+            <div className="rounded-md border bg-muted/20 p-3">
+              <dt className="text-sm text-muted-foreground">대량결제대기 합계</dt>
+              <dd className="mt-1 font-medium tabular-nums">{bulkAmount}</dd>
+            </div>
+          </dl>
+          <h2 className="mb-2 text-sm font-semibold">대량결제대기 목록</h2>
+          {bulk.length === 0 ? (
+            <p className="text-sm text-muted-foreground">대량결제대기 건이 없어요.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="text-muted-foreground"><tr>
+                  <th scope="col" className="whitespace-nowrap py-2 pr-3">구입관리코드</th>
+                  <th scope="col" className="pr-3">상품</th>
+                  <th scope="col" className="whitespace-nowrap pr-3 text-right">미결제금액</th>
+                  <th scope="col" className="whitespace-nowrap">결제 예정일</th>
+                </tr></thead>
+                <tbody>
+                  {bulk.map((row) => (
+                    <tr key={row.key} className="border-t">
+                      <td className="whitespace-nowrap py-2 pr-3">{row.code ?? '—'}</td>
+                      <td className="min-w-32 pr-3">{row.name}</td>
+                      <td className="whitespace-nowrap pr-3 text-right tabular-nums">{row.amountCents === null ? '원가 확인' : yuan(row.amountCents)}</td>
+                      <td className="whitespace-nowrap">{row.due ?? '미정'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
+}
 
 function EventForm({ referenceRate, opening = false, unavailable = false }: {
   referenceRate: number; opening?: boolean; unavailable?: boolean
@@ -111,22 +188,20 @@ export function SsjFundPanel({ data, rate, canManage }: {
   const months = [...new Set([month, data.asOf.slice(0, 7), ...data.monthlyFunding.map((funding) => funding.month)])].sort().reverse()
   const monthlyFunding = data.monthlyFunding.find((funding) => funding.month === month)
   const applied = calculateAppliedPurchaseExchangeRateKrw(rate.rate)
-  const unpaid = data.pending.some((row) => row.amountCents === null)
-    ? null : data.pending.reduce((total, row) => total + (row.amountCents ?? 0), 0)
+  const unpaid = pendingTotal(data.pending)
   const remittance = unpaid !== null && data.balanceCents !== null && data.debtCents !== null
     ? data.debtCents + Math.max(0, unpaid - data.balanceCents) : null
   const cards = [
-    { label: '발주 미결제 잔액', value: unpaid, detail: '대량결제대기 포함' },
     { label: '현재 계정 잔액', value: data.balanceCents, detail: '1688 계정 기준' },
     { label: '선충전금', value: data.debtCents, detail: 'SSJ 미상환금' },
     { label: '송금 필요 금액', value: remittance, detail: 'SSJ 상환액 + 전체 미결제 부족분' },
   ]
-  const bulk = data.pending.filter((row) => row.bulk)
   return (
     <section aria-label="SSJ 정산" className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <UnpaidBalance pending={data.pending} unpaid={unpaid} applied={applied} />
         {cards.map(({ label, value, detail }) => (
-          <div key={label} className="rounded-lg border bg-muted/20 p-4">
+          <div key={label} className={summaryCardClass}>
             <p className="text-sm text-muted-foreground">{label}</p>
             <p className="mt-1 text-xl font-normal tabular-nums">{value === null ? '확인 필요' : yuan(value)}</p>
             {value !== null && applied !== null && (
@@ -142,23 +217,6 @@ export function SsjFundPanel({ data, rate, canManage }: {
         <span>원화는 예산용 환산액이에요.</span>
       </div>
       {data.unknownDebits > 0 && <p role="status" className="text-sm">원가 확인이 필요한 구매 차감 {data.unknownDebits}건이 있어요.</p>}
-      <section className="space-y-3 rounded-lg border p-4">
-        <h2 className="text-base font-medium">대량결제대기</h2>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="text-muted-foreground"><tr><th>구입관리코드</th><th>상품</th><th>미결제금액</th><th>결제 예정일</th></tr></thead>
-            <tbody>
-              {bulk.length === 0 && <tr><td colSpan={4} className="py-2">대량결제대기 건이 없어요.</td></tr>}
-              {bulk.map((row) => (
-                <tr key={row.key} className="border-t">
-                  <td className="py-2">{row.code ?? '—'}</td><td>{row.name}</td>
-                  <td>{row.amountCents === null ? '원가 확인' : yuan(row.amountCents)}</td><td>{row.due ?? '미정'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="space-y-3 rounded-lg border p-4">
           <h2 className="text-base font-medium">SSJ 선충전·송금 기록</h2>

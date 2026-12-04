@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { SsjFundPanel } from './ssj-fund-panel'
 
@@ -35,9 +35,38 @@ it('keeps the regular transaction sections visible before the opening balance is
 
   expect(screen.getByRole('heading', { name: 'SSJ 선충전·송금 기록' })).toBeVisible()
   expect(screen.getByRole('heading', { name: '거래내역' })).toBeVisible()
+  expect(screen.getByRole('button', { name: /발주 미결제 잔액/ })).not.toHaveTextContent('대량결제대기 포함')
   expect(screen.getByRole('button', { name: '거래 등록' })).toBeDisabled()
   const settings = screen.getByText('마감 잔액 설정').closest('details')
   expect(settings).not.toHaveAttribute('open')
+})
+
+it.each([
+  [2_000_000, '20,000.00 元', '23,000.00 元'],
+  [null, '원가 확인 필요', '확인 필요'],
+])('shows the bulk subtotal and opens details for unpaid amount %s', async (amountCents, bulkAmount, total) => {
+  render(<SsjFundPanel
+    data={{
+      openingAt: '2026-11-30T07:00:00.000Z', asOf: '2026-12-04', balanceCents: 0,
+      debtCents: 0, unknownDebits: 0, monthlyFunding: [], events: [],
+      pending: [
+        { key: 'regular', name: '일반 상품', code: 'A', bulk: false, due: null, amountCents: 300_000 },
+        { key: 'bulk', name: '대량 상품', code: 'B', bulk: true, due: '2026-12-10', amountCents },
+      ],
+    }}
+    rate={{ rate: 200, source: 'fallback', date: null }}
+    canManage
+  />)
+  expect(screen.queryByText('대량 상품')).not.toBeInTheDocument()
+  const card = screen.getByRole('button', { name: /발주 미결제 잔액/ })
+  expect(card).toHaveTextContent(total)
+  expect(card).toHaveTextContent(`대량결제대기 포함 · ${bulkAmount}`)
+  fireEvent.click(card)
+  const dialog = await screen.findByRole('dialog', { name: '발주 미결제 잔액 상세' })
+  expect(within(dialog).getByText('일반 발주 미결제').nextElementSibling).toHaveTextContent('3,000.00 元')
+  expect(within(dialog).getByText('대량결제대기 합계').nextElementSibling).toHaveTextContent(bulkAmount)
+  expect(within(dialog).getByRole('row', { name: /B 대량 상품.*2026-12-10/ })).toBeVisible()
+  expect(within(dialog).queryByText('일반 상품')).not.toBeInTheDocument()
 })
 
 it.each([

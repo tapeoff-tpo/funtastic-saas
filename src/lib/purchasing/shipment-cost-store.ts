@@ -40,6 +40,7 @@ type ConfirmedShipmentCost = {
   confirmedAt: string
   inputs: Parameters<typeof calculateShipmentCost>[1]
   result: ReturnType<typeof calculateShipmentCost>
+  purchasePricesCny: Record<string, number>
 }
 
 async function hasShipmentCostsTable() {
@@ -50,8 +51,19 @@ async function hasShipmentCostsTable() {
 export async function getConfirmedShipmentCost(userId: string, shipmentId: string) {
   if (!await hasShipmentCostsTable()) return null
   const [entry] = await db.execute<ConfirmedShipmentCost>(sql`
-    SELECT bl, cost_date::text AS date, confirmed_at::text AS "confirmedAt", inputs, result
-    FROM shipment_landed_costs
+    SELECT bl, cost_date::text AS date, confirmed_at::text AS "confirmedAt", inputs, result,
+      COALESCE((
+        SELECT jsonb_object_agg(sku, unit_price)
+        FROM (
+          SELECT BTRIM(i.sku) AS sku,
+            SUM((c.inputs->'prices'->>i.id::text)::numeric * i.reserved_quantity) / SUM(i.reserved_quantity) AS unit_price
+          FROM china_outbound_shipment_items i
+          WHERE i.user_id = c.user_id AND i.shipment_id = c.shipment_id
+          GROUP BY BTRIM(i.sku)
+          HAVING BOOL_AND(jsonb_typeof(c.inputs->'prices'->i.id::text) IS NOT DISTINCT FROM 'number')
+        ) priced_items
+      ), '{}'::jsonb) AS "purchasePricesCny"
+    FROM shipment_landed_costs c
     WHERE user_id = ${userId} AND shipment_id = ${shipmentId}
   `)
   return entry ?? null

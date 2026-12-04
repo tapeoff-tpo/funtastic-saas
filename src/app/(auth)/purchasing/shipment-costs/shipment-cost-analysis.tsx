@@ -1,5 +1,6 @@
 import type { getConfirmedShipmentCost, ShipmentCostHistoryRow } from '@/lib/purchasing/shipment-cost-store'
 
+const cny = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 4 })
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 2 })
 const won = (value: number) => `${number.format(value)}원`
 const signed = (value: number) => `${value >= 0.005 ? '+' : ''}${won(Math.abs(value) < 0.005 ? 0 : value)}`
@@ -10,10 +11,11 @@ function difference(current: number, previous: number) {
   return `${signed(delta)}${percent === null ? '' : ` (${percent >= 0.005 ? '+' : ''}${number.format(Math.abs(percent) < 0.005 ? 0 : percent)}%)`}`
 }
 
-export function ShipmentCostAnalysis({ confirmed, history, works }: {
+export function ShipmentCostAnalysis({ confirmed, history, works, masterPrices }: {
   confirmed: NonNullable<Awaited<ReturnType<typeof getConfirmedShipmentCost>>>
   history: readonly ShipmentCostHistoryRow[]
   works: ReadonlyMap<string, number>
+  masterPrices: ReadonlyMap<string, { unitPriceCny: number | null }>
 }) {
   const previousBySku = new Map<string, ShipmentCostHistoryRow>()
   for (const entry of history) {
@@ -26,21 +28,32 @@ export function ShipmentCostAnalysis({ confirmed, history, works }: {
     <p className="text-sm text-muted-foreground">
       {confirmed.date} · B/L {confirmed.bl} · 적용 환율 {won(confirmed.inputs.exchangeRate)}/위안 · 배분 부대비용 {won(confirmed.result.distributable)}
     </p>
-    <p className="text-sm text-muted-foreground">같은 품목의 직전 확정 회차와 개당 매입액 및 부대비용을 비교합니다.</p>
+    <p className="text-sm text-muted-foreground">같은 품목의 직전 확정 회차와 개당 매입액 및 부대비용을 비교합니다. 위안화 매입단가는 수수료와 부대비용을 더하기 전의 개당 금액입니다.</p>
     <div className="overflow-auto">
       <table className="w-full text-left text-sm">
         <thead className="bg-muted"><tr>
-          {['품목', '이번 단위원가', '웍스 기준 원가', '직전 회차 원가', '직전 대비 변동 내역'].map((label) =>
+          {['품목', '웍스 위안화 기준', '이번 매입단가 (위안)', '이번 단위원가', '웍스 기준 원가', '직전 회차 원가', '직전 대비 변동 내역'].map((label) =>
             <th key={label} className="whitespace-nowrap p-2">{label}</th>)}
         </tr></thead>
         <tbody>{confirmed.result.rows.map((row) => {
           const sku = row.sku.trim()
           const previous = previousBySku.get(sku)
           const worksCost = works.get(sku)
+          const masterCny = masterPrices.get(sku)?.unitPriceCny
+          const currentCny = confirmed.purchasePricesCny[sku]
+          const deltaCny = masterCny != null && currentCny != null
+            ? Number((currentCny - masterCny).toFixed(4)) : null
           const goodsDelta = previous?.quantity && previous.goods != null ? row.goods / row.quantity - previous.goods / previous.quantity : null
           const allocatedDelta = previous?.quantity && previous.allocated != null ? row.allocated / row.quantity - previous.allocated / previous.quantity : null
           return <tr key={row.sku} className="border-t align-top">
             <td className="p-2">{row.name}<div className="text-xs text-muted-foreground">{row.sku}</div></td>
+            <td className="whitespace-nowrap p-2">{masterCny == null ? '미입력' : `${cny.format(masterCny)} 위안`}</td>
+            <td className="whitespace-nowrap p-2">
+              {currentCny == null ? '확정 단가 없음' : `${cny.format(currentCny)} 위안`}
+              {deltaCny !== null && <div className="text-xs text-muted-foreground">
+                웍스 대비 {deltaCny > 0 ? '+' : ''}{cny.format(deltaCny)} 위안
+              </div>}
+            </td>
             <td className="whitespace-nowrap p-2 font-medium">{won(row.unitCost)}</td>
             <td className="whitespace-nowrap p-2">{worksCost === undefined ? '미입력' : <>
               <div>{won(worksCost)}</div><div className="text-xs text-muted-foreground">{difference(row.unitCost, worksCost)}</div>

@@ -11,10 +11,11 @@ function difference(current: number, previous: number) {
   return `${signed(delta)}${percent === null ? '' : ` (${percent >= 0.005 ? '+' : ''}${number.format(Math.abs(percent) < 0.005 ? 0 : percent)}%)`}`
 }
 
-export function ShipmentCostAnalysis({ confirmed, history, works, masterPrices }: {
+export function ShipmentCostAnalysis({ confirmed, history, works, masterPrices, sellingPrices }: {
   confirmed: NonNullable<Awaited<ReturnType<typeof getConfirmedShipmentCost>>>
   history: readonly ShipmentCostHistoryRow[]
   works: ReadonlyMap<string, number>
+  sellingPrices?: ReadonlyMap<string, { b2b: number | null; b2c: number | null }>
   masterPrices: ReadonlyMap<string, { unitPriceCny: number | null }>
 }) {
   const previousBySku = new Map<string, ShipmentCostHistoryRow>()
@@ -23,12 +24,43 @@ export function ShipmentCostAnalysis({ confirmed, history, works, masterPrices }
     if (!previousBySku.has(sku)) previousBySku.set(sku, entry)
   }
 
+  const priority = confirmed.result.rows.flatMap((row) => {
+    const sku = row.sku.trim()
+    const selling = sellingPrices?.get(sku)
+    const prices = [
+      { label: 'B2B', price: selling?.b2b },
+      { label: 'B2C', price: selling?.b2c },
+    ].flatMap(({ label, price }) => price != null ? [{ label, price }] : [])
+    const shortfalls = prices.filter(({ price }) => price <= row.unitCost)
+    const reference = works.get(sku) ?? previousBySku.get(sku)?.unitCost
+    const increased = reference != null && reference > 0 && row.unitCost >= reference * 1.05
+    return shortfalls.length || increased ? [{
+      row, shortfalls, reference: increased ? reference : undefined,
+      referenceLabel: works.has(sku) ? '웍스 기준 대비' : '직전 회차 대비',
+      shortfall: Math.max(0, ...shortfalls.map(({ price }) => row.unitCost - price)),
+    }] : []
+  }).sort((a, b) => b.shortfalls.length - a.shortfalls.length || b.shortfall - a.shortfall)
+
   return <section className="space-y-3 rounded-lg border bg-background p-4" aria-label="확정 원가 분석">
     <h2 className="text-lg font-semibold">확정 원가 분석</h2>
     <p className="text-sm text-muted-foreground">
       {confirmed.date} · B/L {confirmed.bl} · 적용 환율 {won(confirmed.inputs.exchangeRate)}/위안 · 배분 부대비용 {won(confirmed.result.distributable)}
     </p>
     <p className="text-sm text-muted-foreground">같은 품목의 직전 확정 회차와 개당 매입액 및 부대비용을 비교합니다. 위안화 매입단가는 수수료와 부대비용을 더하기 전의 개당 금액입니다.</p>
+    <section className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm" aria-label="판매가 우선 검토">
+      <h3 className="font-semibold">판매가 우선 검토</h3>
+      <p className="text-xs text-muted-foreground">현재 기준 판매가가 원가 이하인 품목을 먼저 표시합니다. 이번 원가가 비교 기준보다 5% 이상 오른 품목도 확인할 수 있습니다. 판매 수수료·배송비 차감 전 기준입니다.</p>
+      {priority.length ? <ul className="max-h-56 divide-y overflow-y-auto">
+        {priority.map(({ row, shortfalls, reference, referenceLabel }) => <li key={row.sku} className="py-2">
+          <strong>{row.sku} · {row.name}</strong>
+          <span className="ml-2">이번 원가 {won(row.unitCost)}</span>
+          {shortfalls.map(({ label, price }) => <span key={label} className="ml-2 text-red-700">
+            {label} {won(price)} · {price < row.unitCost ? `원가보다 ${won(row.unitCost - price)} 낮음` : '원가와 동일'}
+          </span>)}
+          {reference !== undefined && <span className="ml-2">{referenceLabel} {difference(row.unitCost, reference)}</span>}
+        </li>)}
+      </ul> : <p>지금 확인할 품목이 없습니다.</p>}
+    </section>
     <div className="overflow-auto">
       <table className="w-full text-left text-sm">
         <thead className="bg-muted"><tr>

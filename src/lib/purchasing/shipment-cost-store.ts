@@ -1,5 +1,6 @@
 import { lockExistingShipmentForDocument } from './shipment-document-lifecycle'
 import { sql } from 'drizzle-orm'
+import { getCommonPrice, priceAmount } from '@/lib/analytics/price-registration-values'
 import { db } from '@/lib/db'
 import type { calculateShipmentCost } from './shipment-cost'
 
@@ -57,7 +58,7 @@ export type ShipmentCostEdit = {
 }
 
 type ConfirmedShipmentCost = ShipmentCostEdit & {
-  result: ReturnType<typeof calculateShipmentCost>
+  result: Omit<ReturnType<typeof calculateShipmentCost>, 'allocations'> & Partial<Pick<ReturnType<typeof calculateShipmentCost>, 'allocations'>>
   purchasePricesCny: Record<string, number>
 }
 
@@ -110,4 +111,29 @@ export async function listShipmentCostHistory(userId: string, skus: string[], ex
     ${before ? sql`AND (cost_date, confirmed_at) < (${before.date}::date, ${before.confirmedAt}::timestamptz)` : sql``}
     ORDER BY cost_date DESC, confirmed_at DESC, shipment_id DESC
   `)
+}
+
+export async function listShipmentCostSellingPrices(userId: string, skus: string[]) {
+  if (!skus.length) return new Map<string, { b2b: number | null; b2c: number | null }>()
+  const skuList = sql.join(skus.map((sku) => sql`${sku}`), sql`, `)
+  const rows = await db.execute<{ sku: string; raw: Record<string, unknown> | null; b2b: string | number | null; b2c: string | number | null }>(sql`
+    WITH registered AS (
+      SELECT DISTINCT ON (product_code) product_code AS sku, raw_data AS raw
+      FROM analytics_price_table_rows
+      WHERE user_id = ${userId} AND product_code IN (${skuList}) AND source_sheet_name = '상품등록'
+      ORDER BY product_code, updated_at DESC, id DESC
+    ), workflow AS (
+      SELECT DISTINCT ON (sabangnet_code) sabangnet_code AS sku, b2b_price AS b2b, b2c_price AS b2c
+      FROM new_product_workflow_items
+      WHERE user_id = ${userId} AND sabangnet_code IN (${skuList})
+      ORDER BY sabangnet_code, created_at DESC, id DESC
+    )
+    SELECT sku, raw, b2b, b2c FROM registered FULL JOIN workflow USING (sku)
+  `)
+  return new Map(rows.map(({ sku, raw, b2b, b2c }) => {
+    const common = getCommonPrice(raw ?? {})
+    const resolve = (workflow: string | number | null, field: string) =>
+      [priceAmount(workflow), priceAmount(raw?.[field]), common].find((value) => value != null && value > 0) ?? null
+    return [sku, { b2b: resolve(b2b, 'B2B 판매가'), b2c: resolve(b2c, 'B2C 판매가') }]
+  }))
 }

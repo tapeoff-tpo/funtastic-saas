@@ -23,6 +23,49 @@ function CostDifference({ current, reference }: { current: number; reference: nu
   </span>
 }
 
+function AllocationBreakdown({ allocations }: {
+  allocations: ReturnType<typeof calculateShipmentCost>['allocations']
+}) {
+  const total = allocations.reduce((sum, group) => ({
+    base: sum.base + group.baseCbm,
+    final: sum.final + group.finalCbm,
+    goods: sum.goods + group.rows.reduce((value, row) => value + row.goods, 0),
+  }), { base: 0, final: 0, goods: 0 })
+  const formatCbm = (value: number) => (Math.abs(value) < 0.00005 ? 0 : value).toFixed(4)
+
+  return <section className="space-y-2" aria-label="팔레트별 CBM 배분">
+    <h3 className="font-semibold">팔레트별 CBM 배분</h3>
+    <p className="text-sm">전체 기존 {formatCbm(total.base)} CBM · 배분 조정 {formatCbm(total.final - total.base)} CBM · 최종 {formatCbm(total.final)} CBM · 매입액(수수료 포함) {won(total.goods)}원</p>
+    <p className="text-xs text-muted-foreground">4단계에 저장된 팔레트 최종 CBM과 박스 합계의 차이를 배분합니다. 0.3 CBM이 포함된 팔레트는 그 차이에 반영됩니다.</p>
+    {allocations.map((group) => <details key={group.palletId ?? 'loose'} className="rounded border">
+      <summary className="cursor-pointer px-3 py-2 text-sm">
+        <strong>{group.palletNo === null ? '낱박스' : `팔레트 ${group.palletNo}`}</strong>
+        {' · '}기존 {formatCbm(group.baseCbm)} · 배분 {formatCbm(group.finalCbm - group.baseCbm)} · 최종 {formatCbm(group.finalCbm)} CBM
+      </summary>
+      <div className="overflow-x-auto">
+        <table className="w-full whitespace-nowrap text-left text-sm">
+          <thead className="bg-muted"><tr>
+            {['품목', '수량', '기존 CBM', '배분 조정 CBM', '최종 CBM', '매입액(수수료 포함)'].map((label) =>
+              <th key={label} className="p-2">{label}</th>)}
+          </tr></thead>
+          <tbody>{group.rows.map((row) => <tr key={row.sku} className="border-t">
+            <td className="p-2">{row.sku} · {row.name}</td><td className="p-2">{row.quantity}</td>
+            <td className="p-2">{formatCbm(row.baseCbm)}</td>
+            <td className="p-2">{formatCbm(row.finalCbm - row.baseCbm)}</td>
+            <td className="p-2">{formatCbm(row.finalCbm)}</td><td className="p-2">{won(row.goods)}원</td>
+          </tr>)}</tbody>
+          <tfoot className="border-t bg-muted"><tr>
+            <th className="p-2">합계</th><td className="p-2">{group.rows.reduce((sum, row) => sum + row.quantity, 0)}</td>
+            <td className="p-2">{formatCbm(group.baseCbm)}</td><td className="p-2">{formatCbm(group.finalCbm - group.baseCbm)}</td>
+            <td className="p-2">{formatCbm(group.finalCbm)}</td>
+            <td className="p-2">{won(group.rows.reduce((sum, row) => sum + row.goods, 0))}원</td>
+          </tr></tfoot>
+        </table>
+      </div>
+    </details>)}
+  </section>
+}
+
 export function ShipmentCostPanel({ packing, prices, url, snapshot, comparison, shipmentId, costEdit }: {
   url: string
   shipmentId: string
@@ -146,6 +189,7 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot, comparison, 
     </form>
     {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
     {result && <>
+      <AllocationBreakdown allocations={result.allocations} />
       <p className="text-sm">패킹리스트 {result.cbm.toFixed(4)} CBM · 배분 비용 {won(result.distributable)}원</p>
       {preview?.billedCbm != null && (
         <p className="text-sm">인보이스 {preview.billedCbm.toFixed(4)} CBM · 차이 {(result.cbm - preview.billedCbm).toFixed(4)} CBM</p>

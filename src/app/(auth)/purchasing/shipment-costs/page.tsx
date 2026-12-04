@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { listChinaOutboundShipments } from '@/lib/purchasing/saas-china-outbound'
-import { getConfirmedShipmentCost, listConfirmedShipmentCostIds, listShipmentCostHistory } from '@/lib/purchasing/shipment-cost-store'
+import { getConfirmedShipmentCost, listConfirmedShipmentCostIds, listShipmentCostHistory, listShipmentCostSellingPrices } from '@/lib/purchasing/shipment-cost-store'
 import { getPurchasingItemTradeDataBySku, getPurchasingItemWorksCostsBySku } from '@/lib/purchasing/items'
 import { ShipmentCostAnalysis } from './shipment-cost-analysis'
 import { ImportDocumentEditor } from '../import-documents/import-document-editor'
@@ -26,11 +26,12 @@ export default async function ShipmentCostsPage({
   const editing = Boolean(confirmed && params.view === 'edit')
   const confirmedIds = new Set(selected ? [] : await listConfirmedShipmentCostIds(workspaceUserId))
   const skus = confirmed ? [...new Set(confirmed.result.rows.map(({ sku }) => sku.trim()))] : []
-  const [history, works, masterPrices] = selected && confirmed && !editing ? await Promise.all([
+  const [history, works, masterPrices, sellingPrices] = selected && confirmed && !editing ? await Promise.all([
     listShipmentCostHistory(workspaceUserId, skus, selected.id, confirmed),
     getPurchasingItemWorksCostsBySku(workspaceUserId, skus),
     getPurchasingItemTradeDataBySku(workspaceUserId, skus),
-  ]) : [[], new Map<string, number>(), new Map()] as const
+    listShipmentCostSellingPrices(workspaceUserId, skus),
+  ]) : [[], new Map<string, number>(), new Map(), new Map()] as const
 
   return <div className="min-w-0 space-y-4">
     <h1 className="text-2xl font-semibold">원가계산</h1>
@@ -49,7 +50,7 @@ export default async function ShipmentCostsPage({
           </Link>
         </div>}
       </div>
-      {confirmed && !editing ? <ShipmentCostAnalysis confirmed={confirmed} history={history} works={works} masterPrices={masterPrices} />
+      {confirmed && !editing ? <ShipmentCostAnalysis confirmed={confirmed} history={history} works={works} masterPrices={masterPrices} sellingPrices={sellingPrices} />
         : <ImportDocumentEditor key={selected.id} mode="cost" shipmentId={selected.id}
           costEdit={confirmed ? { bl: confirmed.bl, date: confirmed.date, confirmedAt: confirmed.confirmedAt, inputs: confirmed.inputs } : undefined} />}
     </> : <>

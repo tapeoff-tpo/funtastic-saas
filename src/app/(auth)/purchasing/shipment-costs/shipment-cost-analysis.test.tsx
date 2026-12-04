@@ -14,9 +14,11 @@ it('compares the confirmed unit cost and explains the change from the preceding 
     }}
     history={[{ sku: 'A', bl: 'OLD', date: '2026-11-20', quantity: 20, goods: 40_000, allocated: 8000, cbm: 3, unitCost: 2400, exchangeRate: 200 }]}
     masterPrices={new Map([['A', { unitPriceCny: 10 }]])}
+    sellingPrices={new Map([['A', { b2b: 2200, b2c: 3000 }]])}
     works={new Map([['A', 2000]])}
   />)
 
+  expect(screen.getByText('B2B 2,200원 · 원가보다 300원 낮음')).toBeInTheDocument()
   const row = within(screen.getByRole('row', { name: /상품 A/ }))
   expect(row.getByText('웍스 대비 +1.4 위안')).toBeInTheDocument()
   expect(row.getByText('+500원 (+25%)')).toBeInTheDocument()

@@ -33,6 +33,18 @@ describe('shipment landed costs', () => {
     expect(result.rows[0].unitCost).toBe((20600 + result.rows[0].allocated) / 10)
   })
 
+  it('displays the saved pallet size difference once and leaves loose boxes unchanged', () => {
+    const result = calculateShipmentCost({
+      ...packing, pallets: [{ ...packing.pallets[0], manualCbm: 1.3 }],
+    }, input)
+    const [pallet, looseBoxes] = result.allocations
+    expect(pallet.finalCbm - pallet.baseCbm).toBeCloseTo(0.3)
+    expect(pallet.rows[0].finalCbm - pallet.rows[0].baseCbm).toBeCloseTo(0.25)
+    expect(pallet.rows[1].finalCbm - pallet.rows[1].baseCbm).toBeCloseTo(0.05)
+    expect(looseBoxes.finalCbm - looseBoxes.baseCbm).toBe(0)
+    expect(pallet.rows[0].goods).toBe(20600)
+  })
+
   it('keeps the same volume per SKU when one SKU appears on multiple lines in a box', () => {
     const [first, ...remaining] = packing.boxItems
     const boxItems = [

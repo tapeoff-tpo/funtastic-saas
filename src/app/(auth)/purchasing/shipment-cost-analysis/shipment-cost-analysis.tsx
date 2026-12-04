@@ -77,7 +77,7 @@ export function ShipmentCostAnalysis({ confirmed, history, works, masterPrices, 
       <span>배분 CBM <strong>{cbm(confirmed.result.cbm)}</strong></span>
       {billed != null && <span className="text-amber-800">차이 <strong>{cbm(confirmed.result.cbm - billed)} CBM</strong></span>}
     </div>
-    <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(320px,2fr)_minmax(0,3fr)]">
+    <div className="grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-start gap-2 md:grid-cols-[minmax(240px,2fr)_minmax(0,3fr)] md:gap-4">
       <section className="min-w-0 overflow-hidden rounded-lg border bg-background" aria-label="분석 품목 목록">
         <div className="flex flex-wrap gap-1 border-b p-2">
           {tabs.map((tab) => <button type="button" key={tab.id} aria-pressed={scope === tab.id} onClick={() => setScope(tab.id)}
@@ -89,7 +89,7 @@ export function ShipmentCostAnalysis({ confirmed, history, works, masterPrices, 
           <input aria-label="품목 검색" placeholder="상품명 또는 품목코드 검색" value={query}
             onChange={(event) => setQuery(event.target.value)} className="w-full rounded-md border bg-background px-3 py-2 text-sm" />
         </div>
-        <ul className="max-h-[60vh] divide-y overflow-y-auto">
+        <ul className="max-h-[max(12rem,calc(100dvh-22rem))] divide-y overflow-y-auto">
           {filtered.map((item) => <li key={item.sku}>
             <button type="button" aria-pressed={item === selected} onClick={() => setSelectedSku(item.sku)}
               className={`flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left text-sm ${item === selected ? 'bg-sky-50 text-sky-950' : 'hover:bg-muted'}`}>
@@ -127,6 +127,12 @@ function ItemDetail({ item, worksCost, masterCny, confirmed }: {
   masterCny?: number | null
   confirmed: ConfirmedCost
 }) {
+  const [tab, setTab] = useState<'sales' | 'changes' | 'packing'>('sales')
+  const detailTabs = [
+    ['sales', '판매가와 예상 마진'],
+    ['changes', '원가 변동'],
+    ['packing', '팔레트 배분'],
+  ] as const
   const { row, sku, previous, offers, basePrices, shortfalls } = item
   const currentCny = confirmed.purchasePricesCny[sku]
   const deltaCny = masterCny != null && currentCny != null ? Number((currentCny - masterCny).toFixed(4)) : null
@@ -135,26 +141,31 @@ function ItemDetail({ item, worksCost, masterCny, confirmed }: {
   const allocations = (confirmed.result.allocations ?? []).flatMap((group) => group.rows
     .filter((line) => line.sku.trim() === sku).map((line) => ({ ...line, palletId: group.palletId, palletNo: group.palletNo })))
 
-  return <section className="min-w-0 space-y-4 rounded-lg border bg-background p-4" aria-label="선택 품목 원가 상세">
+  return <section className="min-w-0 space-y-3 rounded-lg border bg-background p-3 md:p-4" aria-label="선택 품목 원가 상세">
     <header>
       <h2 className="text-lg font-semibold">{row.name}</h2>
       <p className="text-sm text-muted-foreground">{sku} · {number.format(row.quantity)}개</p>
     </header>
-    <dl className="grid gap-2 sm:grid-cols-3">
-      <div className="rounded-md bg-sky-50 p-3"><dt className="text-sm">이번 개당 원가</dt><dd className="font-semibold">{won(row.unitCost)}</dd></div>
-      <div className="rounded-md border p-3"><dt className="text-sm">웍스 기준 원가</dt><dd>{worksCost == null ? '미입력' : won(worksCost)}</dd>
+    <dl className="grid grid-cols-3 gap-1 text-xs md:gap-2 md:text-sm">
+      <div className="rounded-md bg-sky-50 p-2"><dt>이번 개당 원가</dt><dd className="font-semibold">{won(row.unitCost)}</dd></div>
+      <div className="rounded-md border p-2"><dt>웍스 기준 원가</dt><dd>{worksCost == null ? '미입력' : won(worksCost)}</dd>
         {worksCost != null && <dd className="text-xs text-muted-foreground">{difference(row.unitCost, worksCost)}</dd>}</div>
-      <div className="rounded-md border p-3"><dt className="text-sm">직전 확정 회차</dt><dd>{previous ? won(previous.unitCost) : '확정 이력 없음'}</dd>
+      <div className="rounded-md border p-2"><dt>직전 확정 회차</dt><dd>{previous ? won(previous.unitCost) : '확정 이력 없음'}</dd>
         {previous && <dd className="text-xs text-muted-foreground">{previous.date} · {difference(row.unitCost, previous.unitCost)}</dd>}</div>
     </dl>
-    <section className="space-y-2" aria-label="판매가와 예상 마진">
-      <h3 className="font-semibold">판매가와 예상 마진</h3>
+    <div className="flex flex-wrap gap-1 border-b pb-2" aria-label="품목 상세 화면 선택">
+      {detailTabs.map(([id, label]) => <button key={id} type="button" aria-pressed={tab === id} onClick={() => setTab(id)}
+        className={`rounded-md px-2 py-1.5 text-xs md:text-sm ${tab === id ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}`}>
+        {label}
+      </button>)}
+    </div>
+    {tab === 'sales' && <section className="space-y-2" aria-label="판매가와 예상 마진">
       <div className="flex flex-wrap gap-x-4 text-sm">{basePrices.map(({ label, price }) =>
         <span key={label}>{label} 기준가 <strong>{price == null ? '미입력' : won(price)}</strong></span>)}</div>
       {shortfalls.map(({ label, price }) => <p key={label} className="text-sm text-red-700">
         {label} {won(price)} · {price < row.unitCost ? `원가보다 ${won(row.unitCost - price)} 낮음` : '원가와 동일'}
       </p>)}
-      {offers.length ? <div className="max-h-52 overflow-auto rounded border">
+      {offers.length ? <div className="max-h-[max(9rem,calc(100dvh-30rem))] overflow-auto rounded border">
         <table className="w-full whitespace-nowrap text-left text-sm">
           <thead className="sticky top-0 bg-muted"><tr>
             {['판매채널', '판매가', '수수료', '배송비', '개당 예상 마진'].map((label) => <th key={label} className="p-2">{label}</th>)}
@@ -170,8 +181,8 @@ function ItemDetail({ item, worksCost, masterCny, confirmed }: {
           </tr>)}</tbody>
         </table>
       </div> : <p className="text-sm text-muted-foreground">등록된 판매채널 단가를 찾지 못했습니다.</p>}
-    </section>
-    <section className="space-y-2 border-t pt-3 text-sm" aria-label="원가 변동 내역">
+    </section>}
+    {tab === 'changes' && <section className="space-y-2 text-sm" aria-label="원가 변동 내역">
       <h3 className="font-semibold">원가 변동 내역</h3>
       <dl className="grid grid-cols-[minmax(7rem,auto)_1fr] gap-x-3 gap-y-1.5">
         <dt>위안화 매입단가</dt><dd>{currentCny == null ? '확정 단가 없음' : `${cny.format(currentCny)} 위안`}
@@ -185,14 +196,13 @@ function ItemDetail({ item, worksCost, masterCny, confirmed }: {
       <p className="text-muted-foreground">{goodsDelta !== null && feeDelta !== null
         ? `직전 대비 개당 매입액 ${signed(goodsDelta)} · 개당 부대비용 ${signed(feeDelta)}`
         : '직전 회차의 매입액·부대비용 상세가 없습니다.'}</p>
-    </section>
-    <details className="rounded-md border px-3 py-2 text-sm">
-      <summary className="cursor-pointer font-medium">팔레트·낱박스 배분 근거</summary>
+    </section>}
+    {tab === 'packing' && <section className="text-sm" aria-label="팔레트·낱박스 배분 근거">
       {allocations.length ? <ul className="mt-2 divide-y">
         {allocations.map((line) => <li key={line.palletId ?? 'loose'} className="py-1.5">
           {line.palletNo === null ? '낱박스' : `팔레트 ${line.palletNo}`} · {line.quantity}개 · {cbm(line.baseCbm)} → {cbm(line.finalCbm)} CBM
         </li>)}
       </ul> : <p className="mt-2 text-muted-foreground">저장된 품목별 배분 내역이 없습니다.</p>}
-    </details>
+    </section>}
   </section>
 }

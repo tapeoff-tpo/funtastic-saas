@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it } from 'vitest'
 import { ShipmentCostAnalysis } from './shipment-cost-analysis'
 
@@ -24,10 +24,14 @@ it('compares the confirmed unit cost and explains the change from the preceding 
 
   expect(screen.getByText('B2B 2,200원 · 원가보다 300원 낮음')).toBeInTheDocument()
   const row = within(screen.getByRole('region', { name: '선택 품목 원가 상세' }))
+  expect(row.getByRole('region', { name: '판매가와 예상 마진' })).toBeInTheDocument()
+  expect(row.queryByRole('region', { name: '원가 변동 내역' })).not.toBeInTheDocument()
+  expect(row.getByText('-100원', { exact: true })).toBeInTheDocument()
+  expect(row.getByText('비용 확인 필요')).toBeInTheDocument()
+  fireEvent.click(row.getByRole('button', { name: '원가 변동' }))
+  expect(row.queryByRole('region', { name: '판매가와 예상 마진' })).not.toBeInTheDocument()
   expect(row.getByText(/웍스 대비 \+1.4 위안/)).toBeInTheDocument()
   expect(row.getByText('+500원 (+25%)')).toBeInTheDocument()
   expect(row.getByText(/개당 매입액 \+200원 · 개당 부대비용 -100원/)).toBeInTheDocument()
-  expect(row.getByText('-100원', { exact: true })).toBeInTheDocument()
-  expect(row.getByText('비용 확인 필요')).toBeInTheDocument()
   expect(row.getByText('200원 → 205원/위안')).toBeInTheDocument()
 })

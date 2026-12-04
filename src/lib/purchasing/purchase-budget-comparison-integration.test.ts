@@ -291,6 +291,25 @@ describe('Mini Stepper 60 percent MOQ gate', () => {
 
 
 describe('short-meeting purchase forecast', () => {
+  it('forecasts first-round and later combined outbound without changing stock or saved purchase records', async () => {
+    state.pipelineQuantity = 40
+    const originalRow = structuredClone(state.current)
+    const forecast = (quantity: number) => previewShortMeetingPurchaseRecommendations({
+      userId: 'workspace', targetStockMonths: 1.5,
+      outgoingBySku: new Map([[state.sku, quantity]]), now: new Date('2026-10-21T02:00:00.000Z'),
+    })
+
+    const first = await forecast(10)
+    const combined = await forecast(17)
+    expect(first[0]).toMatchObject({ sku: state.sku, domesticAvailableStock: 40, pipelineQuantity: 40, availableStockWithPipeline: 80 })
+    expect(combined[0]).toMatchObject({ sku: state.sku, domesticAvailableStock: 33, pipelineQuantity: 40, availableStockWithPipeline: 73 })
+    expect(state.domesticStock).toBe(50)
+    expect(state.current).toEqual(originalRow)
+    expect(state.write).not.toHaveBeenCalled()
+    expect(state.cleanup).not.toHaveBeenCalled()
+    expect(state.ensure).not.toHaveBeenCalled()
+  })
+
   it('uses the same recommendation as review after both rounds leave stock, without changing stored records', async () => {
     state.pipelineQuantity = 40
     const originalRow = structuredClone(state.current)

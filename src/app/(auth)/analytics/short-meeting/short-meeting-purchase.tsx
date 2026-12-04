@@ -28,8 +28,9 @@ const columns: { key: SortKey; label: string; numeric?: boolean }[] = [
   { key: 'reason', label: '추천 근거' },
 ]
 const collator = new Intl.Collator('ko-KR', { numeric: true, sensitivity: 'base' })
+const firstRoundNotice = '2차 주문서가 반영되지 않아 1차 출고분만 반영한 예상값입니다. 2차 주문을 업로드하면 추천 수량이 달라질 수 있습니다.'
 
-export function ShortMeetingPurchase({ rows, meetingDate }: { rows: ShortMeetingPurchaseRow[]; meetingDate: string }) {
+export function ShortMeetingPurchase({ rows, meetingDate, firstRoundOnly = false }: { rows: ShortMeetingPurchaseRow[]; meetingDate: string; firstRoundOnly?: boolean }) {
   const [search, setSearch] = useState('')
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState(false)
@@ -56,7 +57,8 @@ export function ShortMeetingPurchase({ rows, meetingDate }: { rows: ShortMeeting
     setExporting(true)
     try {
       const { downloadShortMeetingPurchaseWorkbook } = await import('./short-meeting-purchase-export')
-      downloadShortMeetingPurchaseWorkbook(filtered, meetingDate)
+      if (firstRoundOnly) downloadShortMeetingPurchaseWorkbook(filtered, meetingDate, true)
+      else downloadShortMeetingPurchaseWorkbook(filtered, meetingDate)
     } catch {
       setExportError(true)
     } finally {
@@ -83,12 +85,13 @@ export function ShortMeetingPurchase({ rows, meetingDate }: { rows: ShortMeeting
 
   return <Dialog.Root><section className="overflow-hidden rounded-lg border bg-card">
     <div className="flex flex-wrap items-center justify-between gap-3 border-b p-4"><div><h2 className="text-base font-semibold">발주 필요 상품</h2><p className="text-sm text-muted-foreground">발주 추천과 재고 확인이 필요한 상품 및 함께 발주할 연관 옵션을 표시합니다.</p></div><div className="flex flex-wrap items-center gap-3">{downloadButton}<Dialog.Trigger render={(props) => <button {...props} type="button" className="inline-flex items-center gap-1.5 rounded-md border bg-background px-3 py-2 text-sm hover:bg-muted"><Maximize2 aria-hidden="true" className="size-4" />크게 보기</button>} />{searchBox}</div></div>
+    {firstRoundOnly && <p role="status" className="mx-4 mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{firstRoundNotice}</p>}
     <p className="px-4 py-2 text-xs text-muted-foreground">{filtered.length.toLocaleString('ko-KR')}개 상품 표시 · 열 제목을 눌러 정렬 · 엑셀에는 현재 검색·정렬된 목록이 담깁니다.</p>
     {exportError && <p role="alert" className="mx-4 mb-2 text-sm text-red-700">엑셀 파일을 만들지 못했습니다. 다시 시도해 주세요.</p>}
     <div className="px-3 pb-3 xl:hidden"><div className="mb-3 flex gap-2"><label className="grid flex-1 gap-1 text-xs">정렬 기준<select value={sort?.key ?? ''} onChange={(event) => setSort(event.target.value ? { key: event.target.value as SortKey, direction: sort?.direction ?? 'ascending' } : null)} className="rounded-md border bg-background px-2 py-2 text-sm"><option value="">기본순</option>{columns.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}</select></label><button type="button" disabled={!sort} onClick={() => setSort((previous) => previous ? { ...previous, direction: previous.direction === 'ascending' ? 'descending' : 'ascending' } : null)} className="self-end rounded-md border px-3 py-2 text-sm disabled:opacity-50" aria-label="정렬 방향">{sort?.direction === 'descending' ? '내림차순' : '오름차순'}</button></div>
       {filtered.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">{rows.length ? '검색 조건에 맞는 상품이 없습니다.' : '발주가 필요한 상품이 없습니다.'}</p> : <div className="space-y-3">{filtered.map((row) => <article key={row.sku} className="rounded-md border p-3"><div data-no-translate className="break-words text-sm font-semibold">{row.productName}</div><div data-no-translate className="break-words text-xs text-muted-foreground">{row.optionName} · {row.sku}{row.relatedOption && ' · 연관 옵션'}</div><dl className="mt-3 grid grid-cols-2 gap-2 text-sm">{columns.slice(2).map(({ key, label }) => <div key={key}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="break-words tabular-nums">{key === 'reason' ? row.reason : formatQuantity(row[key] as number | null)}</dd></div>)}</dl></article>)}</div>}
     </div><div className="hidden xl:block">{table()}</div>
-  </section><Dialog.Portal><Dialog.Backdrop className="fixed inset-0 z-[100] bg-black/40" /><Dialog.Popup className="fixed inset-0 z-[101] flex h-[100dvh] w-screen flex-col bg-background text-foreground shadow-xl focus:outline-none"><div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3"><div><Dialog.Title className="text-xl font-semibold">발주 필요 상품 · 크게 보기</Dialog.Title><Dialog.Description className="mt-1 text-sm text-muted-foreground">열 제목을 눌러 정렬할 수 있으며, 엑셀에는 현재 검색·정렬된 목록이 담깁니다.</Dialog.Description></div><div className="flex items-center gap-2">{downloadButton}<Dialog.Close render={(props) => <button {...props} type="button" className="inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-muted"><X aria-hidden="true" className="size-4" />닫기</button>} /></div></div>{exportError && <p role="alert" className="px-4 pt-2 text-sm text-red-700">엑셀 파일을 만들지 못했습니다. 다시 시도해 주세요.</p>}<div className="border-b px-4 py-3">{searchBox}</div><div className="min-h-0 flex-1 overflow-auto">{table(true)}</div></Dialog.Popup></Dialog.Portal></Dialog.Root>
+  </section><Dialog.Portal><Dialog.Backdrop className="fixed inset-0 z-[100] bg-black/40" /><Dialog.Popup className="fixed inset-0 z-[101] flex h-[100dvh] w-screen flex-col bg-background text-foreground shadow-xl focus:outline-none"><div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3"><div><Dialog.Title className="text-xl font-semibold">발주 필요 상품 · 크게 보기</Dialog.Title><Dialog.Description className="mt-1 text-sm text-muted-foreground">열 제목을 눌러 정렬할 수 있으며, 엑셀에는 현재 검색·정렬된 목록이 담깁니다.</Dialog.Description></div><div className="flex items-center gap-2">{downloadButton}<Dialog.Close render={(props) => <button {...props} type="button" className="inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm hover:bg-muted"><X aria-hidden="true" className="size-4" />닫기</button>} /></div></div>{firstRoundOnly && <p role="status" className="border-b bg-amber-50 px-4 py-3 text-sm text-amber-900">{firstRoundNotice}</p>}{exportError && <p role="alert" className="px-4 pt-2 text-sm text-red-700">엑셀 파일을 만들지 못했습니다. 다시 시도해 주세요.</p>}<div className="border-b px-4 py-3">{searchBox}</div><div className="min-h-0 flex-1 overflow-auto">{table(true)}</div></Dialog.Popup></Dialog.Portal></Dialog.Root>
 }
 
 function formatQuantity(value: number | null): string {

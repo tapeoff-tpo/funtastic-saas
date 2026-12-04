@@ -33,4 +33,14 @@ describe('short meeting purchase download', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '엑셀 다운로드' }))
     await waitFor(() => expect(mocks.download).toHaveBeenCalledWith(rows, '2026-11-30'))
   })
+
+  it('keeps the first-round-only warning visible in the enlarged view and marks its Excel download', async () => {
+    mocks.download.mockClear()
+    render(<ShortMeetingPurchase rows={rows} meetingDate="2026-11-30" firstRoundOnly />)
+    fireEvent.click(screen.getByRole('button', { name: '크게 보기' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/2차 주문서가 반영되지 않아 1차 출고분만 반영한 예상값/)).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: '엑셀 다운로드' }))
+    await waitFor(() => expect(mocks.download).toHaveBeenCalledWith(rows, '2026-11-30', true))
+  })
 })

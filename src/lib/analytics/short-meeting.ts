@@ -2,7 +2,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { purchaseRequestItems } from '@/lib/db/schema'
 import { getSkuOutgoingMetrics } from '@/lib/purchasing/items'
-import { getSaasChinaInventory } from '@/lib/purchasing/saas-china-outbound'
+import { getShortMeetingChinaInventory } from './short-meeting-china-inventory'
 import { PURCHASE_REQUEST_STATUS_LABELS, type PurchaseRequestStatus } from '@/lib/purchasing/purchase-request-status'
 import { getShortMeetingStockList } from './short-meeting-stock-list'
 import { getLatestShortMeetingUpload, getShortMeetingRoundUploads, todayInSeoul, type MeetingRound, type ShortMeetingSnapshot } from './short-meeting-uploads'
@@ -135,7 +135,7 @@ export async function buildShortMeetingSnapshot(userId: string, meetingDate: str
 
   const [outgoingBySku, chinaInventory, purchases, stockList] = await Promise.all([
     getSkuOutgoingMetrics(userId, skus, new Date(`${meetingDate}T12:00:00+09:00`)),
-    getSaasChinaInventory(userId),
+    getShortMeetingChinaInventory(userId),
     db.select({
       id: purchaseRequestItems.id,
       sku: purchaseRequestItems.sku,
@@ -152,7 +152,7 @@ export async function buildShortMeetingSnapshot(userId: string, meetingDate: str
     stockListPromise,
   ])
   const chinaStockBySku = new Map<string, number>()
-  for (const item of chinaInventory.items) {
+  for (const item of chinaInventory) {
     chinaStockBySku.set(item.sku, (chinaStockBySku.get(item.sku) ?? 0) + item.availableQuantity)
   }
   const purchaseBySku = summarizeMeetingPurchases(purchases, seoulToday())

@@ -9,15 +9,17 @@ vi.mock('@/lib/db', async () => {
   const database = drizzle(memory.client)
   return { db: {
     execute: async (query: Parameters<typeof database.execute>[0]) => (await database.execute(query)).rows,
-    transaction: (callback: (tx: { execute: typeof database.execute }) => Promise<unknown>) =>
+    transaction: (callback: (tx: { execute: typeof database.execute; update: typeof database.update }) => Promise<unknown>) =>
       database.transaction((tx) => callback({
         execute: (async (query: Parameters<typeof database.execute>[0]) => (await tx.execute(query)).rows) as unknown as typeof database.execute,
+        update: tx.update.bind(tx),
       })),
   } }
 })
 
 import { db } from '@/lib/db'
 import { addSsjFundEvent, getSsjFundData, recordSsjBulkPayments, voidSsjFundEvent } from './ssj-fund'
+import { voidUnpurchasedFundDebit } from './purchase-fund-ledger'
 
 const workspace = '00000000-0000-4000-8000-000000000001'
 const bulk = '00000000-0000-4000-8000-000000000002'
@@ -43,6 +45,32 @@ beforeAll(async () => {
 })
 
 afterAll(async () => memory.client.close())
+
+it('voids only orphaned, unpriced purchase debits and retains the audit record', async () => {
+  await memory.client.exec(`ALTER TABLE purchase_fund_entries
+    ADD COLUMN IF NOT EXISTS amount_cny numeric,
+    ADD COLUMN IF NOT EXISTS amount_krw numeric DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS missing_cost_count integer DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS source_purchase_item_id uuid,
+    ADD COLUMN IF NOT EXISTS voided_by uuid,
+    ADD COLUMN IF NOT EXISTS updated_at timestamptz`)
+  const userId = event('71')
+  const entryId = event('72')
+  const sourceId = event('73')
+  await memory.client.query(`INSERT INTO purchase_fund_entries
+    (id, user_id, entry_type, occurred_on, created_at, details, missing_cost_count, source_purchase_item_id)
+    VALUES ($1, $2, 'purchase_debit', '2026-12-03', now(), $3, 1, $4)`,
+    [entryId, userId, JSON.stringify({ lines: [{ sku: '112553-0013', sourcePurchaseItemId: sourceId, totalCostYuan: null }] }), sourceId])
+  const input = { userId, actorId: workspace, entryId }
+  await memory.client.query('INSERT INTO purchase_request_items (id, user_id) VALUES ($1, $2)', [sourceId, userId])
+  expect(await voidUnpurchasedFundDebit(input)).toBeNull()
+  await memory.client.query('DELETE FROM purchase_request_items WHERE id = $1', [sourceId])
+  expect(await voidUnpurchasedFundDebit({ ...input, userId: workspace })).toBeNull()
+  expect(await voidUnpurchasedFundDebit(input)).toEqual({ id: entryId })
+  expect(await voidUnpurchasedFundDebit(input)).toBeNull()
+  const audit = await memory.client.query('SELECT voided_by FROM purchase_fund_entries WHERE id = $1 AND voided_at IS NOT NULL', [entryId])
+  expect(audit.rows).toEqual([{ voided_by: workspace }])
+})
 
 it('preserves old debits, charges an older carried request, and persists a bulk payment after the source is removed', async () => {
   await memory.client.query(`INSERT INTO products VALUES ($1, 'A', '{"esa009m":{"신규원가(元)":"25"}}')`, [workspace])

@@ -8,7 +8,7 @@ import { assertMenuAccess, getUserMenuAccess } from '@/lib/auth/menu-access'
 import { addSsjFundEvent, voidSsjFundEvent } from '@/lib/purchasing/ssj-fund'
 import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { calculateSsjRemittance } from '@/lib/purchasing/ssj-remittance'
-import { ensurePurchaseFundDebitBackfill } from '@/lib/purchasing/purchase-fund-ledger'
+import { ensurePurchaseFundDebitBackfill, voidUnpurchasedFundDebit } from '@/lib/purchasing/purchase-fund-ledger'
 
 const path = '/purchasing/payment-flow'
 const amount = z.coerce.number().finite().min(0).max(1_000_000_000)
@@ -22,6 +22,25 @@ const schema = z.object({
 })
 
 type ActionState = { error?: string; saved?: string }
+
+export async function cancelUnpurchasedDebit(entryId: string): Promise<ActionState> {
+  const user = await getCurrentUser()
+  if (!user || user.mustChangePassword || !(await getUserMenuAccess(user.id, user))?.superAdmin) {
+    return { error: '차감 기록을 취소하려면 최고관리자 권한이 필요해요.' }
+  }
+  if (!z.string().uuid().safeParse(entryId).success) return { error: '차감 기록을 확인해 주세요.' }
+  try {
+    const row = await voidUnpurchasedFundDebit({
+      userId: await getWorkspaceUserId(user.id), actorId: user.id, entryId,
+    })
+    if (!row) return { error: '이미 취소됐거나 원본 발주 또는 금액이 연결된 기록이에요.' }
+  } catch (error) {
+    console.error('Unpurchased debit cancellation failed', error instanceof Error ? error.name : 'unknown')
+    return { error: '차감 기록을 취소하지 못했어요.' }
+  }
+  revalidatePath(path)
+  return { saved: entryId }
+}
 
 export async function recheckSsjFundDebits(): Promise<{ error?: string; checked?: boolean }> {
   await assertMenuAccess(path)

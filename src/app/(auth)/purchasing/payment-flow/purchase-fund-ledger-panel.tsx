@@ -17,19 +17,23 @@ import type {
 } from '@/lib/purchasing/purchase-fund-ledger'
 import { MonthlyFundDashboard } from './monthly-fund-dashboard'
 import { ChinaFundStatementPanel } from './china-fund-statement-panel'
+import { cancelUnpurchasedDebit } from './ssj-fund-actions'
 
 export function PurchaseFundLedgerPanel({
   data,
   exchangeRateReference,
   previewOnly = false,
   agencyOnly = false,
+  canCancelUnpurchased = false,
 }: {
   data: PurchaseFundLedgerData
   exchangeRateReference: CnyKrwReferenceRate
   previewOnly?: boolean
   agencyOnly?: boolean
+  canCancelUnpurchased?: boolean
 }) {
   const router = useRouter()
+  const [isCancellingDebit, startCancelDebit] = useTransition()
   const [open, setOpen] = useState(false)
   const [entryType, setEntryType] = useState<PurchaseFundManualEntryType>('deposit')
   const [occurredOn, setOccurredOn] = useState(todayKst())
@@ -410,6 +414,20 @@ export function PurchaseFundLedgerPanel({
                         </p>
                       ))}
                       <p className="text-amber-800">{item.reason}</p>
+                      {canCancelUnpurchased && item.canVoid && !previewOnly && (
+                        <Button type="button" size="sm" variant="outline" disabled={isCancellingDebit}
+                          aria-label={`미구매로 취소 ${item.products[0]?.sku ?? ''}`}
+                          onClick={() => {
+                            if (!window.confirm(`${item.products[0]?.sku ?? ''} 차감 기록을 미구매로 취소할까요?`)) return
+                            startCancelDebit(async () => {
+                              const result = await cancelUnpurchasedDebit(item.id)
+                              if (result.error) toast.error(result.error)
+                              else toast.success('미구매 차감 기록을 취소했어요.')
+                            })
+                          }}>
+                          미구매로 취소
+                        </Button>
+                      )}
                     </li>
                   ))}
                 </ul>

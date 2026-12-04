@@ -40,6 +40,22 @@ export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'docume
   const [error, setError] = useState('')
   const url = `/api/purchasing/china-shipments/${encodeURIComponent(shipmentId)}/import-documents${mode === 'cost' ? '?mode=cost' : ''}`
 
+  const [refreshingCosts, setRefreshingCosts] = useState(false)
+  async function refreshCostComparison() {
+    setRefreshingCosts(true)
+    setError('')
+    try {
+      const response = await fetch(url, { cache: 'no-store' })
+      const next: Prepared & { error?: string } = await response.json()
+      if (!response.ok || !next.costComparison) throw new Error(next.error || '웍스 기준 원가를 불러오지 못했습니다.')
+      setData((current) => current && { ...current, costComparison: next.costComparison })
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '웍스 기준 원가를 불러오지 못했습니다.')
+    } finally {
+      setRefreshingCosts(false)
+    }
+  }
+
   const load = useCallback(async (signal?: AbortSignal) => {
     setBusy(true)
     setError('')
@@ -234,7 +250,13 @@ export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'docume
       {busy && !data && <p>회차 원가 정보를 불러오는 중…</p>}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {!data && !busy && <button type="button" onClick={() => void load()} className="rounded border px-3 py-2">다시 확인</button>}
-      {data && <><h2 className="font-semibold">상품 매입단가 (CNY)</h2><div className="max-h-64 overflow-auto rounded border"><table className="w-full text-left text-sm"><thead className="sticky top-0 bg-muted"><tr>{['품목코드', '상품명 / 옵션', '수량', '매입단가(CNY)', '기본 단가 출처', '웍스 기준 원가'].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead><tbody>{data.items.map((item) => {
+      {data && <><div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-semibold">상품 매입단가 (CNY)</h2>
+        <button type="button" disabled={refreshingCosts} onClick={() => void refreshCostComparison()}
+          className="rounded border px-3 py-1.5 text-xs disabled:opacity-50">
+          {refreshingCosts ? '불러오는 중…' : '비교 원가 새로고침'}
+        </button>
+      </div><div className="max-h-64 overflow-auto rounded border"><table className="w-full text-left text-sm"><thead className="sticky top-0 bg-muted"><tr>{['품목코드', '상품명 / 옵션', '수량', '매입단가(CNY)', '기본 단가 출처', '웍스 기준 원가'].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead><tbody>{data.items.map((item) => {
         const worksCost = data.costComparison?.works[item.sku.trim()]
         return <tr key={item.id} className="border-t"><td className="p-2">{item.sku}</td><td className="p-2">{item.productName} {item.optionName}</td><td className="p-2">{item.quantity}</td><td className="p-2"><input aria-label={`${item.sku} 원가 계산 단가`} type="number" min="0" step="any" className={inputClass} value={items[item.id]?.unitPriceCny ?? ''} onChange={(event) => { onDirtyChange?.(true); setItems((current) => ({ ...current, [item.id]: { ...current[item.id], unitPriceCny: event.target.value } })) }} /></td><td className="p-2 text-xs text-muted-foreground">{item.purchasePriceSource === 'purchase' ? '발주 단가' : item.purchasePriceSource === 'mixed' ? '발주·상품관리 혼합' : '상품관리'}</td>
         <td className="p-2 whitespace-nowrap tabular-nums">{worksCost === undefined

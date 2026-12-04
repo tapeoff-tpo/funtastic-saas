@@ -78,40 +78,42 @@ export function ShipmentCostAnalysis({ confirmed, history, works, masterPrices, 
   ]
 
   return <section className="space-y-4" aria-label="확정 원가 분석">
-    <div className="flex flex-wrap gap-x-5 gap-y-1 rounded-lg border bg-background px-4 py-3 text-sm">
-      <span>{confirmed.date} · B/L {confirmed.bl}</span>
-      <span>환율 <strong>{won(confirmed.inputs.exchangeRate)}/위안</strong></span>
-      <span>배분 부대비용 <strong>{won(confirmed.result.distributable)}</strong></span>
-      <span>청구 CBM <strong>{billed == null ? '미기록' : cbm(billed)}</strong></span>
-      <span>배분 CBM <strong>{cbm(confirmed.result.cbm)}</strong></span>
-      {billed != null && <span className="text-amber-800">차이 <strong>{cbm(confirmed.result.cbm - billed)} CBM</strong></span>}
-    </div>
-    {malls.length > 0 && <details className="relative w-fit">
-      <summary className="cursor-pointer rounded-md border bg-background px-3 py-2 text-sm">
-        몰 제외 {excludedMalls.size > 0 && <span className="font-semibold">· {excludedMalls.size}개</span>}
-      </summary>
-      <div className="absolute left-0 z-10 mt-1 w-[min(24rem,85vw)] rounded-md border bg-background p-3 shadow-lg">
-        <div className="mb-2 flex items-center justify-between gap-3 text-sm">
-          <p>체크한 몰을 비교에서 제외합니다.</p>
-          <button type="button" className="shrink-0 rounded border px-2 py-1 text-xs"
-            disabled={!excludedMalls.size} onClick={() => setExcludedMalls(new Set())}>선택 해제</button>
-        </div>
-        <div className="grid max-h-56 grid-cols-2 gap-2 overflow-y-auto text-sm">
-          {malls.map(([id, label]) => <label key={id} className="flex items-center gap-2">
-            <input type="checkbox" checked={excludedMalls.has(id)} onChange={(event) => {
-              const checked = event.currentTarget.checked
-              setExcludedMalls((current) => {
-                const next = new Set(current)
-                if (checked) next.add(id)
-                else next.delete(id)
-                return next
-              })
-            }} />
-            {label}
-          </label>)}
-        </div>
+    <div className="flex items-center justify-between gap-3 rounded-lg border bg-background px-4 py-2 text-sm">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-1">
+        <span>{confirmed.date} · B/L {confirmed.bl}</span>
+        <span>환율 <strong>{won(confirmed.inputs.exchangeRate)}/위안</strong></span>
+        <span>배분 부대비용 <strong>{won(confirmed.result.distributable)}</strong></span>
+        <span>청구 CBM <strong>{billed == null ? '미기록' : cbm(billed)}</strong></span>
+        <span>배분 CBM <strong>{cbm(confirmed.result.cbm)}</strong></span>
+        {billed != null && <span className="text-amber-800">차이 <strong>{cbm(confirmed.result.cbm - billed)} CBM</strong></span>}
       </div>
-    </details>}
+      {malls.length > 0 && <details className="relative ml-auto shrink-0">
+        <summary className="cursor-pointer whitespace-nowrap rounded-md border bg-background px-3 py-1.5 text-sm hover:bg-muted">
+          몰 제외 {excludedMalls.size > 0 && <span className="font-semibold">· {excludedMalls.size}개</span>}
+        </summary>
+        <div className="absolute right-0 z-10 mt-1 w-[min(24rem,85vw)] rounded-md border bg-background p-3 shadow-lg">
+          <div className="mb-2 flex items-center justify-between gap-3 text-sm">
+            <p>체크한 몰을 비교에서 제외합니다.</p>
+            <button type="button" className="shrink-0 rounded border px-2 py-1 text-xs"
+              disabled={!excludedMalls.size} onClick={() => setExcludedMalls(new Set())}>선택 해제</button>
+          </div>
+          <div className="grid max-h-56 grid-cols-2 gap-2 overflow-y-auto text-sm">
+            {malls.map(([id, label]) => <label key={id} className="flex items-center gap-2">
+              <input type="checkbox" checked={excludedMalls.has(id)} onChange={(event) => {
+                const checked = event.currentTarget.checked
+                setExcludedMalls((current) => {
+                  const next = new Set(current)
+                  if (checked) next.add(id)
+                  else next.delete(id)
+                  return next
+                })
+              }} />
+              {label}
+            </label>)}
+          </div>
+        </div>
+      </details>}
+    </div>
     <div className="grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-start gap-2 md:grid-cols-[minmax(240px,2fr)_minmax(0,3fr)] md:gap-4">
       <section className="min-w-0 overflow-hidden rounded-lg border bg-background" aria-label="분석 품목 목록">
         <div className="flex flex-wrap gap-1 border-b p-2">

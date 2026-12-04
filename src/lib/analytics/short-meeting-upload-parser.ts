@@ -11,7 +11,7 @@ export type ShortMeetingUploadItem = {
 
 export type ShortMeetingRawData = {
   headers: string[]
-  rows: Array<{ rowNumber: number; cells: string[]; excludedReason: string | null }>
+  rows: Array<{ rowNumber: number; cells: string[]; excludedReason: string | null; aggregateSku?: string }>
 }
 
 export type ShortMeetingUpload = {
@@ -95,9 +95,11 @@ export async function parseShortMeetingWorkbook(buffer: Buffer, password?: strin
     let hasValue = false
     row.eachCell(() => { hasValue = true })
     if (!hasValue) return
-    const sourceRow = { rowNumber, cells: displayCells(rowNumber), excludedReason: null as string | null }
+    // Keep the same underlying value used by aggregation: displayed Excel text
+    // may contain formatting such as leading zeroes or thousands separators.
+    const sourceRow = { rowNumber, cells: displayCells(rowNumber), excludedReason: null as string | null, aggregateSku: cellText(row.getCell(skuColumn)) }
     const aggregateRow = () => {
-      const sku = cellText(row.getCell(skuColumn))
+      const sku = sourceRow.aggregateSku
       const productName = cellText(row.getCell(productColumn))
       const optionName = cellText(row.getCell(optionColumn))
       const quantityText = cellText(row.getCell(quantityColumn))

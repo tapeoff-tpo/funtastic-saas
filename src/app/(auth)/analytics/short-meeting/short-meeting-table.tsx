@@ -37,8 +37,9 @@ function sortValue(row: ShortMeetingRow, key: SortKey, sheetStatus: 'available' 
   return value
 }
 
-export function ShortMeetingTable({ rows, sheetStatus, totalDetails }: { rows: ShortMeetingRow[]; sheetStatus: 'available' | 'unavailable'; totalDetails?: ShortMeetingTotalDetails }) {
+export function ShortMeetingTable({ rows, sheetStatus, totalDetails, onProductSelect }: { rows: ShortMeetingRow[]; sheetStatus: 'available' | 'unavailable'; totalDetails?: ShortMeetingTotalDetails; onProductSelect?: (row: ShortMeetingRow) => void }) {
   const [search, setSearch] = useState('')
+  const [expanded, setExpanded] = useState(false)
   const [riskOnly, setRiskOnly] = useState(false)
   const [sort, setSort] = useState<{ key: SortKey; direction: SortDirection } | null>(null)
   const incomplete = Boolean(totalDetails && (!totalDetails.firstAvailable || !totalDetails.secondAvailable))
@@ -76,6 +77,12 @@ export function ShortMeetingTable({ rows, sheetStatus, totalDetails }: { rows: S
     setSort((previous) => ({ key, direction: previous?.key === key && previous.direction === 'ascending' ? 'descending' : 'ascending' }))
   }
 
+  function productName(row: ShortMeetingRow) {
+    return onProductSelect
+      ? <button type="button" data-no-translate title="이 상품의 주문서 원본 보기" onClick={() => { setExpanded(false); onProductSelect(row) }} className="break-words text-left font-medium text-primary underline underline-offset-2 [overflow-wrap:anywhere] hover:opacity-80">{row.productName}</button>
+      : <span data-no-translate className="font-medium">{row.productName}</span>
+  }
+
   function sortable(key: SortKey, label: React.ReactNode, align: 'left' | 'right' = 'left') {
     const direction = sort?.key === key ? sort.direction : undefined
     const Icon = direction === 'ascending' ? ArrowUp : direction === 'descending' ? ArrowDown : ArrowUpDown
@@ -99,7 +106,7 @@ export function ShortMeetingTable({ rows, sheetStatus, totalDetails }: { rows: S
           {filtered.length === 0 ? <tr><td className="px-3 py-12 text-center text-muted-foreground" colSpan={totalDetails ? 14 : 12}>{rows.length ? '검색 조건에 맞는 상품이 없습니다.' : '반영된 주문서에 표시할 상품이 없습니다.'}</td></tr> : filtered.map((row) => (
             <tr className="border-t" key={row.sku}>
               <td data-no-translate className={`break-words px-0.5 py-2 font-mono font-medium [overflow-wrap:anywhere] sm:px-1 ${expanded ? 'text-sm' : 'text-xs'}`}>{row.sku}</td>
-              <td className="break-words px-0.5 py-2 [overflow-wrap:anywhere] sm:px-1"><div data-no-translate className="font-medium">{row.productName}</div><div data-no-translate className={`${expanded ? 'text-sm' : 'text-xs'} text-muted-foreground`}>{row.optionName}</div></td>
+              <td className="break-words px-0.5 py-2 [overflow-wrap:anywhere] sm:px-1"><div>{productName(row)}</div><div data-no-translate className={`${expanded ? 'text-sm' : 'text-xs'} text-muted-foreground`}>{row.optionName}</div></td>
               {totalDetails && <Td>{roundQuantity(row, 'firstQuantity')}</Td>}{totalDetails && <Td>{roundQuantity(row, 'secondQuantity')}</Td>}
               <Td>{incomplete ? '확인 필요' : formatQuantity(row.todayOutbound)}</Td><Td>{totalDetails && row.inventoryKnown === false ? '확인 필요' : formatQuantity(row.currentStock)}</Td><Td className={!incomplete && (!totalDetails || row.inventoryKnown !== false) && row.stockAfterOutbound <= 0 ? 'font-semibold text-red-600' : ''}>{incomplete || (totalDetails && row.inventoryKnown === false) ? '확인 필요' : <>{formatQuantity(row.stockAfterOutbound)}{needsAverageReview(row) && <span className="block text-xs font-medium text-amber-700">평균 확인 필요</span>}</>}</Td><Td>{formatQuantity(row.averageDailyOutbound)}</Td><Td>{formatQuantity(row.monthOutbound)}</Td>
               <td className="whitespace-pre-line break-words px-0.5 py-2 [overflow-wrap:anywhere] sm:px-1">{sheetStatus === 'unavailable' ? <span className="text-amber-700">확인 불가</span> : row.outOfStock ? <span className="font-medium text-red-700">{row.outOfStock}</span> : null}</td>
@@ -113,7 +120,7 @@ export function ShortMeetingTable({ rows, sheetStatus, totalDetails }: { rows: S
   }
 
   return (
-    <Dialog.Root>
+    <Dialog.Root open={expanded} onOpenChange={setExpanded}>
     <section className="w-full min-w-0 rounded-lg border bg-card">
       <div className="flex flex-wrap items-end justify-between gap-3 border-b px-4 py-3">
         <div>
@@ -139,7 +146,7 @@ export function ShortMeetingTable({ rows, sheetStatus, totalDetails }: { rows: S
         </div>
         {filtered.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">{rows.length ? '검색 조건에 맞는 상품이 없습니다.' : '반영된 주문서에 표시할 상품이 없습니다.'}</p> : filtered.map((row) => (
           <article className="min-w-0 rounded-md border p-3" key={row.sku}>
-            <div data-no-translate className="break-words text-sm font-semibold [overflow-wrap:anywhere]">{row.productName}</div>
+            <div className="break-words text-sm font-semibold [overflow-wrap:anywhere]">{productName(row)}</div>
             <div data-no-translate className="mt-0.5 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{row.optionName} · {row.sku}</div>
             <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
               {totalDetails && <MobileField label="1차 출고수량">{roundQuantity(row, 'firstQuantity')}</MobileField>}

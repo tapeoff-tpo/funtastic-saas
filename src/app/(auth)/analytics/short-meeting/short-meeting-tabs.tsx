@@ -18,10 +18,11 @@ type SourcePage = {
   pageSize: number
   totalPages: number
   appliedAt: string | null
+  skuFilterWarning?: string | null
 }
 type RequestState = { key: string; result?: SourcePage; error?: string; versionChanged?: boolean }
 
-export function ShortMeetingTabs({ rows, sheetStatus, rawAvailable, uploadFileName, uploadVersion, uploadId, meetingDate, meetingRound }: {
+type ShortMeetingTabsProps = {
   rows: ShortMeetingRow[]
   sheetStatus: 'available' | 'unavailable'
   rawAvailable: boolean
@@ -30,9 +31,18 @@ export function ShortMeetingTabs({ rows, sheetStatus, rawAvailable, uploadFileNa
   uploadId: string | null
   meetingDate: string
   meetingRound: '1' | '2' | 'legacy'
-}) {
+}
+
+export function ShortMeetingTabs(props: ShortMeetingTabsProps) {
+  return <ShortMeetingTabsContent key={`${props.meetingDate}:${props.meetingRound}:${props.uploadId ?? ''}:${props.uploadVersion ?? ''}`} {...props} />
+}
+
+function ShortMeetingTabsContent({ rows, sheetStatus, rawAvailable, uploadFileName, uploadVersion, uploadId, meetingDate, meetingRound }: ShortMeetingTabsProps) {
+  const context = `${meetingDate}:${meetingRound}:${uploadId ?? ''}:${uploadVersion ?? ''}`
   const [tab, setTab] = useState<Tab>('products')
   const [originalOpened, setOriginalOpened] = useState(false)
+  const [selectedProduct, setSelected] = useState<{ sku: string; productName: string } | null>(null)
+  const [selectionVersion, setSelectionVersion] = useState(0)
   const id = useId()
   function activateTab(nextTab: Tab) {
     if (nextTab === 'original') setOriginalOpened(true)
@@ -51,19 +61,19 @@ export function ShortMeetingTabs({ rows, sheetStatus, rawAvailable, uploadFileNa
         <button id={`${id}-products`} type="button" role="tab" aria-selected={tab === 'products'} aria-controls={`${id}-products-panel`} tabIndex={tab === 'products' ? 0 : -1} onClick={() => activateTab('products')} onKeyDown={(event) => changeTab(event, 'original')} className={`border-b-2 px-4 py-3 text-sm font-medium ${tab === 'products' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'}`}>상품별 현황</button>
         <button id={`${id}-original`} type="button" role="tab" aria-selected={tab === 'original'} aria-controls={`${id}-original-panel`} tabIndex={tab === 'original' ? 0 : -1} onClick={() => activateTab('original')} onKeyDown={(event) => changeTab(event, 'products')} className={`border-b-2 px-4 py-3 text-sm font-medium ${tab === 'original' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'}`}>주문서 원본</button>
       </div>
-      <div id={`${id}-products-panel`} role="tabpanel" aria-labelledby={`${id}-products`} hidden={tab !== 'products'}><ShortMeetingTable rows={rows} sheetStatus={sheetStatus} /></div>
-      <div id={`${id}-original-panel`} role="tabpanel" aria-labelledby={`${id}-original`} hidden={tab !== 'original'}>{originalOpened && <OriginalOrderTable key={`${meetingDate}:${meetingRound}:${uploadId ?? ''}:${uploadVersion ?? ''}`} rawAvailable={rawAvailable} uploadFileName={uploadFileName} uploadVersion={uploadVersion} uploadId={uploadId} meetingDate={meetingDate} meetingRound={meetingRound} />}</div>
+      <div id={`${id}-products-panel`} role="tabpanel" aria-labelledby={`${id}-products`} hidden={tab !== 'products'}><ShortMeetingTable rows={rows} sheetStatus={sheetStatus} onProductSelect={meetingRound === 'legacy' ? undefined : (row) => { setSelected({ sku: row.sku, productName: row.productName }); setSelectionVersion((value) => value + 1); activateTab('original') }} /></div>
+      <div id={`${id}-original-panel`} role="tabpanel" aria-labelledby={`${id}-original`} hidden={tab !== 'original'}>{originalOpened && <OriginalOrderTable key={`${context}:${selectionVersion}`} rawAvailable={rawAvailable} uploadFileName={uploadFileName} uploadVersion={uploadVersion} uploadId={uploadId} meetingDate={meetingDate} meetingRound={meetingRound} selectedProduct={selectedProduct} onClearProduct={() => { setSelected(null); setSelectionVersion((value) => value + 1) }} />}</div>
     </div>
   )
 }
 
-function OriginalOrderTable({ rawAvailable, uploadFileName, uploadVersion, uploadId, meetingDate, meetingRound }: { rawAvailable: boolean; uploadFileName: string | null; uploadVersion: string | null; uploadId: string | null; meetingDate: string; meetingRound: '1' | '2' | 'legacy' }) {
+function OriginalOrderTable({ rawAvailable, uploadFileName, uploadVersion, uploadId, meetingDate, meetingRound, selectedProduct, onClearProduct }: { rawAvailable: boolean; uploadFileName: string | null; uploadVersion: string | null; uploadId: string | null; meetingDate: string; meetingRound: '1' | '2' | 'legacy'; selectedProduct: { sku: string; productName: string } | null; onClearProduct: () => void }) {
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState<{ column: number | 'row'; direction: Direction } | null>(null)
   const [page, setPage] = useState(1)
   const [retry, setRetry] = useState(0)
   const [requestState, setRequestState] = useState<RequestState | null>(null)
-  const query = JSON.stringify({ date: meetingDate, round: meetingRound, ...(meetingRound === 'legacy' && uploadId ? { uploadId } : {}), sort: sort?.column ?? 'row', direction: sort?.direction ?? 'ascending', search, page })
+  const query = JSON.stringify({ date: meetingDate, round: meetingRound, ...(meetingRound === 'legacy' && uploadId ? { uploadId } : {}), ...(selectedProduct ? { sku: selectedProduct.sku } : {}), sort: sort?.column ?? 'row', direction: sort?.direction ?? 'ascending', search, page })
   const requestKey = `${query}:${uploadVersion ?? ''}:${retry}`
   const current = requestState?.key === requestKey ? requestState : null
   const result = current?.result ?? null
@@ -115,6 +125,8 @@ function OriginalOrderTable({ rawAvailable, uploadFileName, uploadVersion, uploa
         </div>
         {rawAvailable && <label className="flex items-center gap-2 rounded-md border bg-background px-3 py-2 text-sm"><Search className="size-4 text-muted-foreground" /><span className="sr-only">원본 검색</span><input className="w-56 bg-transparent outline-none" placeholder="상품코드, 상품명, 주문번호 검색" maxLength={200} value={search} onChange={(event) => { setSearch(event.target.value); setPage(1) }} /></label>}
       </div>
+      {selectedProduct && <div className="flex flex-wrap items-center gap-2 border-b bg-muted/30 px-4 py-2 text-sm"><span>선택 상품: <strong data-no-translate>{selectedProduct.productName}</strong> · <span data-no-translate>{selectedProduct.sku}</span></span><button type="button" onClick={onClearProduct} className="rounded border bg-background px-2 py-1 text-xs hover:bg-muted">상품 필터 해제</button></div>}
+      {result?.skuFilterWarning && <p role="status" className="border-b bg-amber-50 px-4 py-2 text-sm text-amber-900">{result.skuFilterWarning}</p>}
       {unavailable ? (
         <p className="px-4 py-12 text-center text-sm text-muted-foreground">{uploadFileName ? '이전에 반영된 주문서의 원본 행이 저장되어 있지 않습니다. 원본을 보려면 원하는 차수에 주문서를 다시 업로드해 주세요.' : meetingRound === 'legacy' ? '이 기준일에 이전 기록이 없습니다.' : '이 기준일에 반영된 주문서가 없습니다. 선택한 차수의 주문서를 업로드해 주세요.'}</p>
       ) : current?.versionChanged ? <div role="alert" className="px-4 py-10 text-center text-sm text-amber-700">주문서가 새로 반영되어 화면을 새로고침해야 합니다. <button type="button" onClick={() => window.location.reload()} className="underline">새로고침</button></div>

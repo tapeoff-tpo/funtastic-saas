@@ -29,7 +29,8 @@ describe('shipment landed costs', () => {
     expect(result.rows[0].cbm).toBeCloseTo(1.25)
     expect(result.rows[1].cbm).toBeCloseTo(0.75)
     expect(result.rows.reduce((sum, row) => sum + row.allocated, 0)).toBe(1402046)
-    expect(result.rows[0].unitCost).toBe((20000 + result.rows[0].allocated) / 10)
+    expect(result.rows[0].goods).toBe(20600)
+    expect(result.rows[0].unitCost).toBe((20600 + result.rows[0].allocated) / 10)
   })
 
   it('keeps the same volume per SKU when one SKU appears on multiple lines in a box', () => {

@@ -10,7 +10,6 @@ it('keeps the regular transaction sections visible before the opening balance is
       openingAt: null, asOf: '2026-11-30', balanceCents: null, debtCents: null, unknownDebits: 0,
       pending: [], rankings: [], events: [],
     }}
-    rate={{ rate: 200, source: 'fallback', date: null }}
     canOpen
     rawRankings={null}
   />)
@@ -37,7 +36,6 @@ it.each([
         { key: 'undated', name: '날짜 미정', code: 'C', bulk: true, due: null, amountCents: 780_000 },
       ],
     }}
-    rate={{ rate: 200, source: 'fallback', date: null }}
     canOpen
     rawRankings={null}
   />)

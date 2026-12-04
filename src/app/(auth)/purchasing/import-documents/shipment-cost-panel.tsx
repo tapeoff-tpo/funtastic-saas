@@ -1,7 +1,7 @@
 'use client'
 
 import { useRef, useState } from 'react'
-import { calculateShipmentCost, SHIPMENT_PURCHASE_RATE_KRW } from '@/lib/purchasing/shipment-cost'
+import { calculateShipmentCost, SHIPMENT_PURCHASE_FEE_PERCENT, SHIPMENT_PURCHASE_RATE_KRW } from '@/lib/purchasing/shipment-cost'
 import type { ImportDocumentDetail } from '@/lib/purchasing/china-import-document'
 
 type Invoice = { invoiceNo: string; bl: string; date: string; charges: number; vat: number; billedCbm: number; customsRate: number | null }
@@ -113,6 +113,7 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
           <input value={SHIPMENT_PURCHASE_RATE_KRW} readOnly className="rounded border bg-muted px-2 py-1.5" />
         </label>
       </div>
+      <p className="text-sm text-muted-foreground">상품 매입액에는 구매대행 수수료 {SHIPMENT_PURCHASE_FEE_PERCENT}%가 포함됩니다.</p>
       <button type="submit" className="rounded bg-primary px-3 py-2 text-sm text-primary-foreground">원가 미리 계산</button>
     </form>
     {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
@@ -122,7 +123,7 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
         <p className="text-sm">인보이스 {preview.billedCbm.toFixed(4)} CBM · 차이 {(result.cbm - preview.billedCbm).toFixed(4)} CBM</p>
       )}
       <div className="overflow-auto"><table className="w-full whitespace-nowrap text-left text-sm">
-        <thead className="bg-muted"><tr>{['품목', '수량', '배분 CBM', '상품 매입액', '배분 부대비용', '단위원가'].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead>
+        <thead className="bg-muted"><tr>{['품목', '수량', '배분 CBM', '상품 매입액 (수수료 포함)', '배분 부대비용', '단위원가'].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead>
         <tbody>{result.rows.map((row) => <tr key={row.sku} className="border-t">
           <td className="p-2">{row.sku} · {row.name}</td><td className="p-2">{row.quantity}</td><td className="p-2">{row.cbm.toFixed(4)}</td>
           <td className="p-2">{won(row.goods)}원</td><td className="p-2">{won(row.allocated)}원</td><td className="p-2">{won(row.unitCost)}원</td>

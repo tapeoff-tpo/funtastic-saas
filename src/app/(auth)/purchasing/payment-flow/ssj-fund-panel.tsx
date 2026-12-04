@@ -1,8 +1,6 @@
 'use client'
 
 import { useActionState, useRef, useState } from 'react'
-import type { CnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
-import { calculateAppliedPurchaseExchangeRateKrw } from '@/lib/purchasing/purchase-costs'
 import type { SsjFundData } from '@/lib/purchasing/ssj-fund'
 import { saveSsjFundEvent } from './ssj-fund-actions'
 
@@ -55,16 +53,14 @@ function EventForm({ opening = false, unavailable = false }: { opening?: boolean
   )
 }
 
-export function SsjFundPanel({ data, rate, canOpen, rawRankings }: {
+export function SsjFundPanel({ data, canOpen, rawRankings }: {
   data: SsjFundData
-  rate: CnyKrwReferenceRate
   canOpen: boolean
   rawRankings: { months: SsjFundData['rankings']; updatedAt: string } | null
 }) {
   const [month, setMonth] = useState('')
   const rankings = rawRankings?.months.length ? rawRankings.months : data.rankings
   const ranked = rankings.find((entry) => entry.month === month) ?? rankings[0]
-  const applied = calculateAppliedPurchaseExchangeRateKrw(rate.rate)
   const unpaid = data.pending.some((row) => row.amountCents === null)
     ? null : data.pending.reduce((total, row) => total + (row.amountCents ?? 0), 0)
   const remittance = unpaid !== null && data.balanceCents !== null && data.debtCents !== null
@@ -83,17 +79,9 @@ export function SsjFundPanel({ data, rate, canOpen, rawRankings }: {
           <div key={label} className="rounded-lg border bg-muted/20 p-4">
             <p className="text-sm text-muted-foreground">{label}</p>
             <p className="mt-1 text-xl font-normal tabular-nums">{value === null ? '확인 필요' : yuan(value)}</p>
-            {value !== null && applied !== null && (
-              <p className="text-xs tabular-nums text-muted-foreground">약 {Math.round(value / 100 * applied).toLocaleString('ko-KR')}원</p>
-            )}
             <p className="mt-1 text-xs text-muted-foreground">{detail}</p>
           </div>
         ))}
-      </div>
-      <div className="flex flex-wrap gap-x-5 gap-y-2 rounded-lg border p-3 text-sm text-muted-foreground">
-        <span>기준환율 {rate.rate.toLocaleString('ko-KR')}원/元 {rate.date ? '· ' + rate.date : '· 임시값'}</span>
-        <span>원화 환산 {applied?.toLocaleString('ko-KR')}원/元 · 기준환율 × 1.05</span>
-        <span>원화는 예산용 환산액이에요.</span>
       </div>
       {data.unknownDebits > 0 && <p role="status" className="text-sm">원가 확인이 필요한 구매 차감 {data.unknownDebits}건이 있어요.</p>}
       <section className="space-y-3 rounded-lg border p-4">

@@ -2,6 +2,7 @@ import type { ImportDocumentDetail } from './china-import-document'
 import { calculateChinaOutboundBoxCbm } from './china-outbound-dimensions'
 
 export const SHIPMENT_PURCHASE_RATE_KRW = 205
+export const SHIPMENT_PURCHASE_FEE_PERCENT = 3
 
 export function calculateShipmentCost(
   detail: ImportDocumentDetail,
@@ -49,7 +50,7 @@ export function calculateShipmentCost(
     const total = bySku.get(line.sku) ?? { ...line, quantity: 0, cbm: 0, goods: 0 }
     total.quantity += line.quantity
     total.cbm += line.cbm
-    total.goods += price * exchangeRate * line.quantity
+    total.goods += price * (100 + SHIPMENT_PURCHASE_FEE_PERCENT) / 100 * exchangeRate * line.quantity
     bySku.set(line.sku, total)
   }
   const rows = [...bySku.values()]

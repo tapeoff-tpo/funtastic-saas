@@ -9,15 +9,17 @@ vi.mock('@/lib/db', async () => {
   const database = drizzle(memory.client)
   return { db: {
     execute: async (query: Parameters<typeof database.execute>[0]) => (await database.execute(query)).rows,
-    transaction: (callback: (tx: { execute: typeof database.execute }) => Promise<unknown>) =>
+    transaction: (callback: (tx: { execute: typeof database.execute; update: typeof database.update }) => Promise<unknown>) =>
       database.transaction((tx) => callback({
         execute: (async (query: Parameters<typeof database.execute>[0]) => (await tx.execute(query)).rows) as unknown as typeof database.execute,
+        update: tx.update.bind(tx),
       })),
   } }
 })
 
 import { db } from '@/lib/db'
 import { addSsjFundEvent, getSsjFundData, recordSsjBulkPayments, voidSsjFundEvent } from './ssj-fund'
+import { voidUnpurchasedFundDebit } from './purchase-fund-ledger'
 
 const workspace = '00000000-0000-4000-8000-000000000001'
 const bulk = '00000000-0000-4000-8000-000000000002'
@@ -43,6 +45,57 @@ beforeAll(async () => {
 })
 
 afterAll(async () => memory.client.close())
+
+it('uses net CNY deposits to repay advances first and credits only the remainder', async () => {
+  const userId = event('81')
+  await addSsjFundEvent({ ...actor, userId, eventId: event('82'), kind: 'opening', amount: 100,
+    openingDebt: 50, openingAt: '2026-11-30T17:30:00+09:00' })
+  const input = { ...actor, userId, eventId: event('83'), kind: 'remittance' as const, amount: 10_000,
+    remittance: { currency: 'CNY' as const, feePercent: 1.5 } }
+  const partial = { ...input, eventId: event('84'), amount: 20 }
+  await addSsjFundEvent(partial)
+  const afterPartial = await getSsjFundData(userId)
+  expect(afterPartial).toMatchObject({ balanceCents: 10_000, debtCents: 3_030 })
+  expect(afterPartial.events.find(({ id }) => id === partial.eventId)).toMatchObject({ accountCents: 0, debtCents: 1_970 })
+
+  await addSsjFundEvent(input)
+  await addSsjFundEvent(input)
+  const data = await getSsjFundData(userId)
+  expect(data).toMatchObject({ balanceCents: 991_970, debtCents: 0 })
+  expect(data.monthlyFunding[0]).toMatchObject({ directGrossCents: 1_002_000, directFeeCents: 15_030, remittanceKrw: 0 })
+  expect(data.events.find(({ id }) => id === input.eventId)).toMatchObject({ accountCents: 981_970, debtCents: 3_030 })
+
+  await addSsjFundEvent({ ...partial, eventId: event('85') })
+  expect(await getSsjFundData(userId)).toMatchObject({ balanceCents: 993_940, debtCents: 0 })
+  await voidSsjFundEvent({ ...actor, userId, eventId: input.eventId })
+  expect(await getSsjFundData(userId)).toMatchObject({ balanceCents: 11_970, debtCents: 3_030 })
+})
+
+it('voids only orphaned, unpriced purchase debits and retains the audit record', async () => {
+  await memory.client.exec(`ALTER TABLE purchase_fund_entries
+    ADD COLUMN IF NOT EXISTS amount_cny numeric,
+    ADD COLUMN IF NOT EXISTS amount_krw numeric DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS missing_cost_count integer DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS source_purchase_item_id uuid,
+    ADD COLUMN IF NOT EXISTS voided_by uuid,
+    ADD COLUMN IF NOT EXISTS updated_at timestamptz`)
+  const userId = event('71')
+  const entryId = event('72')
+  const sourceId = event('73')
+  await memory.client.query(`INSERT INTO purchase_fund_entries
+    (id, user_id, entry_type, occurred_on, created_at, details, missing_cost_count, source_purchase_item_id)
+    VALUES ($1, $2, 'purchase_debit', '2026-12-03', now(), $3, 1, $4)`,
+    [entryId, userId, JSON.stringify({ lines: [{ sku: '112553-0013', sourcePurchaseItemId: sourceId, totalCostYuan: null }] }), sourceId])
+  const input = { userId, actorId: workspace, entryId }
+  await memory.client.query('INSERT INTO purchase_request_items (id, user_id) VALUES ($1, $2)', [sourceId, userId])
+  expect(await voidUnpurchasedFundDebit(input)).toBeNull()
+  await memory.client.query('DELETE FROM purchase_request_items WHERE id = $1', [sourceId])
+  expect(await voidUnpurchasedFundDebit({ ...input, userId: workspace })).toBeNull()
+  expect(await voidUnpurchasedFundDebit(input)).toEqual({ id: entryId })
+  expect(await voidUnpurchasedFundDebit(input)).toBeNull()
+  const audit = await memory.client.query('SELECT voided_by FROM purchase_fund_entries WHERE id = $1 AND voided_at IS NOT NULL', [entryId])
+  expect(audit.rows).toEqual([{ voided_by: workspace }])
+})
 
 it('preserves old debits, charges an older carried request, and persists a bulk payment after the source is removed', async () => {
   await memory.client.query(`INSERT INTO products VALUES ($1, 'A', '{"esa009m":{"신규원가(元)":"25"}}')`, [workspace])
@@ -99,7 +152,7 @@ it('preserves old debits, charges an older carried request, and persists a bulk 
       grossCents: 10_000_000, feeCents: 100_000, netCents: 9_900_000,
     },
   })
-  expect(remitted.monthlyFunding[0].remittanceCents).toBe(10_000_000)
+  expect(remitted.monthlyFunding[0].remittanceKrw).toBe(21_000_000)
   expect(await voidSsjFundEvent({ ...actor, eventId: event('10') })).toContain('기초 정산')
   await voidSsjFundEvent({ ...actor, userId: event('30'), eventId: event('21') })
   expect((await getSsjFundData(workspace)).balanceCents).toBe(14_597_500)
@@ -108,7 +161,7 @@ it('preserves old debits, charges an older carried request, and persists a bulk 
   await addSsjFundEvent(remittance)
   const afterDeletion = await getSsjFundData(workspace)
   expect(afterDeletion.balanceCents).toBe(4_697_500)
-  expect(afterDeletion.monthlyFunding[0].remittanceCents).toBe(0)
+  expect(afterDeletion.monthlyFunding[0].remittanceKrw).toBe(0)
   expect(afterDeletion.events.some(({ id }) => id === event('21'))).toBe(false)
   const audit = await memory.client.query<{ voided_by: string }>(
     'SELECT voided_by FROM ssj_fund_events WHERE workspace_id = $1 AND event_id = $2 AND voided_at IS NOT NULL',
@@ -128,8 +181,8 @@ it('groups all transfers by Korean calendar month and includes the repaid portio
       ($1, $5, 'remittance', 2000, 0, '2026-12-01T03:00Z', $1)
   `, [anotherWorkspace, event('31'), event('32'), event('33'), event('34')])
   expect((await getSsjFundData(anotherWorkspace)).monthlyFunding).toEqual([
-    { month: '2026-12', remittanceCents: 9000, advanceCents: 0 },
-    { month: '2026-11', remittanceCents: 0, advanceCents: 2500 },
+    { month: '2026-12', remittanceKrw: 0, unknownRemittanceKrw: 2, advanceCents: 0 },
+    { month: '2026-11', remittanceKrw: 0, unknownRemittanceKrw: 0, advanceCents: 2500 },
   ])
   expect(await voidSsjFundEvent({ userId: anotherWorkspace, actorId: anotherWorkspace, eventId: event('32') }))
     .toContain('SSJ 상환액')

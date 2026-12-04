@@ -29,6 +29,6 @@ export function buildShortMeetingPurchaseWorkbook(rows: ShortMeetingPurchaseRow[
   return workbook
 }
 
-export function downloadShortMeetingPurchaseWorkbook(rows: ShortMeetingPurchaseRow[], meetingDate: string): void {
-  XLSX.writeFile(buildShortMeetingPurchaseWorkbook(rows), `숏미팅_발주_${meetingDate}.xlsx`)
+export function downloadShortMeetingPurchaseWorkbook(rows: ShortMeetingPurchaseRow[], meetingDate: string, firstRoundOnly = false): void {
+  XLSX.writeFile(buildShortMeetingPurchaseWorkbook(rows), `숏미팅_발주_${meetingDate}${firstRoundOnly ? '_1차기준' : ''}.xlsx`)
 }

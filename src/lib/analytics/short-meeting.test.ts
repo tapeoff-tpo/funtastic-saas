@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/db', () => ({ db: { execute: mocks.execute, select: () => ({ from: () => ({ where: mocks.purchaseWhere }) }) } }))
 vi.mock('@/lib/purchasing/items', () => ({ getSkuOutgoingMetrics: mocks.outgoing }))
-vi.mock('@/lib/purchasing/saas-china-outbound', () => ({ getSaasChinaInventory: mocks.chinaInventory }))
+vi.mock('./short-meeting-china-inventory', () => ({ getShortMeetingChinaInventory: mocks.chinaInventory }))
 vi.mock('./short-meeting-stock-list', () => ({ getShortMeetingStockList: mocks.stockList }))
 vi.mock('./short-meeting-uploads', () => ({ getLatestShortMeetingUpload: mocks.latestUpload, getShortMeetingRoundUploads: mocks.roundUploads, todayInSeoul: () => '2026-11-11' }))
 
@@ -38,12 +38,12 @@ describe('short meeting data assembly', () => {
       ['B', { threeMonthAverageOutgoing: 60, currentMonthOutgoing: 12 }],
       ['C', { threeMonthAverageOutgoing: 0, currentMonthOutgoing: 1 }],
     ]))
-    mocks.chinaInventory.mockResolvedValue({ items: [
+    mocks.chinaInventory.mockResolvedValue([
       { sku: 'A', availableQuantity: 5 },
       { sku: 'A', availableQuantity: 8 },
       { sku: 'B', availableQuantity: 2 },
       { sku: 'OTHER', availableQuantity: 99 },
-    ] })
+    ])
     mocks.purchaseWhere.mockResolvedValue([
       { sku: 'A', status: 'inspecting', requestDate: null, outboundExpectedDate: '2026-11-05', rawData: {} },
       { sku: 'A', status: 'completed', requestDate: null, outboundExpectedDate: '2026-11-08', rawData: {} },

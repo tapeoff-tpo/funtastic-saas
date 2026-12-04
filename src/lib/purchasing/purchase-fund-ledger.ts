@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, like, or, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import {
   products,
@@ -74,6 +74,7 @@ export type PurchaseFundLedgerData = {
     occurredOn: string
     supplierOrderNumber: string | null
     reason: string
+    canVoid?: boolean
     products: Array<{ productName: string; sku: string; optionName: string }>
   }>
   summary: {
@@ -399,12 +400,19 @@ export async function reconcilePurchaseFundDebitsInTransaction(
         : []
     }))
     const costsBySku = new Map<string, RecordedDebitProductCost>()
-    for (const group of chunks([...skus], 250)) {
+    const families = new Set([...skus].map(productSkuFamily).filter(Boolean))
+    const skuFilters = [
+      ...[...families].map((family) => like(products.internalSku, `${family}-%`)),
+      ...chunks([...skus].filter((sku) => !productSkuFamily(sku)), 250)
+        .map((group) => inArray(products.internalSku, group)),
+    ]
+    for (const group of chunks(skuFilters, 250)) {
       const costs = await tx.select({
         sku: products.internalSku,
+        optionName: sql<string | null>`${products.metadata}->'esa009m'->>'규격정보'`,
         specialPriceCny: sql<string | null>`NULLIF(${products.metadata}->'esa009m'->>'특가(元)', '')`,
         newCostCny: sql<string | null>`NULLIF(${products.metadata}->'esa009m'->>'신규원가(元)', '')`,
-      }).from(products).where(and(eq(products.userId, input.userId), inArray(products.internalSku, group)))
+      }).from(products).where(and(eq(products.userId, input.userId), or(...group)))
       for (const cost of costs) costsBySku.set(cost.sku, cost)
     }
     for (const entry of missingEntries) {
@@ -482,7 +490,25 @@ type RecordedDebit = RecordedCompletion & {
   amount_krw: string
   missing_cost_count: number
 }
-type RecordedDebitProductCost = Pick<PurchaseFundDebitSourceRow, 'specialPriceCny' | 'newCostCny'>
+type RecordedDebitProductCost = Pick<PurchaseFundDebitSourceRow, 'specialPriceCny' | 'newCostCny' | 'optionName'>
+
+function productSkuFamily(sku: string) {
+  return /^(\d+)-\d+$/.exec(sku)?.[1] ?? ''
+}
+
+function findRecordedDebitProductCost(
+  sku: string,
+  optionName: string,
+  costsBySku: ReadonlyMap<string, RecordedDebitProductCost>,
+) {
+  const exact = costsBySku.get(sku)
+  const family = productSkuFamily(sku)
+  if (!optionName || rawString(exact?.optionName) === optionName) return exact
+  if (!family) return undefined
+  const matches = [...costsBySku].filter(([candidateSku, cost]) =>
+    productSkuFamily(candidateSku) === family && rawString(cost.optionName) === optionName)
+  return matches.length === 1 ? matches[0][1] : undefined
+}
 
 function buildMissingDebitAmount(
   entry: RecordedDebit,
@@ -511,7 +537,7 @@ function buildMissingDebitAmount(
     const managementCode = rawString(line.purchaseManagementCode)
     if (!quantity || !sku || !id || seen.has(id)) return null
     seen.add(id)
-    const productCost = costsBySku.get(sku)
+    const productCost = findRecordedDebitProductCost(sku, rawString(line.optionName), costsBySku)
     const hasMatchingSource = source && rawString(source.sku) === sku
       && (!managementCode || managementCode === rawString(source.purchaseManagementCode))
 
@@ -707,6 +733,40 @@ export async function voidPurchaseFundCredit(input: {
   return row ?? null
 }
 
+function canVoidUnpurchasedDebit() {
+  const entry = purchaseFundEntries
+  return sql<boolean>`(
+    ${entry.entryType} = 'purchase_debit'
+    AND ${entry.voidedAt} IS NULL
+    AND ${entry.amountCny} IS NULL
+    AND ${entry.amountKrw} = 0
+    AND ${entry.missingCostCount} > 0
+    AND CASE WHEN jsonb_typeof(${entry.details}->'lines') = 'array'
+      THEN jsonb_array_length(${entry.details}->'lines') = 1 ELSE false END
+    AND NULLIF(${entry.details}->'lines'->0->>'sku', '') IS NOT NULL
+    AND ${entry.details}->'lines'->0->>'totalCostYuan' IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM ${purchaseRequestItems}
+      WHERE ${purchaseRequestItems.userId} = ${entry.userId}
+        AND (${purchaseRequestItems.id} = ${entry.sourcePurchaseItemId}
+          OR ${purchaseRequestItems.id}::text = ${entry.details}->'lines'->0->>'sourcePurchaseItemId')
+    )
+  )`
+}
+
+export async function voidUnpurchasedFundDebit(input: { userId: string; actorId: string; entryId: string }) {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`ecount-purchasing-sync:${input.userId}`}))`)
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`purchase-fund-ledger:${input.userId}`}))`)
+    const now = new Date()
+    const [row] = await tx.update(purchaseFundEntries)
+      .set({ voidedAt: now, voidedBy: input.actorId, updatedAt: now })
+      .where(and(eq(purchaseFundEntries.userId, input.userId), eq(purchaseFundEntries.id, input.entryId), canVoidUnpurchasedDebit()))
+      .returning({ id: purchaseFundEntries.id })
+    return row ?? null
+  })
+}
+
 export async function getPurchaseFundLedgerData(
   userId: string,
   limit = 100,
@@ -724,6 +784,7 @@ export async function getPurchaseFundLedgerData(
       supplierOrderNumber: purchaseFundEntries.supplierOrderNumber,
       sourcePurchaseItemId: purchaseFundEntries.sourcePurchaseItemId,
       missingCostCount: purchaseFundEntries.missingCostCount,
+      canVoid: sql<boolean>`(${canVoidUnpurchasedDebit()})`,
       details: purchaseFundEntries.details,
       voidedAt: purchaseFundEntries.voidedAt,
       createdAt: purchaseFundEntries.createdAt,
@@ -784,6 +845,7 @@ export async function getPurchaseFundLedgerData(
     supplierOrderNumber: null,
     sourcePurchaseItemId: charge.id,
     missingCostCount: charge.boundary === 'uncertain' || charge.amountCny === null ? 1 : 0,
+    canVoid: false,
     details: { productSummary: charge.productName, lines: [{ sourcePurchaseItemId: charge.id, sku: charge.sku, productName: charge.productName, purchaseManagementCode: charge.purchaseManagementCode, totalCostYuan: charge.boundary === 'uncertain' ? null : charge.amountCny }] },
     voidedAt: null,
     createdAt: new Date(Math.max(new Date(charge.createdAt).getTime(), openingCreatedAt ? openingCreatedAt.getTime() + 1 : 0)),
@@ -876,7 +938,7 @@ export async function getPurchaseFundLedgerData(
           : row.amountCny == null
             ? '장부에 위안화 구매금액이 기록되지 않아 차감에서 제외되었습니다.'
             : '장부에 원가 미확인 표시가 있어 차감에서 제외되었습니다.'
-        return { id: row.id, occurredOn: row.occurredOn, supplierOrderNumber: row.supplierOrderNumber, reason, products }
+        return { id: row.id, occurredOn: row.occurredOn, supplierOrderNumber: row.supplierOrderNumber, reason, products, canVoid: row.canVoid }
       }),
     requestReviewItems: charges.filter((charge) => charge.ambiguous || charge.boundary === 'uncertain').map((charge) => ({
       id: charge.id, occurredOn: charge.occurredOn, sku: charge.sku, productName: charge.productName,

@@ -80,16 +80,36 @@ describe('short meeting round page', () => {
     expect(mocks.preview).not.toHaveBeenCalled()
   })
 
-  it('does not mix past orders with current stock or calculate from incomplete rounds', async () => {
+  it('does not mix past orders with current stock or calculate when the first round is missing', async () => {
     mocks.getTotal.mockResolvedValue({ rows: [], firstAvailable: true, secondAvailable: true })
     const historical = render(await ShortMeetingPage({ searchParams: Promise.resolve({ date: '2026-11-29', round: 'total', view: 'purchase' }) }))
     expect(screen.getByRole('status')).toHaveTextContent('과거 주문서와 현재 재고를 섞어')
     expect(mocks.preview).not.toHaveBeenCalled()
     historical.unmount()
-    mocks.getTotal.mockResolvedValue({ rows: [], firstAvailable: true, secondAvailable: false })
+    mocks.getTotal.mockResolvedValue({ rows: [], firstAvailable: false, secondAvailable: true })
     render(await ShortMeetingPage({ searchParams: Promise.resolve({ date: '2026-11-30', round: 'total', view: 'purchase' }) }))
-    expect(screen.getByRole('status')).toHaveTextContent('1차와 2차 주문서를 모두 반영')
+    expect(screen.getByRole('status')).toHaveTextContent('1차')
     expect(mocks.preview).not.toHaveBeenCalled()
+  })
+
+  it('previews first-round outbound only, then recalculates with both rounds once the second is uploaded', async () => {
+    const first = { sku: 'A', productName: '사과', optionName: '소', todayOutbound: 10, inventoryKnown: true }
+    mocks.getTotal.mockResolvedValue({ rows: [first], firstAvailable: true, secondAvailable: false })
+    mocks.preview.mockResolvedValue([{
+      sku: 'A', productName: '사과', optionName: '소', domesticAvailableStock: 40,
+      chinaAvailableStock: 0, pipelineQuantity: 0, targetStockQuantity: 50, recommendedQuantity: 10,
+      rawData: {}, relatedOption: false, inventoryUncertain: false, incompleteSet: false,
+    }])
+    const view = render(await ShortMeetingPage({ searchParams: Promise.resolve({ date: '2026-11-30', round: 'total', view: 'purchase' }) }))
+    expect(mocks.preview).toHaveBeenLastCalledWith({ userId: 'workspace', targetStockMonths: 1.2, outgoingBySku: new Map([['A', 10]]), uncertainSkus: new Set() })
+    expect(screen.getByRole('table')).toHaveTextContent('사과')
+    expect(screen.getByText(/2차.*1차.*예상/)).toBeInTheDocument()
+    view.unmount()
+
+    mocks.getTotal.mockResolvedValue({ rows: [{ ...first, todayOutbound: 17 }], firstAvailable: true, secondAvailable: true })
+    render(await ShortMeetingPage({ searchParams: Promise.resolve({ date: '2026-11-30', round: 'total', view: 'purchase' }) }))
+    expect(mocks.preview).toHaveBeenLastCalledWith({ userId: 'workspace', targetStockMonths: 1.2, outgoingBySku: new Map([['A', 17]]), uncertainSkus: new Set() })
+    expect(screen.queryByText(/2차.*1차.*예상/)).not.toBeInTheDocument()
   })
 
   it('passes both rounds once and hides quantities for uncertain stock and sets', async () => {

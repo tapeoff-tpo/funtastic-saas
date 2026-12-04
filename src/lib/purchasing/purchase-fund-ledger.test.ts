@@ -165,7 +165,11 @@ describe('purchase fund debit snapshots', () => {
 })
 
 describe('purchase fund debit persistence', () => {
-  function transactionWith(sourceRows: PurchaseFundDebitSourceRow[], existing?: unknown[]) {
+  function transactionWith(
+    sourceRows: PurchaseFundDebitSourceRow[],
+    existing?: unknown[],
+    productCosts: Array<Pick<PurchaseFundDebitSourceRow, 'sku' | 'specialPriceCny' | 'newCostCny'>> = sourceRows,
+  ) {
     const onConflictDoNothing = vi.fn().mockResolvedValue(undefined)
     const onConflictDoUpdate = vi.fn().mockResolvedValue(undefined)
     const where = vi.fn().mockResolvedValue(undefined)
@@ -175,6 +179,7 @@ describe('purchase fund debit persistence', () => {
       update: vi.fn(() => ({ set })),
       select: vi.fn(() => ({
         from: vi.fn(() => ({
+          where: vi.fn().mockResolvedValue(productCosts),
           leftJoin: vi.fn(() => ({
             where: vi.fn().mockResolvedValue(sourceRows),
           })),
@@ -215,7 +220,7 @@ describe('purchase fund debit persistence', () => {
     expect(onConflictDoNothing).not.toHaveBeenCalled()
   })
 
-  it('fills only a wholly missing CNY debit using the original quantity and exact purchase identity', async () => {
+  it('fills only wholly missing CNY debits by recorded SKU, even after the original purchase link changes', async () => {
     const source = row({ actualPurchaseQuantity: 180, costExchangeRateKrw: '200' })
     const line = {
       sourcePurchaseItemId: source.id, sku: source.sku, purchaseManagementCode: source.purchaseManagementCode,
@@ -230,8 +235,11 @@ describe('purchase fund debit persistence', () => {
       record,
       { ...record, amount_cny: '500' },
       { ...record, details: { lines: [{ ...line, sku: 'WRONG' }] } },
-      { ...record, details: { lines: [{ ...line, purchaseManagementCode: 'OTHER' }] } },
+      { ...record, details: { lines: [{ ...line, sourcePurchaseItemId: 'removed-source', sku: '100000-0002' }] } },
       { ...record, details: { lines: [{ ...line, totalCostYuan: 200 }] } },
+    ], [
+      source,
+      { sku: '100000-0002', specialPriceCny: null, newCostCny: '0.14' },
     ])
 
     await reconcilePurchaseFundDebitsInTransaction(tx as never, {
@@ -240,11 +248,13 @@ describe('purchase fund debit persistence', () => {
       existingEntryMode: 'preserve',
     })
 
-    expect(set).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    expect(set).toHaveBeenCalledTimes(2)
+    expect(set).toHaveBeenNthCalledWith(1, expect.objectContaining({
       amountCny: '250', amountKrw: '52500', missingCostCount: 0,
       details: { lines: [{ ...line, unitCostYuan: 10, unitCostKrw: 2100, totalCostYuan: 250, totalCostKrw: 52500 }] },
     }))
-    expect(where).toHaveBeenCalledOnce()
+    expect(set).toHaveBeenNthCalledWith(2, expect.objectContaining({ amountCny: '3.5', missingCostCount: 0 }))
+    expect(where).toHaveBeenCalledTimes(2)
     expect(onConflictDoUpdate).not.toHaveBeenCalled()
   })
 })

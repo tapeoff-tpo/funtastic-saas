@@ -348,7 +348,7 @@ export async function ensurePurchaseFundDebitBackfill(input: {
       eq(purchaseFundEntries.entryType, 'purchase_debit'),
     ))
 
-  // Keep confirmed amounts and fill explicitly missing debits from their original purchase lines.
+  // Keep confirmed amounts and price missing debits using the recorded SKU and quantity.
   const result = await reconcilePurchaseFundDebits({
     ...input,
     existingEntryMode: 'preserve',
@@ -378,9 +378,25 @@ export async function reconcilePurchaseFundDebitsInTransaction(
     const sources = new Map<string, PurchaseFundDebitSourceRow | null>()
     for (const source of sourceItems) sources.set(source.id, sources.has(source.id) ? null : source)
     const order = normalizeSupplierOrderReference(input.supplierOrderNumber)
-    for (const entry of existing) {
-      if (order && normalizeSupplierOrderReference(entry.supplier_order_number) !== order) continue
-      const repair = buildMissingDebitAmount(entry, sources, input.fallbackExchangeRateKrw)
+    const missingEntries = existing.filter((entry) => entry.amount_cny === null && entry.missing_cost_count > 0
+      && (!order || normalizeSupplierOrderReference(entry.supplier_order_number) === order))
+    const skus = new Set(missingEntries.flatMap((entry) => {
+      const details = entry.details as { lines?: unknown[] } | null
+      return Array.isArray(details?.lines)
+        ? details.lines.map((line) => rawString((line as { sku?: unknown } | null)?.sku)).filter(Boolean)
+        : []
+    }))
+    const costsBySku = new Map<string, RecordedDebitProductCost>()
+    for (const group of chunks([...skus], 250)) {
+      const costs = await tx.select({
+        sku: products.internalSku,
+        specialPriceCny: sql<string | null>`NULLIF(${products.metadata}->'esa009m'->>'특가(元)', '')`,
+        newCostCny: sql<string | null>`NULLIF(${products.metadata}->'esa009m'->>'신규원가(元)', '')`,
+      }).from(products).where(and(eq(products.userId, input.userId), inArray(products.internalSku, group)))
+      for (const cost of costs) costsBySku.set(cost.sku, cost)
+    }
+    for (const entry of missingEntries) {
+      const repair = buildMissingDebitAmount(entry, sources, costsBySku, input.fallbackExchangeRateKrw)
       if (!repair) continue
       await tx.update(purchaseFundEntries).set({ ...repair, updatedAt: new Date() }).where(and(
         eq(purchaseFundEntries.id, entry.id),
@@ -454,10 +470,12 @@ type RecordedDebit = RecordedCompletion & {
   amount_krw: string
   missing_cost_count: number
 }
+type RecordedDebitProductCost = Pick<PurchaseFundDebitSourceRow, 'specialPriceCny' | 'newCostCny'>
 
 function buildMissingDebitAmount(
   entry: RecordedDebit,
   sources: ReadonlyMap<string, PurchaseFundDebitSourceRow | null>,
+  costsBySku: ReadonlyMap<string, RecordedDebitProductCost>,
   fallbackRate: number,
 ) {
   if (entry.amount_cny !== null || entry.missing_cost_count <= 0) return null
@@ -479,15 +497,17 @@ function buildMissingDebitAmount(
     const quantity = wholePositiveNumber(line.quantity)
     const sku = rawString(line.sku)
     const managementCode = rawString(line.purchaseManagementCode)
-    if (!source || source.status === 'purchased' || !quantity || !sku || source.sku.trim() !== sku || seen.has(id)
-      || (managementCode && managementCode !== rawString(source.purchaseManagementCode))) return null
+    if (!quantity || !sku || !id || seen.has(id)) return null
     seen.add(id)
+    const productCost = costsBySku.get(sku)
+    const hasMatchingSource = source && rawString(source.sku) === sku
+      && (!managementCode || managementCode === rawString(source.purchaseManagementCode))
 
     const costs = calculatePurchaseCosts({
       requestedQuantity: quantity,
-      specialPriceCny: typeof line.unitCostYuan === 'number' ? line.unitCostYuan : source.specialPriceCny,
-      newCostCny: source.newCostCny,
-      exchangeRateKrw: source.costExchangeRateKrw ?? fallbackRate,
+      specialPriceCny: typeof line.unitCostYuan === 'number' ? line.unitCostYuan : productCost?.specialPriceCny,
+      newCostCny: productCost?.newCostCny,
+      exchangeRateKrw: (hasMatchingSource ? source.costExchangeRateKrw : null) ?? fallbackRate,
     })
     if (costs.totalCostYuan === null) return null
     const recordedUnitKrw = typeof line.unitCostKrw === 'number' ? line.unitCostKrw : null

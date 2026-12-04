@@ -6,6 +6,8 @@ import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { assertMenuAccess, getUserMenuAccess } from '@/lib/auth/menu-access'
 import { addSsjFundEvent } from '@/lib/purchasing/ssj-fund'
+import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
+import { calculateSsjRemittance } from '@/lib/purchasing/ssj-remittance'
 
 const path = '/purchasing/payment-flow'
 const amount = z.coerce.number().finite().min(0).max(1_000_000_000)
@@ -39,11 +41,21 @@ export async function saveSsjFundEvent(_state: ActionState, form: FormData): Pro
   } else if (value.amount < 0.01) return { error: '금액을 확인해 주세요.' }
 
   try {
+    let remittance: { referenceRate: number; feePercent: number } | undefined
+    if (value.kind === 'remittance') {
+      const feeInput = String(form.get('feePercent') ?? '').trim()
+      const feePercent = Number(feeInput)
+      const { rate } = await getLatestCnyKrwReferenceRate()
+      const conversion = feeInput ? calculateSsjRemittance(value.amount, rate, feePercent) : null
+      if (!conversion || conversion.netCents <= 0) return { error: '원화 입금액과 수수료율을 확인해 주세요.' }
+      remittance = { referenceRate: rate, feePercent }
+    }
     await addSsjFundEvent({
       userId: await getWorkspaceUserId(user.id), actorId: user.id, eventId: value.eventId,
       amount: value.amount, kind: value.kind, memo: value.memo || null,
       openingAt: value.kind === 'opening' ? value.openingAt + '+09:00' : undefined,
       openingDebt: value.openingDebt,
+      remittance,
     })
   } catch (error) {
     console.error('SSJ fund event registration failed', error instanceof Error ? error.name : 'unknown')

@@ -4,6 +4,7 @@ import { useActionState, useRef, useState } from 'react'
 import type { CnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { calculateAppliedPurchaseExchangeRateKrw } from '@/lib/purchasing/purchase-costs'
 import type { SsjFundData } from '@/lib/purchasing/ssj-fund'
+import { calculateSsjRemittance } from '@/lib/purchasing/ssj-remittance'
 import { saveSsjFundEvent } from './ssj-fund-actions'
 
 const yuan = (cents: number) => (cents / 100).toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' 元'
@@ -11,10 +12,23 @@ const dateTime = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeSty
 const inputClass = 'block w-full rounded-md border bg-background px-2.5 py-2 text-sm'
 const buttonClass = 'rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50'
 
-function EventForm({ opening = false, unavailable = false }: { opening?: boolean; unavailable?: boolean }) {
-  const [state, action, pending] = useActionState<Awaited<ReturnType<typeof saveSsjFundEvent>>, FormData>(saveSsjFundEvent, {})
+function EventForm({ referenceRate, opening = false, unavailable = false }: {
+  referenceRate: number; opening?: boolean; unavailable?: boolean
+}) {
   const [kind, setKind] = useState('advance')
+  const [remittanceAmount, setRemittanceAmount] = useState('')
+  const [feePercent, setFeePercent] = useState('')
+  const [state, action, pending] = useActionState<Awaited<ReturnType<typeof saveSsjFundEvent>>, FormData>(async (previous, form) => {
+    const result = await saveSsjFundEvent(previous, form)
+    if (result.saved && !result.error && form.get('kind') === 'remittance') setRemittanceAmount('')
+    return result
+  }, {})
   const eventId = useRef<HTMLInputElement>(null)
+  const isRemittance = !opening && kind === 'remittance'
+  const appliedRate = calculateAppliedPurchaseExchangeRateKrw(referenceRate)
+  const conversion = isRemittance && remittanceAmount !== '' && feePercent !== ''
+    ? calculateSsjRemittance(Number(remittanceAmount), referenceRate, Number(feePercent))
+    : null
   return (
     <form action={action} onSubmit={() => {
       const field = eventId.current
@@ -26,7 +40,7 @@ function EventForm({ opening = false, unavailable = false }: { opening?: boolean
           <label className="block text-sm">거래 유형
             <select className={inputClass} name="kind" value={kind} onChange={(event) => setKind(event.target.value)}>
               <option value="advance">SSJ 선충전</option>
-              <option value="remittance">우리 회사 송금</option>
+              <option value="remittance">우리 회사 입금</option>
             </select>
           </label>
         ) : (
@@ -40,30 +54,49 @@ function EventForm({ opening = false, unavailable = false }: { opening?: boolean
             </label>
           </>
         )}
-        <label className="block text-sm">
-          {opening ? '기초 1688 계정 잔액 (元)' : kind === 'advance' ? '선충전금액 (元)' : '입금 금액 (元)'}
-          <input type="number" name="amount" min={opening ? '0' : '0.01'} step="0.01" className={inputClass} required />
-        </label>
+        {isRemittance ? (
+          <>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-sm">우리 회사 입금액 (원)
+                <input type="number" name="amount" min="1" max="1000000000" step="1" className={inputClass}
+                  required value={remittanceAmount} onChange={(event) => setRemittanceAmount(event.target.value)} />
+              </label>
+              <label className="block text-sm">수수료율 (%)
+                <input type="number" name="feePercent" min="0" max="100" step="0.01" className={inputClass}
+                  required value={feePercent} onChange={(event) => setFeePercent(event.target.value)} />
+              </label>
+            </div>
+            <dl className="grid grid-cols-2 gap-x-3 gap-y-1 rounded-md bg-muted/40 p-3 text-sm tabular-nums" aria-live="polite">
+              <dt>적용환율</dt><dd className="text-right">{appliedRate === null ? '—' : `${appliedRate.toLocaleString('ko-KR', { maximumFractionDigits: 4 })}원/元`}</dd>
+              <dt>수수료 차감 전</dt><dd className="text-right">{conversion ? yuan(conversion.grossCents) : '—'}</dd>
+              <dt>수수료</dt><dd className="text-right">{conversion ? yuan(conversion.feeCents) : '—'}</dd>
+              <dt className="font-semibold">계정 입금액</dt><dd className="text-right font-semibold">{conversion ? yuan(conversion.netCents) : '—'}</dd>
+            </dl>
+          </>
+        ) : (
+          <label className="block text-sm">
+            {opening ? '기초 1688 계정 잔액 (元)' : '선충전금액 (元)'}
+            <input type="number" name="amount" min={opening ? '0' : '0.01'} step="0.01" className={inputClass} required />
+          </label>
+        )}
         <label className="block text-sm">메모 (선택)
           <textarea name="memo" rows={2} maxLength={500} className={inputClass} />
         </label>
         {state.error && <p role="alert" className="text-sm text-destructive">{state.error}</p>}
         {state.saved && !state.error && <p role="status" className="text-sm text-muted-foreground">거래를 등록했어요.</p>}
-        <button className={buttonClass}>{opening ? '기초값 저장' : '거래 등록'}</button>
+        <button className={buttonClass} disabled={isRemittance && (!conversion || conversion.netCents <= 0)}>
+          {opening ? '기초값 저장' : '거래 등록'}
+        </button>
       </fieldset>
     </form>
   )
 }
 
-export function SsjFundPanel({ data, rate, canOpen, rawRankings }: {
+export function SsjFundPanel({ data, rate, canOpen }: {
   data: SsjFundData
   rate: CnyKrwReferenceRate
   canOpen: boolean
-  rawRankings: { months: SsjFundData['rankings']; updatedAt: string } | null
 }) {
-  const [month, setMonth] = useState('')
-  const rankings = rawRankings?.months.length ? rawRankings.months : data.rankings
-  const ranked = rankings.find((entry) => entry.month === month) ?? rankings[0]
   const applied = calculateAppliedPurchaseExchangeRateKrw(rate.rate)
   const unpaid = data.pending.some((row) => row.amountCents === null)
     ? null : data.pending.reduce((total, row) => total + (row.amountCents ?? 0), 0)
@@ -116,31 +149,37 @@ export function SsjFundPanel({ data, rate, canOpen, rawRankings }: {
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="space-y-3 rounded-lg border p-4">
           <h2 className="text-base font-medium">SSJ 선충전·송금 기록</h2>
-          <EventForm unavailable={!data.openingAt} />
+          <EventForm referenceRate={rate.rate} unavailable={!data.openingAt} />
           {!data.openingAt && <p className="text-xs text-muted-foreground">
             마감 잔액 설정을 마치면 거래를 등록할 수 있어요.
           </p>}
         </section>
         <section className="space-y-3 rounded-lg border p-4">
-          <h2 className="text-base font-medium">월별 상품 발주 순위</h2>
-          <p className="text-xs text-muted-foreground">{rawRankings?.months.length
-            ? '구매현황 최종 반영 ' + dateTime.format(new Date(rawRankings.updatedAt)) : '구매 차감 장부의 수량 기준'}</p>
-          {ranked ? (
-            <>
-              <label className="text-sm">발주 월
-                <select className={inputClass} value={ranked.month} onChange={(event) => setMonth(event.target.value)}>
-                  {rankings.map(({ month }) => <option key={month}>{month}</option>)}
-                </select>
-              </label>
-              <ol className="max-h-72 divide-y overflow-auto text-sm">
-                {ranked.products.map(([name, quantity], index) => (
-                  <li key={name} className="flex items-baseline justify-between gap-3 py-2">
-                    <span>{index + 1}. {name}</span><span className="shrink-0 tabular-nums">{quantity.toLocaleString('ko-KR')}개</span>
-                  </li>
+          <h2 className="text-base font-medium">월별 송금·SSJ 선충전</h2>
+          <p className="text-xs text-muted-foreground">우리 회사 송금액은 수수료 차감 전 위안화 합계예요.</p>
+          <div className="max-h-72 overflow-auto">
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 bg-background text-muted-foreground">
+                <tr>
+                  <th scope="col" className="py-2 text-left">거래 월</th>
+                  <th scope="col" className="px-2 text-right">우리 회사 송금액</th>
+                  <th scope="col" className="text-right">SSJ 선충전액</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.monthlyFunding.map(({ month, remittanceCents, advanceCents }) => (
+                  <tr key={month} className="border-t tabular-nums">
+                    <th scope="row" className="whitespace-nowrap py-2 text-left font-normal">{month}</th>
+                    <td className="whitespace-nowrap px-2 text-right">{yuan(remittanceCents)}</td>
+                    <td className="whitespace-nowrap text-right">{yuan(advanceCents)}</td>
+                  </tr>
                 ))}
-              </ol>
-            </>
-          ) : <p className="text-sm text-muted-foreground">집계할 구매 내역이 없어요.</p>}
+                {data.monthlyFunding.length === 0 && (
+                  <tr><td colSpan={3} className="border-t py-2 text-muted-foreground">등록된 송금·선충전 거래가 없어요.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </section>
       </div>
       <section className="space-y-3 rounded-lg border p-4">
@@ -153,9 +192,14 @@ export function SsjFundPanel({ data, rate, canOpen, rawRankings }: {
               {data.events.map((event) => (
                 <tr className="border-t" key={event.id}>
                   <td className="py-2">{dateTime.format(new Date(event.occurredAt))}</td>
-                  <td>{({ opening: '기초 정산', advance: 'SSJ 선충전', remittance: '우리 회사 송금' })[event.kind]}</td>
-                  <td>{yuan(event.accountCents)}</td>
-                  <td>{yuan(event.kind === 'remittance' ? -event.debtCents : event.debtCents)}</td>
+                  <td>{event.remittanceConversion ? '우리 회사 입금' : ({ opening: '기초 정산', advance: 'SSJ 선충전', remittance: '우리 회사 송금' })[event.kind]}</td>
+                  <td>
+                    {yuan(event.accountCents)}
+                    {event.remittanceConversion && <span className="block text-xs text-muted-foreground">
+                      {event.remittanceConversion.amountKrw.toLocaleString('ko-KR')}원 · 수수료 {event.remittanceConversion.feePercent}% ({yuan(event.remittanceConversion.feeCents)})
+                    </span>}
+                  </td>
+                  <td>{yuan(event.kind === 'remittance' && event.debtCents > 0 ? -event.debtCents : event.debtCents)}</td>
                   <td>{event.memo ?? '—'}</td>
                 </tr>
               ))}
@@ -167,7 +211,7 @@ export function SsjFundPanel({ data, rate, canOpen, rawRankings }: {
         <details className="rounded-lg border p-4">
           <summary className="cursor-pointer text-sm font-medium">마감 잔액 설정</summary>
           <div className="mt-3 max-w-xl">
-            <EventForm opening />
+            <EventForm referenceRate={rate.rate} opening />
           </div>
         </details>
       )}

@@ -38,6 +38,7 @@ beforeAll(async () => {
       occurred_on date, created_at timestamptz, details jsonb, voided_at timestamptz);
   `)
   await memory.client.exec(await readFile('supabase/migrations/20261130000000_ssj_fund_events.sql', 'utf8'))
+  await memory.client.exec(await readFile('supabase/migrations/20261204021036_ssj_remittance_conversion.sql', 'utf8'))
 })
 
 afterAll(async () => memory.client.close())
@@ -76,8 +77,37 @@ it('preserves old debits, charges an older carried request, and persists a bulk 
   const settled = await getSsjFundData(workspace)
   expect(settled.pending).toHaveLength(0)
   expect(settled.balanceCents).toBe(4_697_500)
-  await addSsjFundEvent({ ...actor, eventId: event('21'), kind: 'remittance', amount: 100_000 })
+  const remittance = {
+    ...actor, eventId: event('21'), kind: 'remittance' as const, amount: 21_000_000,
+    remittance: { referenceRate: 200, feePercent: 1 },
+  }
+  await addSsjFundEvent(remittance)
+  await addSsjFundEvent(remittance)
   const remitted = await getSsjFundData(workspace)
-  expect(remitted.balanceCents).toBe(5_697_500)
-  expect(remitted.debtCents).toBe(0)
+  expect(remitted.balanceCents).toBe(14_597_500)
+  expect(remitted.debtCents).toBe(9_000_000)
+  expect(remitted.events.find(({ id }) => id === event('21'))).toMatchObject({
+    accountCents: 9_900_000, debtCents: 0,
+    remittanceConversion: {
+      amountKrw: 21_000_000, rateKrwPerYuan: 210, feePercent: 1,
+      grossCents: 10_000_000, feeCents: 100_000, netCents: 9_900_000,
+    },
+  })
+  expect(remitted.monthlyFunding[0].remittanceCents).toBe(10_000_000)
+})
+
+it('groups all transfers by Korean calendar month and includes the repaid portion of remittances', async () => {
+  const anotherWorkspace = event('30')
+  await memory.client.query(`INSERT INTO ssj_fund_events
+    (workspace_id, event_id, kind, account_cents, debt_cents, occurred_at, created_by)
+    VALUES
+      ($1, $2, 'opening', 1000, 3000, '2026-10-01T00:00Z', $1),
+      ($1, $3, 'advance', 2500, 2500, '2026-11-30T14:59Z', $1),
+      ($1, $4, 'remittance', 1500, 5500, '2026-11-30T15:00Z', $1),
+      ($1, $5, 'remittance', 2000, 0, '2026-12-01T03:00Z', $1)
+  `, [anotherWorkspace, event('31'), event('32'), event('33'), event('34')])
+  expect((await getSsjFundData(anotherWorkspace)).monthlyFunding).toEqual([
+    { month: '2026-12', remittanceCents: 9000, advanceCents: 0 },
+    { month: '2026-11', remittanceCents: 0, advanceCents: 2500 },
+  ])
 })

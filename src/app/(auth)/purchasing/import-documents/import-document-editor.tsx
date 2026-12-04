@@ -234,7 +234,13 @@ export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'docume
       {busy && !data && <p>회차 원가 정보를 불러오는 중…</p>}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {!data && !busy && <button type="button" onClick={() => void load()} className="rounded border px-3 py-2">다시 확인</button>}
-      {data && <><h2 className="font-semibold">상품 매입단가 (CNY)</h2><div className="max-h-64 overflow-auto rounded border"><table className="w-full text-left text-sm"><thead className="sticky top-0 bg-muted"><tr>{['품목코드', '상품명 / 옵션', '수량', '매입단가(CNY)', '기본 단가 출처'].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead><tbody>{data.items.map((item) => <tr key={item.id} className="border-t"><td className="p-2">{item.sku}</td><td className="p-2">{item.productName} {item.optionName}</td><td className="p-2">{item.quantity}</td><td className="p-2"><input aria-label={`${item.sku} 원가 계산 단가`} type="number" min="0" step="any" className={inputClass} value={items[item.id]?.unitPriceCny ?? ''} onChange={(event) => { onDirtyChange?.(true); setItems((current) => ({ ...current, [item.id]: { ...current[item.id], unitPriceCny: event.target.value } })) }} /></td><td className="p-2 text-xs text-muted-foreground">{item.purchasePriceSource === 'purchase' ? '발주 단가' : item.purchasePriceSource === 'mixed' ? '발주·상품관리 혼합' : '상품관리'}</td></tr>)}</tbody></table></div></>}
+      {data && <><h2 className="font-semibold">상품 매입단가 (CNY)</h2><div className="max-h-64 overflow-auto rounded border"><table className="w-full text-left text-sm"><thead className="sticky top-0 bg-muted"><tr>{['품목코드', '상품명 / 옵션', '수량', '매입단가(CNY)', '기본 단가 출처', '웍스 기준 원가'].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead><tbody>{data.items.map((item) => {
+        const worksCost = data.costComparison?.works[item.sku.trim()]
+        return <tr key={item.id} className="border-t"><td className="p-2">{item.sku}</td><td className="p-2">{item.productName} {item.optionName}</td><td className="p-2">{item.quantity}</td><td className="p-2"><input aria-label={`${item.sku} 원가 계산 단가`} type="number" min="0" step="any" className={inputClass} value={items[item.id]?.unitPriceCny ?? ''} onChange={(event) => { onDirtyChange?.(true); setItems((current) => ({ ...current, [item.id]: { ...current[item.id], unitPriceCny: event.target.value } })) }} /></td><td className="p-2 text-xs text-muted-foreground">{item.purchasePriceSource === 'purchase' ? '발주 단가' : item.purchasePriceSource === 'mixed' ? '발주·상품관리 혼합' : '상품관리'}</td>
+        <td className="p-2 whitespace-nowrap tabular-nums">{worksCost === undefined
+          ? <span className="text-muted-foreground">미입력</span>
+          : `${worksCost.toLocaleString('ko-KR', { maximumFractionDigits: 2 })}원`}</td>
+      </tr>})}</tbody></table></div></>}
     </section>}
 
   </div>

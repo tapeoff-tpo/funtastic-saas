@@ -52,6 +52,18 @@ it('shows cost calculation separately without requesting an invoice preview', as
   expect(screen.queryByRole('button', { name: '엑셀 다운로드' })).not.toBeInTheDocument()
   expect(fetcher).toHaveBeenCalledTimes(1)
 })
+it('shows the registered Works cost immediately in cost mode', async () => {
+  const data = {
+    ...prepared,
+    items: [{ id: 'a', sku: '100457-0001', quantity: 2, unitPriceCny: 10 }],
+    costComparison: { works: { '100457-0001': 2400 }, history: [] },
+  }
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => data })))
+  render(<ImportDocumentEditor shipmentId="shipment" mode="cost" />)
+  expect(await screen.findByRole('columnheader', { name: '웍스 기준 원가' })).toBeInTheDocument()
+  expect(screen.getByRole('cell', { name: '2,400원' })).toBeInTheDocument()
+})
+
 it('switches preview templates without mutating the base price', async () => {
   const data = { ...prepared, items: [{ id: 'a', sku: '100457-0001', englishName: 'Glass', hsCode: '7013', quantity: 1, unitPriceCny: 10 }] }
   const fetcher = vi.fn(async (_url: string, request?: RequestInit) => request?.method ? { ok: true, json: async () => ({ html: '<table><tbody><tr><td>preview</td></tr></tbody></table>' }) } : { ok: true, json: async () => data })

@@ -1,7 +1,7 @@
 'use client'
 
 import { useRef, useState } from 'react'
-import { calculateShipmentCost } from '@/lib/purchasing/shipment-cost'
+import { calculateShipmentCost, SHIPMENT_PURCHASE_RATE_KRW } from '@/lib/purchasing/shipment-cost'
 import type { ImportDocumentDetail } from '@/lib/purchasing/china-import-document'
 
 type Invoice = { invoiceNo: string; bl: string; date: string; charges: number; vat: number; billedCbm: number; customsRate: number | null }
@@ -18,9 +18,6 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
   const [invoice, setInvoice] = useState<Invoice | null>(null)
   const [bl, setBl] = useState('')
   const [date, setDate] = useState('')
-  const [rateDate, setRateDate] = useState(packing.shipment.plannedOutboundDate ?? '')
-  const [loadingRate, setLoadingRate] = useState(false)
-  const [rateNotice, setRateNotice] = useState('')
   const [uploading, setUploading] = useState(false)
   const [preview, setPreview] = useState<{ result: ReturnType<typeof calculateShipmentCost>; inputs: Parameters<typeof calculateShipmentCost>[1]; prices: string; billedCbm: number | null }>()
   const priceSnapshot = JSON.stringify(prices)
@@ -34,7 +31,7 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
     const form = new FormData(formElement)
     try {
       const inputs = {
-        charges: Number(form.get('charges')), vat: Number(form.get('vat')), exchangeRate: Number(form.get('rate')),
+        charges: Number(form.get('charges')), vat: Number(form.get('vat')), exchangeRate: SHIPMENT_PURCHASE_RATE_KRW,
         prices: Object.fromEntries(Object.entries(prices).filter(([, amount]) => amount.trim()).map(([id, amount]) => [id, Number(amount)])),
       }
       const result = calculateShipmentCost(packing, inputs)
@@ -42,29 +39,6 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
       setPreview({ result, inputs, prices: priceSnapshot, billedCbm })
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '원가를 계산하지 못했습니다.')
-    }
-  }
-
-  async function loadPurchaseFundRate() {
-    setLoadingRate(true)
-    setRateNotice('')
-    setError('')
-    try {
-      const response = await fetch(`/api/purchasing/payment-flow/fund-entries?rateDate=${encodeURIComponent(rateDate)}`)
-      const body = await response.json()
-      if (!response.ok) throw new Error(body.error ?? '발주금액 환율을 불러오지 못했습니다.')
-      if (!body.result) throw new Error('해당 날짜의 잔액 환율을 계산할 수 없습니다. 입금 내역을 확인하거나 직접 입력해주세요.')
-      const form = costForm.current
-      const field = form?.elements.namedItem('rate')
-      if (field instanceof HTMLInputElement) {
-        field.value = String(Math.round(body.result.rate * 1_000_000) / 1_000_000)
-        setPreview(undefined)
-        setRateNotice(`${rateDate} 기준 · 발주 잔액 ${won(body.result.balanceCny)}위안 · 가중평균 ${won(body.result.rate)}원/위안`)
-      }
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '발주금액 환율을 불러오지 못했습니다.')
-    } finally {
-      setLoadingRate(false)
     }
   }
 
@@ -125,32 +99,19 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
       청구서 {invoice.invoiceNo} · B/L {invoice.bl}
       {invoice.customsRate != null && ` · 신고 환율 ${invoice.customsRate}원/CNY`}
     </p>}
-    <div className="flex flex-wrap items-end gap-2">
-      <label className="grid gap-1 text-sm">매입 기준일
-        <input type="date" value={rateDate} disabled={loadingRate} onChange={(event) => {
-          setRateDate(event.target.value)
-          setRateNotice('')
-        }} className="rounded border bg-background px-2 py-1.5" />
-      </label>
-      <button type="button" disabled={!rateDate || loadingRate || saving} onClick={() => void loadPurchaseFundRate()}
-        className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">
-        {loadingRate ? '불러오는 중…' : '발주금액 환율 적용'}
-      </button>
-      {rateNotice && <p role="status" className="text-sm text-muted-foreground">{rateNotice}</p>}
-    </div>
-    <form ref={costForm} className="space-y-3" onChange={(event) => {
-      setPreview(undefined)
-      if (event.target instanceof HTMLInputElement && event.target.name === 'rate') setRateNotice('')
-    }} onSubmit={(event) => {
+    <form ref={costForm} className="space-y-3" onChange={() => setPreview(undefined)} onSubmit={(event) => {
       event.preventDefault()
       calculate(event.currentTarget)
     }}>
       <div className="grid gap-3 sm:grid-cols-4">
-        {([['charges', '운송사 총 청구액 (원)', '1'], ['vat', '공제 부가세 (원)', '1'], ['rate', '상품 매입 환율 (원/CNY)', 'any'], ['billedCbm', '인보이스 청구 CBM', 'any']] as const).map(([name, label, step]) =>
+        {([['charges', '운송사 총 청구액 (원)', '1'], ['vat', '공제 부가세 (원)', '1'], ['billedCbm', '인보이스 청구 CBM', 'any']] as const).map(([name, label, step]) =>
           <label key={name} className="grid gap-1 text-sm">{label}
-            <input name={name} type="number" required={name !== 'billedCbm'} min={name === 'rate' || name === 'billedCbm' ? '0.0001' : '0'} step={step} className="rounded border bg-background px-2 py-1.5" />
+            <input name={name} type="number" required={name !== 'billedCbm'} min={name === 'billedCbm' ? '0.0001' : '0'} step={step} className="rounded border bg-background px-2 py-1.5" />
           </label>
         )}
+        <label className="grid gap-1 text-sm">상품 매입 고정환율 (원/CNY)
+          <input value={SHIPMENT_PURCHASE_RATE_KRW} readOnly className="rounded border bg-muted px-2 py-1.5" />
+        </label>
       </div>
       <button type="submit" className="rounded bg-primary px-3 py-2 text-sm text-primary-foreground">원가 미리 계산</button>
     </form>

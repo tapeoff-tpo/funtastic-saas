@@ -10,7 +10,7 @@ vi.mock('@/lib/purchasing/import-document-product-images', () => ({ getImportDoc
 vi.mock('@/lib/purchasing/china-import-preview', () => ({ renderChinaImportPreview: mocks.preview }))
 vi.mock('@/lib/purchasing/china-import-draft-store', () => ({ getImportDocumentDraft: mocks.draft, saveImportDocumentDraft: mocks.saveDraft }))
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidate }))
-vi.mock('@/lib/purchasing/shipment-cost', () => ({ calculateShipmentCost: mocks.calculate }))
+vi.mock('@/lib/purchasing/shipment-cost', () => ({ calculateShipmentCost: mocks.calculate, SHIPMENT_PURCHASE_RATE_KRW: 205 }))
 vi.mock('@/lib/purchasing/shipment-cost-store', () => ({ confirmShipmentCost: mocks.confirm }))
 import { GET, POST } from './route'
 const shipmentId = '11111111-1111-4111-8111-111111111111'
@@ -52,7 +52,7 @@ describe('import document export route', () => {
   })
   it('recalculates on the server and records the confirmed cost under the workspace owner', async () => {
     const snapshot = (await (await GET(new Request('http://localhost'), context())).json()).snapshot
-    const inputs = { charges: 2538506, vat: 1136460, exchangeRate: 200, prices: {} }
+    const inputs = { charges: 2538506, vat: 1136460, exchangeRate: 205, prices: {} }
     const result = { distributable: 1402046, rows: [{ sku: 'SKU-A', unitCost: 4000 }] }
     const body = { intent: 'confirm-cost', snapshot, bl: 'BL-01', date: '2026-10-19', inputs }
     mocks.calculate.mockReturnValue(result)

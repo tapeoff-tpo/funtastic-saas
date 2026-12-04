@@ -123,9 +123,6 @@ const API_MENU_RULES: Array<[string, string[]]> = [
 export function canAccessApi(access: MenuAccess, href: string, method = 'GET'): boolean {
   const path = normalizeMenuPath(href)
   if (path === '/api/menu-access' || path === '/api/settings/menu-order' || path === '/api/check-ip') return true
-  if (path === '/api/purchasing/payment-flow/fund-entries' && method === 'GET') {
-    return ['/purchasing/payment-flow', '/purchasing/shipment-costs'].some((menu) => canUseMenu(access, menu))
-  }
   if (matches(path, '/api/purchasing/quotes/clients')) {
     return (method === 'GET' ? ['/operations/clients', '/purchasing/quotes'] : ['/operations/clients'])
       .some((menu) => canUseMenu(access, menu))

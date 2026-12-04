@@ -1,6 +1,8 @@
 import type { ImportDocumentDetail } from './china-import-document'
 import { calculateChinaOutboundBoxCbm } from './china-outbound-dimensions'
 
+export const SHIPMENT_PURCHASE_RATE_KRW = 205
+
 export function calculateShipmentCost(
   detail: ImportDocumentDetail,
   inputs: { charges: number; vat: number; exchangeRate: number; prices: Record<string, number> },

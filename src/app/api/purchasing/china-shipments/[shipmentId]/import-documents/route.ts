@@ -4,7 +4,7 @@ import { renderChinaImportPreview } from '@/lib/purchasing/china-import-preview'
 import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { revalidatePath } from 'next/cache'
-import { calculateShipmentCost } from '@/lib/purchasing/shipment-cost'
+import { calculateShipmentCost, SHIPMENT_PURCHASE_RATE_KRW } from '@/lib/purchasing/shipment-cost'
 import { confirmShipmentCost } from '@/lib/purchasing/shipment-cost-store'
 import { z } from 'zod'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
@@ -48,7 +48,7 @@ const costSchema = z.object({
   date,
   inputs: z.object({
     charges: z.number().int().nonnegative(), vat: z.number().int().nonnegative(),
-    exchangeRate: z.number().positive(),
+    exchangeRate: z.literal(SHIPMENT_PURCHASE_RATE_KRW),
     prices: z.record(z.string().uuid(), z.number().nonnegative()),
   }),
 })

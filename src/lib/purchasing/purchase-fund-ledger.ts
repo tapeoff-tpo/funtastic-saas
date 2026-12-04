@@ -83,7 +83,6 @@ export type PurchaseFundLedgerData = {
     entryType: PurchaseFundEntryType
     occurredOn: string
     amountKrw: number
-    personalCny?: number
     amountCny: number | null
     memo: string | null
     detail: string
@@ -705,10 +704,6 @@ export async function getPurchaseFundLedgerData(
       amountCny,
       memo: row.memo,
       detail: ledgerEntryDetail(row),
-      ...(row.details.remittance && typeof row.details.remittance === 'object' && 'personalCny' in row.details.remittance
-        && typeof row.details.remittance.personalCny === 'number'
-        ? { personalCny: row.details.remittance.personalCny }
-        : {}),
       balanceKrw: Math.round(balanceKrw),
       balanceCny: cnyBalanceKnown ? Math.round(balanceCny * 100) / 100 : null,
       isManualCredit,

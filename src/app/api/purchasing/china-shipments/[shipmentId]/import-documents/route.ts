@@ -5,14 +5,14 @@ import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { revalidatePath } from 'next/cache'
 import { calculateShipmentCost } from '@/lib/purchasing/shipment-cost'
-import { confirmShipmentCost } from '@/lib/purchasing/shipment-cost-store'
+import { confirmShipmentCost, listShipmentCostHistory } from '@/lib/purchasing/shipment-cost-store'
 import { z } from 'zod'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
 import { canUseMenu } from '@/lib/auth/menu-permissions'
 import { exportChinaImportDocument, prepareImportDocument } from '@/lib/purchasing/china-import-document'
-import { getAllPurchasingItems, getPurchasingItemTradeDataBySku, getPurchasingItemLocationsBySku } from '@/lib/purchasing/items'
+import { getAllPurchasingItems, getPurchasingItemTradeDataBySku, getPurchasingItemLocationsBySku, getPurchasingItemWorksCostsBySku } from '@/lib/purchasing/items'
 import { readPurchasePriceComparison, resolveShipmentPurchasePrice } from '@/lib/purchasing/purchase-price-comparison'
 import { getChinaOutboundPurchasePriceAllocations, getChinaOutboundShipmentDetail } from '@/lib/purchasing/saas-china-outbound'
 import { getImportDocumentProductImages } from '@/lib/purchasing/import-document-product-images'
@@ -114,7 +114,16 @@ export async function GET(_request: Request, context: Context) {
     }
     const { shipmentId } = await context.params
     const savedDocument = costMode ? null : await getImportDocumentDraft(loaded.userId, shipmentId)
-    return NextResponse.json({ ...loaded.prepared, savedDocument, snapshot: loaded.snapshot, costPacking: { shipment: loaded.detail.shipment, items: loaded.detail.items, boxes: loaded.detail.boxes, pallets: loaded.detail.pallets, boxItems: loaded.detail.boxItems } }, { headers: { 'Cache-Control': 'private, no-store' } })
+    let costComparison
+    if (costMode) {
+      const skus = [...new Set(loaded.detail.items.map((item) => item.sku.trim()))]
+      const [history, works] = await Promise.all([
+        listShipmentCostHistory(loaded.userId, skus, shipmentId),
+        getPurchasingItemWorksCostsBySku(loaded.userId, skus),
+      ])
+      costComparison = { history, works: Object.fromEntries(works) }
+    }
+    return NextResponse.json({ ...loaded.prepared, savedDocument, costComparison, snapshot: loaded.snapshot, costPacking: { shipment: loaded.detail.shipment, items: loaded.detail.items, boxes: loaded.detail.boxes, pallets: loaded.detail.pallets, boxItems: loaded.detail.boxItems } }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (error) {
     console.error('China import document preparation:', error)
     return NextResponse.json({ error: error instanceof Error ? error.message : '인보이스·패킹리스트 정보를 불러오지 못했습니다.' }, { status: 400 })

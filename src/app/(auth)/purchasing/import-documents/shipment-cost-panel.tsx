@@ -2,17 +2,32 @@
 
 import { useRef, useState } from 'react'
 import { calculateShipmentCost, SHIPMENT_PURCHASE_FEE_PERCENT, SHIPMENT_PURCHASE_RATE_KRW } from '@/lib/purchasing/shipment-cost'
+import type { ShipmentCostHistoryRow } from '@/lib/purchasing/shipment-cost-store'
 import type { ImportDocumentDetail } from '@/lib/purchasing/china-import-document'
 
 type Invoice = { invoiceNo: string; bl: string; date: string; charges: number; vat: number; billedCbm: number; customsRate: number | null }
 
 const won = (amount: number) => amount.toLocaleString('ko-KR', { maximumFractionDigits: 2 })
 
-export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
+export type ShipmentCostComparison = {
+  works: Record<string, number>
+  history: ShipmentCostHistoryRow[]
+}
+
+function CostDifference({ current, reference }: { current: number; reference: number }) {
+  const difference = Number((current - reference).toFixed(2))
+  const sign = difference > 0 ? '+' : ''
+  return <span className={difference > 0 ? 'text-red-700' : difference < 0 ? 'text-blue-700' : 'text-muted-foreground'}>
+    {sign}{won(difference)}원{reference > 0 && ` (${sign}${won(difference / reference * 100)}%)`}
+  </span>
+}
+
+export function ShipmentCostPanel({ packing, prices, url, snapshot, comparison }: {
   url: string
   snapshot: string
   packing: ImportDocumentDetail
   prices: Record<string, string>
+  comparison?: ShipmentCostComparison
 }) {
   const costForm = useRef<HTMLFormElement>(null)
   const [invoice, setInvoice] = useState<Invoice | null>(null)
@@ -25,6 +40,14 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
+  const historyBySku = new Map<string, ShipmentCostHistoryRow[]>()
+  const comparisonDate = date || packing.shipment.plannedOutboundDate
+  for (const entry of comparison?.history ?? []) {
+    if (comparisonDate && entry.date > comparisonDate) continue
+    const history = historyBySku.get(entry.sku) ?? []
+    history.push(entry)
+    historyBySku.set(entry.sku, history)
+  }
   function calculate(formElement: HTMLFormElement) {
     setError('')
     setPreview(undefined)
@@ -124,11 +147,37 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot }: {
         <p className="text-sm">인보이스 {preview.billedCbm.toFixed(4)} CBM · 차이 {(result.cbm - preview.billedCbm).toFixed(4)} CBM</p>
       )}
       <div className="overflow-auto"><table className="w-full whitespace-nowrap text-left text-sm">
-        <thead className="bg-muted"><tr>{['품목', '수량', '배분 CBM', '상품 매입액 (수수료 포함)', '배분 부대비용', '단위원가'].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead>
-        <tbody>{result.rows.map((row) => <tr key={row.sku} className="border-t">
-          <td className="p-2">{row.sku} · {row.name}</td><td className="p-2">{row.quantity}</td><td className="p-2">{row.cbm.toFixed(4)}</td>
-          <td className="p-2">{won(row.goods)}원</td><td className="p-2">{won(row.allocated)}원</td><td className="p-2">{won(row.unitCost)}원</td>
-        </tr>)}</tbody>
+        <thead className="bg-muted"><tr>{['품목', '수량', '배분 CBM', '상품 매입액 (수수료 포함)', '배분 부대비용', '이번 단위원가', '품목원가 (웍스)', '과거 입고 회차'].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead>
+        <tbody>{result.rows.map((row) => {
+          const sku = row.sku.trim()
+          const works = comparison?.works[sku]
+          const history = historyBySku.get(sku) ?? []
+          const latest = history[0]
+          return <tr key={row.sku} className="border-t align-top">
+            <td className="p-2">{row.sku} · {row.name}</td><td className="p-2">{row.quantity}</td><td className="p-2">{row.cbm.toFixed(4)}</td>
+            <td className="p-2">{won(row.goods)}원</td><td className="p-2">{won(row.allocated)}원</td><td className="p-2 font-semibold">{won(row.unitCost)}원</td>
+            <td className="p-2">
+              {works === undefined ? <span className="text-muted-foreground">미등록</span> : <>
+                <div>{won(works)}원</div>
+                <CostDifference current={row.unitCost} reference={works} />
+              </>}
+            </td>
+            <td className="p-2">
+              {latest ? <details>
+                <summary className="cursor-pointer">
+                  {latest.date} · {won(latest.unitCost)}원 <CostDifference current={row.unitCost} reference={latest.unitCost} />
+                </summary>
+                <div className="mt-2 max-h-48 space-y-1 overflow-y-auto">
+                  {history.map((entry, index) => <div key={index} className="flex flex-wrap gap-x-2 border-t pt-1">
+                    <span>{entry.date} · {entry.bl} · {won(entry.quantity)}개</span>
+                    <span>{won(entry.unitCost)}원</span>
+                    <CostDifference current={row.unitCost} reference={entry.unitCost} />
+                  </div>)}
+                </div>
+              </details> : <span className="text-muted-foreground">확정 이력 없음</span>}
+            </td>
+          </tr>
+        })}</tbody>
       </table></div>
       {saved ? <p role="status" className="text-sm">회차 원가를 확정했습니다. 품목리스트에서 확인할 수 있습니다.</p> :
         <form id="confirm-shipment-cost" className="flex flex-wrap items-end gap-2" onSubmit={async (event) => {

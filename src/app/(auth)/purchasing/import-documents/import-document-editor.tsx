@@ -2,7 +2,7 @@
 
 import { memo, useCallback, useEffect, useRef, useState, type FocusEvent } from 'react'
 import { Download, Save } from 'lucide-react'
-import { ShipmentCostPanel } from './shipment-cost-panel'
+import { ShipmentCostPanel, type ShipmentCostComparison } from './shipment-cost-panel'
 import { importDocumentProductCode, type ImportDocumentDraft } from '@/lib/purchasing/china-import-editing'
 import type { ImportDocumentDetail, prepareImportDocument } from '@/lib/purchasing/china-import-document'
 import { calculateChinaOutboundBoxCbm } from '@/lib/purchasing/china-outbound-dimensions'
@@ -10,7 +10,7 @@ import { calculateChinaOutboundBoxCbm } from '@/lib/purchasing/china-outbound-di
 type PreparedDocument = ReturnType<typeof prepareImportDocument>
 type Prepared = Omit<PreparedDocument, 'items'> & {
   items: Array<PreparedDocument['items'][number] & { purchasePriceSource?: 'master' | 'purchase' | 'mixed' }>
-  snapshot: string; savedDocument?: { inputs: ImportDocumentDraft; revision: number; snapshot: string } | null; costPacking?: ImportDocumentDetail }
+  snapshot: string; savedDocument?: { inputs: ImportDocumentDraft; revision: number; snapshot: string } | null; costPacking?: ImportDocumentDetail; costComparison?: ShipmentCostComparison }
 const inputClass = 'h-9 w-full rounded-md border bg-background px-2 text-sm'
 const preferenceKeys = ['exporter', 'importer', 'importerAddress', 'loadingPort', 'destinationPort', 'paymentTerms', 'palletTareKg', 'palletExtraCbm']
 
@@ -228,7 +228,7 @@ export function ImportDocumentEditor({ shipmentId, onDirtyChange, mode = 'docume
 
       </section>}
     </section>}
-    {mode === 'cost' && data?.costPacking && <ShipmentCostPanel key={data.snapshot} packing={data.costPacking} url={url} snapshot={data.snapshot}
+    {mode === 'cost' && data?.costPacking && <ShipmentCostPanel key={data.snapshot} packing={data.costPacking} url={url} snapshot={data.snapshot} comparison={data.costComparison}
       prices={Object.fromEntries(Object.entries(items).map(([id, value]) => [id, value.unitPriceCny]))} />}
     {mode === 'cost' && <section aria-label="회차 원가 상품 단가" className="space-y-3 rounded-lg border bg-background p-4">
       {busy && !data && <p>회차 원가 정보를 불러오는 중…</p>}

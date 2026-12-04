@@ -267,6 +267,20 @@ export async function getPurchasingItemTradeDataBySku(userId: string, skus: stri
   return result
 }
 
+export async function getPurchasingItemWorksCostsBySku(userId: string, skus: string[]) {
+  const costs = new Map<string, number>()
+  for (const skuChunk of chunks([...new Set(skus.map((sku) => sku.trim()).filter(Boolean))], 500)) {
+    const rows = await db.select({ sku: products.internalSku, metadata: products.metadata })
+      .from(products).where(and(eq(products.userId, userId), inArray(products.internalSku, skuChunk)))
+    for (const row of rows) {
+      const data = purchasingItemData(row.metadata)
+      const cost = Number(numericText(data['works 신규 원가'] || data['works 기존 원가'] || null))
+      if (cost > 0) costs.set(row.sku, cost)
+    }
+  }
+  return costs
+}
+
 export async function getPurchasingItemLabelDataBySku(userId: string, skus: string[]) {
   const uniqueSkus = Array.from(new Set(skus.map((sku) => sku.trim()).filter(Boolean)))
   const labelsBySku = new Map<string, PurchasingItemLabelData>()

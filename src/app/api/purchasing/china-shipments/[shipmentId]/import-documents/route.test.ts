@@ -1,17 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-const mocks = vi.hoisted(() => ({ user: vi.fn(), access: vi.fn(), workspace: vi.fn(), detail: vi.fn(), lots: vi.fn(), locations: vi.fn().mockResolvedValue(new Map()), metadata: vi.fn(), prepare: vi.fn(), export: vi.fn(), images: vi.fn(), allItems: vi.fn(), calculate: vi.fn(), confirm: vi.fn(), revalidate: vi.fn(), preview: vi.fn(), draft: vi.fn(), saveDraft: vi.fn() }))
+const mocks = vi.hoisted(() => ({ user: vi.fn(), access: vi.fn(), workspace: vi.fn(), detail: vi.fn(), lots: vi.fn(), history: vi.fn(), works: vi.fn(), locations: vi.fn().mockResolvedValue(new Map()), metadata: vi.fn(), prepare: vi.fn(), export: vi.fn(), images: vi.fn(), allItems: vi.fn(), calculate: vi.fn(), confirm: vi.fn(), revalidate: vi.fn(), preview: vi.fn(), draft: vi.fn(), saveDraft: vi.fn() }))
 vi.mock('@/lib/auth/current-user', () => ({ getCurrentUser: mocks.user }))
 vi.mock('@/lib/auth/menu-access', () => ({ getUserMenuAccess: mocks.access }))
 vi.mock('@/lib/admin-accounts/queries', () => ({ getWorkspaceUserId: mocks.workspace }))
 vi.mock('@/lib/purchasing/saas-china-outbound', () => ({ getChinaOutboundShipmentDetail: mocks.detail, getChinaOutboundPurchasePriceAllocations: mocks.lots }))
-vi.mock('@/lib/purchasing/items', () => ({ getPurchasingItemLocationsBySku: mocks.locations, getPurchasingItemTradeDataBySku: mocks.metadata, getAllPurchasingItems: mocks.allItems }))
+vi.mock('@/lib/purchasing/items', () => ({ getPurchasingItemLocationsBySku: mocks.locations, getPurchasingItemTradeDataBySku: mocks.metadata, getAllPurchasingItems: mocks.allItems, getPurchasingItemWorksCostsBySku: mocks.works }))
 vi.mock('@/lib/purchasing/china-import-document', () => ({ prepareImportDocument: mocks.prepare, exportChinaImportDocument: mocks.export }))
 vi.mock('@/lib/purchasing/import-document-product-images', () => ({ getImportDocumentProductImages: mocks.images }))
 vi.mock('@/lib/purchasing/china-import-preview', () => ({ renderChinaImportPreview: mocks.preview }))
 vi.mock('@/lib/purchasing/china-import-draft-store', () => ({ getImportDocumentDraft: mocks.draft, saveImportDocumentDraft: mocks.saveDraft }))
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidate }))
 vi.mock('@/lib/purchasing/shipment-cost', () => ({ calculateShipmentCost: mocks.calculate }))
-vi.mock('@/lib/purchasing/shipment-cost-store', () => ({ confirmShipmentCost: mocks.confirm }))
+vi.mock('@/lib/purchasing/shipment-cost-store', () => ({ confirmShipmentCost: mocks.confirm, listShipmentCostHistory: mocks.history }))
 import { GET, POST } from './route'
 const shipmentId = '11111111-1111-4111-8111-111111111111'
 const context = () => ({ params: Promise.resolve({ shipmentId }) })
@@ -24,6 +24,8 @@ describe('import document export route', () => {
     mocks.access.mockResolvedValue({ superAdmin: false, allowedMenus: ['/purchasing/import-documents'] })
     mocks.workspace.mockResolvedValue('shared-owner')
     mocks.lots.mockResolvedValue([])
+    mocks.history.mockResolvedValue([])
+    mocks.works.mockResolvedValue(new Map())
     mocks.detail.mockResolvedValue({ shipment: { status: 'dispatched' }, items: [{ sku: 'SKU-A' }], boxItems: [] })
     mocks.metadata.mockResolvedValue(new Map())
     mocks.prepare.mockReturnValue({ shipmentNo: 'CN-1', items: [], boxes: [] })
@@ -51,6 +53,17 @@ describe('import document export route', () => {
     expect((await GET(new Request('http://localhost?document=korea'), context())).status).toBe(403)
     expect(mocks.draft).not.toHaveBeenCalled()
   })
+  it('loads cost references for shipment SKUs and excludes the current shipment from history', async () => {
+    mocks.access.mockResolvedValue({ superAdmin: false, allowedMenus: ['/purchasing/shipment-costs'] })
+    const history = [{ sku: 'SKU-A', bl: 'OLD-BL', date: '2026-11-01', quantity: 100, unitCost: 2500 }]
+    mocks.history.mockResolvedValue(history)
+    mocks.works.mockResolvedValue(new Map([['SKU-A', 2400]]))
+    const response = await GET(new Request('http://localhost?mode=cost'), context())
+    expect((await response.json()).costComparison).toEqual({ history, works: { 'SKU-A': 2400 } })
+    expect(mocks.history).toHaveBeenCalledWith('shared-owner', ['SKU-A'], shipmentId)
+    expect(mocks.works).toHaveBeenCalledWith('shared-owner', ['SKU-A'])
+  })
+
   it('uses dispatched quantities and fills unpriced stock with the master cost only in cost mode', async () => {
     mocks.access.mockResolvedValue({
       superAdmin: false, allowedMenus: ['/purchasing/shipment-costs', '/purchasing/import-documents'],

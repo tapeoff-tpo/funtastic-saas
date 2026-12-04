@@ -36,7 +36,7 @@ export async function confirmShipmentCost(entry: {
 
 export type ShipmentCostHistoryRow = { sku: string; bl: string; date: string; quantity: number; unitCost: number }
 
-export async function listShipmentCostHistory(userId: string, skus: string[]) {
+export async function listShipmentCostHistory(userId: string, skus: string[], excludeShipmentId?: string) {
   if (!skus.length) return []
   const [state] = await db.execute<{ exists: boolean }>(sql`SELECT to_regclass('shipment_landed_costs') IS NOT NULL AS exists`)
   if (!state?.exists) return []
@@ -45,6 +45,7 @@ export async function listShipmentCostHistory(userId: string, skus: string[]) {
       (item->>'quantity')::integer AS quantity, (item->>'unitCost')::numeric::float8 AS "unitCost"
     FROM shipment_landed_costs CROSS JOIN LATERAL jsonb_array_elements(result->'rows') AS items(item)
     WHERE user_id = ${userId} AND item->>'sku' IN (${sql.join(skus.map((sku) => sql`${sku}`), sql`, `)})
-    ORDER BY cost_date DESC, confirmed_at DESC
+    ${excludeShipmentId ? sql`AND shipment_id <> ${excludeShipmentId}` : sql``}
+    ORDER BY cost_date DESC, confirmed_at DESC, shipment_id DESC
   `)
 }

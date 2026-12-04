@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, like, or, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import {
   products,
@@ -399,12 +399,19 @@ export async function reconcilePurchaseFundDebitsInTransaction(
         : []
     }))
     const costsBySku = new Map<string, RecordedDebitProductCost>()
-    for (const group of chunks([...skus], 250)) {
+    const families = new Set([...skus].map(productSkuFamily).filter(Boolean))
+    const skuFilters = [
+      ...[...families].map((family) => like(products.internalSku, `${family}-%`)),
+      ...chunks([...skus].filter((sku) => !productSkuFamily(sku)), 250)
+        .map((group) => inArray(products.internalSku, group)),
+    ]
+    for (const group of chunks(skuFilters, 250)) {
       const costs = await tx.select({
         sku: products.internalSku,
+        optionName: sql<string | null>`${products.metadata}->'esa009m'->>'규격정보'`,
         specialPriceCny: sql<string | null>`NULLIF(${products.metadata}->'esa009m'->>'특가(元)', '')`,
         newCostCny: sql<string | null>`NULLIF(${products.metadata}->'esa009m'->>'신규원가(元)', '')`,
-      }).from(products).where(and(eq(products.userId, input.userId), inArray(products.internalSku, group)))
+      }).from(products).where(and(eq(products.userId, input.userId), or(...group)))
       for (const cost of costs) costsBySku.set(cost.sku, cost)
     }
     for (const entry of missingEntries) {
@@ -482,7 +489,25 @@ type RecordedDebit = RecordedCompletion & {
   amount_krw: string
   missing_cost_count: number
 }
-type RecordedDebitProductCost = Pick<PurchaseFundDebitSourceRow, 'specialPriceCny' | 'newCostCny'>
+type RecordedDebitProductCost = Pick<PurchaseFundDebitSourceRow, 'specialPriceCny' | 'newCostCny' | 'optionName'>
+
+function productSkuFamily(sku: string) {
+  return /^(\d+)-\d+$/.exec(sku)?.[1] ?? ''
+}
+
+function findRecordedDebitProductCost(
+  sku: string,
+  optionName: string,
+  costsBySku: ReadonlyMap<string, RecordedDebitProductCost>,
+) {
+  const exact = costsBySku.get(sku)
+  const family = productSkuFamily(sku)
+  if (!optionName || rawString(exact?.optionName) === optionName) return exact
+  if (!family) return undefined
+  const matches = [...costsBySku].filter(([candidateSku, cost]) =>
+    productSkuFamily(candidateSku) === family && rawString(cost.optionName) === optionName)
+  return matches.length === 1 ? matches[0][1] : undefined
+}
 
 function buildMissingDebitAmount(
   entry: RecordedDebit,
@@ -511,7 +536,7 @@ function buildMissingDebitAmount(
     const managementCode = rawString(line.purchaseManagementCode)
     if (!quantity || !sku || !id || seen.has(id)) return null
     seen.add(id)
-    const productCost = costsBySku.get(sku)
+    const productCost = findRecordedDebitProductCost(sku, rawString(line.optionName), costsBySku)
     const hasMatchingSource = source && rawString(source.sku) === sku
       && (!managementCode || managementCode === rawString(source.purchaseManagementCode))
 

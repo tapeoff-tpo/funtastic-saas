@@ -168,7 +168,7 @@ describe('purchase fund debit persistence', () => {
   function transactionWith(
     sourceRows: PurchaseFundDebitSourceRow[],
     existing?: unknown[],
-    productCosts: Array<Pick<PurchaseFundDebitSourceRow, 'sku' | 'specialPriceCny' | 'newCostCny'>> = sourceRows,
+    productCosts: Array<Pick<PurchaseFundDebitSourceRow, 'sku' | 'specialPriceCny' | 'newCostCny' | 'optionName'>> = sourceRows,
   ) {
     const onConflictDoNothing = vi.fn().mockResolvedValue(undefined)
     const onConflictDoUpdate = vi.fn().mockResolvedValue(undefined)
@@ -235,11 +235,13 @@ describe('purchase fund debit persistence', () => {
       record,
       { ...record, amount_cny: '500' },
       { ...record, details: { lines: [{ ...line, sku: 'WRONG' }] } },
-      { ...record, details: { lines: [{ ...line, sourcePurchaseItemId: 'removed-source', sku: '100000-0002' }] } },
+      { ...record, details: { lines: [{ ...line, sourcePurchaseItemId: 'removed-source', sku: '100000-0003', optionName: '태그홀더 레드' }] } },
+      { ...record, details: { lines: [{ ...line, sku: '100000-0003', optionName: '태그홀더 화이트' }] } },
       { ...record, details: { lines: [{ ...line, totalCostYuan: 200 }] } },
     ], [
       source,
-      { sku: '100000-0002', specialPriceCny: null, newCostCny: '0.14' },
+      { sku: '100000-0002', optionName: '태그홀더 레드', specialPriceCny: null, newCostCny: '0.14' },
+      { sku: '100000-0003', optionName: '태그홀더 블랙', specialPriceCny: '99', newCostCny: null },
     ])
 
     await reconcilePurchaseFundDebitsInTransaction(tx as never, {

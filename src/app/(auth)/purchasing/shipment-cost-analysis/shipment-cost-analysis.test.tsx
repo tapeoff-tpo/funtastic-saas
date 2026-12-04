@@ -14,8 +14,8 @@ it('compares the confirmed unit cost and explains the change from the preceding 
     }}
     history={[{ sku: 'A', bl: 'OLD', date: '2026-11-20', quantity: 20, goods: 40_000, allocated: 8000, cbm: 3, unitCost: 2400, exchangeRate: 200 }]}
     channels={new Map([['A', [
-      { id: 'mall', label: '판매몰', price: 3000, fee: 10, shipping: 300 },
-      { id: 'other', label: '다른 판매몰', price: 3100, fee: null, shipping: null },
+      { id: 'mall', label: '판매몰', registrationNumbers: ['ABC-001'], price: 3000, fee: 10, shipping: 300 },
+      { id: 'other', label: '다른 판매몰', registrationNumbers: ['XYZ-009'], price: 3100, fee: null, shipping: null },
     ]]])}
     masterPrices={new Map([['A', { unitPriceCny: 10 }]])}
     sellingPrices={new Map([['A', { b2b: 2200, b2c: 3000 }]])}
@@ -28,6 +28,11 @@ it('compares the confirmed unit cost and explains the change from the preceding 
   expect(row.queryByRole('region', { name: '원가 변동 내역' })).not.toBeInTheDocument()
   expect(row.getByText('-100원', { exact: true })).toBeInTheDocument()
   expect(row.getByText('비용 확인 필요')).toBeInTheDocument()
+  expect(row.getByText('ABC-001')).toBeInTheDocument()
+  fireEvent.click(screen.getByText('몰 제외'))
+  fireEvent.click(screen.getByRole('checkbox', { name: '판매몰', exact: true }))
+  expect(row.queryByText('ABC-001')).not.toBeInTheDocument()
+  expect(row.getByText('XYZ-009')).toBeInTheDocument()
   fireEvent.click(row.getByRole('button', { name: '원가 변동' }))
   expect(row.queryByRole('region', { name: '판매가와 예상 마진' })).not.toBeInTheDocument()
   expect(row.getByText(/웍스 대비 \+1.4 위안/)).toBeInTheDocument()

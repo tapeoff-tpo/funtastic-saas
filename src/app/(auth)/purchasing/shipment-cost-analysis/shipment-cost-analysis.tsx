@@ -15,10 +15,11 @@ function difference(current: number, previous: number) {
   return `${signed(delta)}${percent === null ? '' : ` (${percent >= 0.005 ? '+' : ''}${number.format(Math.abs(percent) < 0.005 ? 0 : percent)}%)`}`
 }
 
-type Channel = { id: string; label: string; price: number; fee: number | null; shipping: number | null }
+type Channel = { id: string; label: string; registrationNumbers: string[]; price: number | null; fee: number | null; shipping: number | null }
 type Scope = 'urgent' | 'increased' | 'all'
 
 function channelBalance(channel: Channel, cost: number) {
+  if (channel.price === null) return null
   return channel.price * (1 - (channel.fee ?? 0) / 100) - (channel.shipping ?? 0) - cost
 }
 
@@ -30,6 +31,14 @@ export function ShipmentCostAnalysis({ confirmed, history, works, masterPrices, 
   masterPrices: ReadonlyMap<string, { unitPriceCny: number | null }>
   channels?: ReadonlyMap<string, readonly Channel[]>
 }) {
+  const [excludedMalls, setExcludedMalls] = useState<ReadonlySet<string>>(new Set())
+  const malls = useMemo(() => {
+    const byId = new Map<string, string>()
+    for (const offers of channels?.values() ?? []) {
+      for (const { id, label } of offers) byId.set(id, label)
+    }
+    return [...byId].sort(([, a], [, b]) => a.localeCompare(b, 'ko'))
+  }, [channels])
   const items = useMemo(() => {
     const previousBySku = new Map<string, ShipmentCostHistoryRow>()
     for (const entry of history) {
@@ -39,18 +48,18 @@ export function ShipmentCostAnalysis({ confirmed, history, works, masterPrices, 
     return confirmed.result.rows.map((row) => {
       const sku = row.sku.trim()
       const selling = sellingPrices?.get(sku)
-      const offers = (channels?.get(sku) ?? []).map((offer) => ({ ...offer, balance: channelBalance(offer, row.unitCost) }))
-        .sort((a, b) => a.balance - b.balance)
+      const offers = (channels?.get(sku) ?? []).filter(({ id }) => !excludedMalls.has(id)).map((offer) => ({ ...offer, balance: channelBalance(offer, row.unitCost) }))
+        .sort((a, b) => (a.balance ?? Infinity) - (b.balance ?? Infinity))
       const basePrices = [{ label: 'B2B', price: selling?.b2b }, { label: 'B2C', price: selling?.b2c }]
       const shortfalls = basePrices.flatMap(({ label, price }) => price != null && price <= row.unitCost ? [{ label, price }] : [])
-      const minimum = Math.min(0, ...offers.map(({ balance }) => balance), ...shortfalls.map(({ price }) => price - row.unitCost))
+      const minimum = Math.min(0, ...offers.map(({ balance }) => balance ?? 0), ...shortfalls.map(({ price }) => price - row.unitCost))
       const previous = previousBySku.get(sku)
       const reference = works.get(sku) ?? previous?.unitCost
       const increase = reference != null && reference > 0 ? row.unitCost / reference - 1 : 0
       return { row, sku, previous, offers, basePrices, shortfalls, minimum, increase,
-        urgent: shortfalls.length > 0 || offers.some(({ balance }) => balance <= 0) }
+        urgent: shortfalls.length > 0 || offers.some(({ balance }) => balance !== null && balance <= 0) }
     }).sort((a, b) => Number(b.urgent) - Number(a.urgent) || a.minimum - b.minimum || b.increase - a.increase)
-  }, [confirmed.result.rows, history, works, sellingPrices, channels])
+  }, [confirmed.result.rows, history, works, sellingPrices, channels, excludedMalls])
 
   const urgentCount = items.filter(({ urgent }) => urgent).length
   const increasedCount = items.filter(({ increase }) => increase >= 0.05).length
@@ -77,6 +86,32 @@ export function ShipmentCostAnalysis({ confirmed, history, works, masterPrices, 
       <span>배분 CBM <strong>{cbm(confirmed.result.cbm)}</strong></span>
       {billed != null && <span className="text-amber-800">차이 <strong>{cbm(confirmed.result.cbm - billed)} CBM</strong></span>}
     </div>
+    {malls.length > 0 && <details className="relative w-fit">
+      <summary className="cursor-pointer rounded-md border bg-background px-3 py-2 text-sm">
+        몰 제외 {excludedMalls.size > 0 && <span className="font-semibold">· {excludedMalls.size}개</span>}
+      </summary>
+      <div className="absolute left-0 z-10 mt-1 w-[min(24rem,85vw)] rounded-md border bg-background p-3 shadow-lg">
+        <div className="mb-2 flex items-center justify-between gap-3 text-sm">
+          <p>체크한 몰을 비교에서 제외합니다.</p>
+          <button type="button" className="shrink-0 rounded border px-2 py-1 text-xs"
+            disabled={!excludedMalls.size} onClick={() => setExcludedMalls(new Set())}>선택 해제</button>
+        </div>
+        <div className="grid max-h-56 grid-cols-2 gap-2 overflow-y-auto text-sm">
+          {malls.map(([id, label]) => <label key={id} className="flex items-center gap-2">
+            <input type="checkbox" checked={excludedMalls.has(id)} onChange={(event) => {
+              const checked = event.currentTarget.checked
+              setExcludedMalls((current) => {
+                const next = new Set(current)
+                if (checked) next.add(id)
+                else next.delete(id)
+                return next
+              })
+            }} />
+            {label}
+          </label>)}
+        </div>
+      </div>
+    </details>}
     <div className="grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-start gap-2 md:grid-cols-[minmax(240px,2fr)_minmax(0,3fr)] md:gap-4">
       <section className="min-w-0 overflow-hidden rounded-lg border bg-background" aria-label="분석 품목 목록">
         <div className="flex flex-wrap gap-1 border-b p-2">
@@ -119,7 +154,7 @@ function ItemDetail({ item, worksCost, masterCny, confirmed }: {
     sku: string
     row: ConfirmedCost['result']['rows'][number]
     previous?: ShipmentCostHistoryRow
-    offers: Array<Channel & { balance: number }>
+    offers: Array<Channel & { balance: number | null }>
     basePrices: Array<{ label: string; price: number | null | undefined }>
     shortfalls: Array<{ label: string; price: number }>
   }
@@ -168,19 +203,22 @@ function ItemDetail({ item, worksCost, masterCny, confirmed }: {
       {offers.length ? <div className="max-h-[max(9rem,calc(100dvh-30rem))] overflow-auto rounded border">
         <table className="w-full whitespace-nowrap text-left text-sm">
           <thead className="sticky top-0 bg-muted"><tr>
-            {['판매채널', '판매가', '수수료', '배송비', '개당 예상 마진'].map((label) => <th key={label} className="p-2">{label}</th>)}
+            {['몰명', '등록번호', '판매가', '배송비', '수수료', '개당 예상 마진'].map((label) => <th key={label} className="p-2">{label}</th>)}
           </tr></thead>
           <tbody>{offers.map((offer) => <tr key={offer.id} className="border-t">
-            <td className="p-2">{offer.label}</td><td className="p-2">{won(offer.price)}</td>
-            <td className="p-2">{offer.fee === null ? '미입력' : `${number.format(offer.fee)}%`}</td>
+            <td className="p-2">{offer.label}</td>
+            <td className="p-2">{offer.registrationNumbers.map((registration) => <div key={registration} className="whitespace-pre-line">{registration}</div>)}</td>
+            <td className="p-2">{offer.price === null ? '미입력' : won(offer.price)}</td>
             <td className="p-2">{offer.shipping === null ? '미입력' : won(offer.shipping)}</td>
-            <td className={`p-2 ${offer.balance <= 0 ? 'text-red-700' : ''}`}>
-              {offer.fee !== null && offer.shipping !== null ? signed(offer.balance)
+            <td className="p-2">{offer.fee === null ? '미입력' : `${number.format(offer.fee)}%`}</td>
+            <td className={`p-2 ${offer.balance !== null && offer.balance <= 0 ? 'text-red-700' : ''}`}>
+              {offer.balance === null ? '판매가 확인 필요'
+                : offer.fee !== null && offer.shipping !== null ? signed(offer.balance)
                 : offer.balance <= 0 ? `최대 ${signed(offer.balance)}` : '비용 확인 필요'}
             </td>
           </tr>)}</tbody>
         </table>
-      </div> : <p className="text-sm text-muted-foreground">등록된 판매채널 단가를 찾지 못했습니다.</p>}
+      </div> : <p className="text-sm text-muted-foreground">표시할 등록 몰이 없습니다.</p>}
     </section>}
     {tab === 'changes' && <section className="space-y-2 text-sm" aria-label="원가 변동 내역">
       <h3 className="font-semibold">원가 변동 내역</h3>

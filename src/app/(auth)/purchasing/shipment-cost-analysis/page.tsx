@@ -82,11 +82,11 @@ async function ConfirmedCostDetails({ workspaceId, shipmentId, confirmed }: {
     if (!registration) return []
     const identifiers = Object.fromEntries(Object.entries(registration).filter(([, value]) => typeof value === 'string')) as Record<string, string>
     return [[sku, targets.flatMap((target) => {
-      if (!findMarketplaceProductIds(identifiers, target).length) return []
+      const registrationNumbers = [...new Set(findMarketplaceProductIds(identifiers, target).map(({ value }) => value))]
+      if (!registrationNumbers.length) return []
       const price = priceAmount(registration[registrationPriceKey(target.id)]) ?? getMallBasePrice(registration, target.id, target.valueKey)
-      if (price === null || price <= 0) return []
       return [{
-        id: target.id, label: target.label, price,
+        id: target.id, label: target.label, registrationNumbers, price: price !== null && price > 0 ? price : null,
         fee: fees[marketplaceFeeId(target.id)] ?? null,
         shipping: priceAmount(registration[registrationShippingKey(target.id)]),
       }]

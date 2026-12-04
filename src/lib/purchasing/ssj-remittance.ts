@@ -11,3 +11,13 @@ export function calculateSsjRemittance(amountKrw: number, referenceRate: number,
 }
 
 export type SsjRemittance = NonNullable<ReturnType<typeof calculateSsjRemittance>>
+
+export function calculateSsjDirectDeposit(amountCny: number, feePercent: number) {
+  if (!Number.isFinite(amountCny) || amountCny < 0.01 || amountCny > 1_000_000_000
+    || !Number.isFinite(feePercent) || feePercent < 0 || feePercent > 100) return null
+  const grossCents = Math.round(amountCny * 100)
+  const feeCents = Math.round(grossCents * feePercent / 100)
+  return { currency: 'CNY' as const, feePercent, grossCents, feeCents, netCents: grossCents - feeCents }
+}
+
+export type SsjDepositConversion = SsjRemittance | NonNullable<ReturnType<typeof calculateSsjDirectDeposit>>

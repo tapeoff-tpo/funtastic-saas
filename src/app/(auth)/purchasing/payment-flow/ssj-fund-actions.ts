@@ -7,13 +7,13 @@ import { getCurrentUser } from '@/lib/auth/current-user'
 import { assertMenuAccess, getUserMenuAccess } from '@/lib/auth/menu-access'
 import { addSsjFundEvent, voidSsjFundEvent } from '@/lib/purchasing/ssj-fund'
 import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
-import { calculateSsjRemittance } from '@/lib/purchasing/ssj-remittance'
+import { calculateSsjDirectDeposit, calculateSsjRemittance } from '@/lib/purchasing/ssj-remittance'
 import { ensurePurchaseFundDebitBackfill, voidUnpurchasedFundDebit } from '@/lib/purchasing/purchase-fund-ledger'
 
 const path = '/purchasing/payment-flow'
 const amount = z.coerce.number().finite().min(0).max(1_000_000_000)
 const schema = z.object({
-  kind: z.enum(['opening', 'advance', 'remittance']),
+  kind: z.enum(['opening', 'advance', 'remittance', 'direct_deposit']),
   amount,
   openingDebt: amount.optional(),
   openingAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/).optional(),
@@ -80,18 +80,20 @@ export async function saveSsjFundEvent(_state: ActionState, form: FormData): Pro
   } else if (value.amount < 0.01) return { error: '금액을 확인해 주세요.' }
 
   try {
-    let remittance: { referenceRate: number; feePercent: number } | undefined
-    if (value.kind === 'remittance') {
+    let remittance: Parameters<typeof addSsjFundEvent>[0]['remittance']
+    if (value.kind === 'remittance' || value.kind === 'direct_deposit') {
       const feeInput = String(form.get('feePercent') ?? '').trim()
       const feePercent = Number(feeInput)
-      const { rate } = await getLatestCnyKrwReferenceRate()
-      const conversion = feeInput ? calculateSsjRemittance(value.amount, rate, feePercent) : null
-      if (!conversion || conversion.netCents <= 0) return { error: '원화 입금액과 수수료율을 확인해 주세요.' }
-      remittance = { referenceRate: rate, feePercent }
+      remittance = value.kind === 'direct_deposit' ? { currency: 'CNY', feePercent }
+        : { referenceRate: (await getLatestCnyKrwReferenceRate()).rate, feePercent }
+      const conversion = !feeInput ? null : 'currency' in remittance
+        ? calculateSsjDirectDeposit(value.amount, feePercent)
+        : calculateSsjRemittance(value.amount, remittance.referenceRate, feePercent)
+      if (!conversion || conversion.netCents <= 0) return { error: '입금액과 수수료율을 확인해 주세요.' }
     }
     await addSsjFundEvent({
       userId: await getWorkspaceUserId(user.id), actorId: user.id, eventId: value.eventId,
-      amount: value.amount, kind: value.kind, memo: value.memo || null,
+      amount: value.amount, kind: value.kind === 'direct_deposit' ? 'remittance' : value.kind, memo: value.memo || null,
       openingAt: value.kind === 'opening' ? value.openingAt + '+09:00' : undefined,
       openingDebt: value.openingDebt,
       remittance,

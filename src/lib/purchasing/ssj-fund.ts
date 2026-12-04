@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { calculatePurchaseCosts } from './purchase-costs'
-import { calculateSsjRemittance, type SsjRemittance } from './ssj-remittance'
+import { calculateSsjDirectDeposit, calculateSsjRemittance, type SsjDepositConversion } from './ssj-remittance'
 
 type Executor = Pick<typeof db, 'execute'>
 type Kind = 'opening' | 'advance' | 'remittance'
@@ -13,7 +13,7 @@ type EventRow = {
   occurred_at: string
   memo: string | null
   opening_unpaid_keys: string[]
-  remittance_conversion: SsjRemittance | null
+  remittance_conversion: SsjDepositConversion | null
 }
 type PurchaseRow = {
   id: string
@@ -129,14 +129,21 @@ export async function getSsjFundData(userId: string) {
     .map((row) => [rowKey(row), row]))
   const paidBulk = new Map(bulkPayments.filter((row) => cutoff !== null && new Date(row.paid_at).getTime() > cutoff)
     .map((row) => [row.purchase_key, row.amount_cents === null ? null : Number(row.amount_cents)]))
-  const fundingByMonth = new Map<string, { month: string; remittanceCents: number; advanceCents: number }>()
+  const fundingByMonth = new Map<string, {
+    month: string; remittanceKrw: number; unknownRemittanceKrw: number; advanceCents: number
+    directGrossCents?: number; directFeeCents?: number
+  }>()
   for (const event of events) {
     if (event.kind === 'opening') continue
     const month = dayInKorea(event.occurred_at).slice(0, 7)
-    const funding = fundingByMonth.get(month) ?? { month, remittanceCents: 0, advanceCents: 0 }
-    if (event.kind === 'remittance') {
-      funding.remittanceCents += event.remittance_conversion?.grossCents
-        ?? (Number(event.account_cents) + Number(event.debt_cents))
+    const funding = fundingByMonth.get(month) ?? { month, remittanceKrw: 0, unknownRemittanceKrw: 0, advanceCents: 0 }
+    const conversion = event.remittance_conversion
+    if (conversion && 'currency' in conversion) {
+      funding.directGrossCents = (funding.directGrossCents ?? 0) + conversion.grossCents
+      funding.directFeeCents = (funding.directFeeCents ?? 0) + conversion.feeCents
+    } else if (event.kind === 'remittance') {
+      if (conversion && 'amountKrw' in conversion) funding.remittanceKrw += conversion.amountKrw
+      else funding.unknownRemittanceKrw++
     } else {
       funding.advanceCents += Number(event.account_cents)
     }
@@ -197,7 +204,7 @@ export type SsjFundData = Awaited<ReturnType<typeof getSsjFundData>>
 export async function addSsjFundEvent(input: {
   userId: string; actorId: string; eventId: string; kind: Kind; amount: number;
   openingDebt?: number; openingAt?: string; memo: string | null
-  remittance?: { referenceRate: number; feePercent: number }
+  remittance?: { referenceRate: number; feePercent: number } | { currency: 'CNY'; feePercent: number }
 }) {
   return db.transaction(async (tx) => {
     if (input.kind === 'opening') {
@@ -211,7 +218,9 @@ export async function addSsjFundEvent(input: {
       throw new Error(input.kind === 'opening' ? '이미 기초 정산값이 등록됐어요.' : '기초 정산값을 먼저 등록해 주세요.')
     }
     const conversion = input.kind === 'remittance' && input.remittance
-      ? calculateSsjRemittance(input.amount, input.remittance.referenceRate, input.remittance.feePercent)
+      ? 'currency' in input.remittance
+        ? calculateSsjDirectDeposit(input.amount, input.remittance.feePercent)
+        : calculateSsjRemittance(input.amount, input.remittance.referenceRate, input.remittance.feePercent)
       : null
     if (input.kind === 'remittance' && (!conversion || conversion.netCents <= 0)) {
       throw new Error('계정에 반영할 입금액을 확인해 주세요.')

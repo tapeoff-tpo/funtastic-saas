@@ -46,6 +46,20 @@ beforeAll(async () => {
 
 afterAll(async () => memory.client.close())
 
+it('credits the net CNY deposit and reports the transferred amount and fee separately', async () => {
+  const userId = event('81')
+  await addSsjFundEvent({ ...actor, userId, eventId: event('82'), kind: 'opening', amount: 100,
+    openingDebt: 50, openingAt: '2026-11-30T17:30:00+09:00' })
+  const input = { ...actor, userId, eventId: event('83'), kind: 'remittance' as const, amount: 10_000,
+    remittance: { currency: 'CNY' as const, feePercent: 1.5 } }
+  await addSsjFundEvent(input)
+  await addSsjFundEvent(input)
+  const data = await getSsjFundData(userId)
+  expect(data).toMatchObject({ balanceCents: 995_000, debtCents: 5_000 })
+  expect(data.monthlyFunding[0]).toMatchObject({ directGrossCents: 1_000_000, directFeeCents: 15_000, remittanceKrw: 0 })
+  expect(data.events.find(({ id }) => id === input.eventId)).toMatchObject({ accountCents: 985_000 })
+})
+
 it('voids only orphaned, unpriced purchase debits and retains the audit record', async () => {
   await memory.client.exec(`ALTER TABLE purchase_fund_entries
     ADD COLUMN IF NOT EXISTS amount_cny numeric,
@@ -127,7 +141,7 @@ it('preserves old debits, charges an older carried request, and persists a bulk 
       grossCents: 10_000_000, feeCents: 100_000, netCents: 9_900_000,
     },
   })
-  expect(remitted.monthlyFunding[0].remittanceCents).toBe(10_000_000)
+  expect(remitted.monthlyFunding[0].remittanceKrw).toBe(21_000_000)
   expect(await voidSsjFundEvent({ ...actor, eventId: event('10') })).toContain('기초 정산')
   await voidSsjFundEvent({ ...actor, userId: event('30'), eventId: event('21') })
   expect((await getSsjFundData(workspace)).balanceCents).toBe(14_597_500)
@@ -136,7 +150,7 @@ it('preserves old debits, charges an older carried request, and persists a bulk 
   await addSsjFundEvent(remittance)
   const afterDeletion = await getSsjFundData(workspace)
   expect(afterDeletion.balanceCents).toBe(4_697_500)
-  expect(afterDeletion.monthlyFunding[0].remittanceCents).toBe(0)
+  expect(afterDeletion.monthlyFunding[0].remittanceKrw).toBe(0)
   expect(afterDeletion.events.some(({ id }) => id === event('21'))).toBe(false)
   const audit = await memory.client.query<{ voided_by: string }>(
     'SELECT voided_by FROM ssj_fund_events WHERE workspace_id = $1 AND event_id = $2 AND voided_at IS NOT NULL',
@@ -156,8 +170,8 @@ it('groups all transfers by Korean calendar month and includes the repaid portio
       ($1, $5, 'remittance', 2000, 0, '2026-12-01T03:00Z', $1)
   `, [anotherWorkspace, event('31'), event('32'), event('33'), event('34')])
   expect((await getSsjFundData(anotherWorkspace)).monthlyFunding).toEqual([
-    { month: '2026-12', remittanceCents: 9000, advanceCents: 0 },
-    { month: '2026-11', remittanceCents: 0, advanceCents: 2500 },
+    { month: '2026-12', remittanceKrw: 0, unknownRemittanceKrw: 2, advanceCents: 0 },
+    { month: '2026-11', remittanceKrw: 0, unknownRemittanceKrw: 0, advanceCents: 2500 },
   ])
   expect(await voidSsjFundEvent({ userId: anotherWorkspace, actorId: anotherWorkspace, eventId: event('32') }))
     .toContain('SSJ 상환액')

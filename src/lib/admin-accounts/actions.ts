@@ -34,9 +34,10 @@ const menuPermissionSchema = z.object({
   targetId: z.string().uuid(),
   allowedMenus: z.array(z.string().refine((path) => MENU_PATHS.includes(path), '알 수 없는 메뉴입니다.')).max(MENU_PATHS.length).nullable(),
   canDeletePurchases: z.boolean().optional(),
+  newProductsReadOnly: z.boolean().optional(),
 })
 
-export async function saveMenuPermissions(input: { targetId: string; allowedMenus: string[] | null; canDeletePurchases?: boolean }): Promise<ActionResult> {
+export async function saveMenuPermissions(input: { targetId: string; allowedMenus: string[] | null; canDeletePurchases?: boolean; newProductsReadOnly?: boolean }): Promise<ActionResult> {
   const guard = await assertSuperAdmin()
   if (!guard.ok) return { success: false, error: guard.error }
   const parsed = menuPermissionSchema.safeParse(input)
@@ -49,13 +50,19 @@ export async function saveMenuPermissions(input: { targetId: string; allowedMenu
       if (target.role === 'super_admin') throw new Error('최고관리자는 모든 메뉴에 접근할 수 있습니다.')
       const [before] = await tx.select().from(userMenuPermissions).where(eq(userMenuPermissions.userId, target.id))
       const deletePermission = parsed.data.canDeletePurchases === undefined ? {} : { canDeletePurchases: parsed.data.canDeletePurchases }
-      await tx.insert(userMenuPermissions).values({ userId: target.id, allowedMenus, ...deletePermission, updatedBy: guard.callerId })
-        .onConflictDoUpdate({ target: userMenuPermissions.userId, set: { allowedMenus, ...deletePermission, updatedBy: guard.callerId, updatedAt: new Date() } })
+      const { newProductsReadOnly } = parsed.data
+      const productPermission = newProductsReadOnly === undefined ? {} : { newProductsReadOnly }
+      await tx.insert(userMenuPermissions).values({ userId: target.id, allowedMenus, ...deletePermission, ...productPermission, updatedBy: guard.callerId })
+        .onConflictDoUpdate({ target: userMenuPermissions.userId, set: { allowedMenus, ...deletePermission, ...productPermission, updatedBy: guard.callerId, updatedAt: new Date() } })
       await tx.insert(auditLogs).values({
         actorId: guard.callerId, targetId: target.id, action: 'account.menu_permissions_change',
         metadata: {
           before: before?.allowedMenus ?? null,
           after: allowedMenus,
+          ...(newProductsReadOnly === undefined ? {} : {
+            newProductsReadOnlyBefore: before?.newProductsReadOnly ?? false,
+            newProductsReadOnlyAfter: newProductsReadOnly,
+          }),
           ...(deletePermission.canDeletePurchases === undefined ? {} : {
             purchaseDeleteBefore: before?.canDeletePurchases ?? false,
             purchaseDeleteAfter: deletePermission.canDeletePurchases,

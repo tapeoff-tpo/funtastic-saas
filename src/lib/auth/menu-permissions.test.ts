@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { canAccessApi, canAccessPage, canUseMenu, MENU_PATHS, type MenuAccess } from './menu-permissions'
+import { canAccessApi, canAccessPage, canEditNewProducts, canUseMenu, MENU_PATHS, type MenuAccess } from './menu-permissions'
 
 const restricted: MenuAccess = { superAdmin: false, allowedMenus: ['/purchasing/china-shipments'] }
 describe('menu authorization policy', () => {
@@ -131,4 +131,18 @@ it('allows the inbound board only through the trade documents menu', () => {
     expect(canAccessApi(trade, '/api/purchasing/inbound-board', method)).toBe(true)
     expect(canAccessApi(outbound, '/api/purchasing/inbound-board', method)).toBe(false)
   }
+})
+
+it('allows product reads while blocking direct writes for read-only accounts', () => {
+  const access = { superAdmin: false, allowedMenus: ['/new-products', '/costs'], newProductsReadOnly: true }
+  expect(canEditNewProducts(access)).toBe(false)
+  expect(canAccessPage(access, '/new-products?item=123')).toBe(true)
+  expect(canAccessApi(access, '/api/new-products/items/123')).toBe(true)
+  expect(canAccessApi(access, '/api/new-products/attachments/123')).toBe(true)
+  expect(canAccessApi(access, '/api/new-products/attachments', 'POST')).toBe(false)
+  expect(canAccessApi(access, '/api/new-products/attachments/123', 'DELETE')).toBe(false)
+  expect(canAccessApi(access, '/api/purchasing/purchase-url-verification', 'POST')).toBe(false)
+  expect(canAccessApi({ ...access, allowedMenus: null }, '/api/new-products/works-sync', 'POST')).toBe(false)
+  expect(canAccessApi({ ...access, newProductsReadOnly: false }, '/api/new-products/works-sync', 'POST')).toBe(true)
+  expect(canAccessApi({ ...access, superAdmin: true }, '/api/new-products/works-sync', 'POST')).toBe(true)
 })

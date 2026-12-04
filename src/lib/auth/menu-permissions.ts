@@ -42,7 +42,7 @@ export const MENU_PERMISSION_GROUPS = [
 ] as const
 
 export const MENU_PATHS: readonly string[] = MENU_PERMISSION_GROUPS.flatMap((group) => group.items.map(([path]) => path))
-export type MenuAccess = { superAdmin: boolean; allowedMenus: string[] | null; canDeletePurchases?: boolean }
+export type MenuAccess = { superAdmin: boolean; allowedMenus: string[] | null; canDeletePurchases?: boolean; newProductsReadOnly?: boolean }
 export const UNRESTRICTED_MENU_ACCESS: MenuAccess = { superAdmin: true, allowedMenus: null }
 
 const matches = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`)
@@ -68,6 +68,12 @@ export function menuForPage(href: string): string | null {
 export function canUseMenu(access: MenuAccess, menu: string): boolean {
   if (matches(menu, '/admin/accounts')) return access.superAdmin
   return access.superAdmin || access.allowedMenus === null || access.allowedMenus.includes(menu)
+}
+
+export const NEW_PRODUCTS_MENU = '/new-products'
+
+export function canEditNewProducts(access: MenuAccess | null): boolean {
+  return Boolean(access && canUseMenu(access, NEW_PRODUCTS_MENU) && (access.superAdmin || !access.newProductsReadOnly))
 }
 
 export function canDeletePurchaseRequests(access: MenuAccess | null): boolean {
@@ -126,6 +132,10 @@ const API_MENU_RULES: Array<[string, string[]]> = [
 
 export function canAccessApi(access: MenuAccess, href: string, method = 'GET'): boolean {
   const path = normalizeMenuPath(href)
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+    if (matches(path, '/api/new-products')) return canEditNewProducts(access)
+    if (matches(path, '/api/purchasing/purchase-url-verification') && !access.superAdmin && access.newProductsReadOnly) return false
+  }
   if (path === '/api/menu-access' || path === '/api/settings/menu-order' || path === '/api/check-ip') return true
   if (matches(path, '/api/purchasing/quotes/clients')) {
     return (method === 'GET' ? ['/operations/clients', '/purchasing/quotes'] : ['/operations/clients'])

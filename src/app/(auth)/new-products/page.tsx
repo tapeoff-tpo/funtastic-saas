@@ -2,6 +2,8 @@ import type { Metadata } from 'next'
 import { redirect } from 'next/navigation'
 import { Sparkles } from 'lucide-react'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
+import { getUserMenuAccess } from '@/lib/auth/menu-access'
+import { canEditNewProducts } from '@/lib/auth/menu-permissions'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { getNewProductPageSetup } from '@/lib/new-products/workflow'
@@ -20,6 +22,7 @@ export default async function NewProductsPage({ searchParams }: { searchParams: 
   const user = await getCurrentUser()
   if (!user) redirect('/login')
 
+  const canEdit = canEditNewProducts(await getUserMenuAccess(user.id, user))
   const workspaceUserId = await getWorkspaceUserId(user.id)
   const [setup, exchangeRate] = await Promise.all([
     getNewProductPageSetup({ userId: workspaceUserId, actorUserId: user.id }),
@@ -34,12 +37,13 @@ export default async function NewProductsPage({ searchParams }: { searchParams: 
           상품관리
         </h1>
       </header>
-      <div className="flex flex-wrap items-start gap-2"><CatalogueImageSyncButton />{setup.viewer.isMain && <WorksQualityImportButton />}</div>
+      {canEdit ? <div className="flex flex-wrap items-start gap-2"><CatalogueImageSyncButton />{setup.viewer.isMain && <WorksQualityImportButton />}</div> : <p className="text-sm text-muted-foreground">읽기 전용</p>}
       <NewProductBoard
         initialItemId={item && /^[0-9a-f-]{36}$/i.test(item) ? item : undefined}
         initialStages={setup.stages}
         initialLayout={setup.editorLayout}
-    canManageSettings={setup.viewer.isMain}
+        canManageSettings={canEdit && setup.viewer.isMain}
+        canEdit={canEdit}
         exchangeRate={exchangeRate}
       />
     </div>

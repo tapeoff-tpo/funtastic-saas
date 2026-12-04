@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { userMenuPermissions, userProfiles } from '@/lib/db/schema'
 import { getCurrentUser, type CurrentUser } from './current-user'
-import { canUseMenu, type MenuAccess } from './menu-permissions'
+import { canEditNewProducts, canUseMenu, type MenuAccess } from './menu-permissions'
 
 export const getUserAuthorization = cache(async (userId: string, sessionUser?: CurrentUser) => {
   // Session validation already checks the profile and loads current permissions.
@@ -12,6 +12,7 @@ export const getUserAuthorization = cache(async (userId: string, sessionUser?: C
   const [row] = await db.select({
     role: userProfiles.role, deactivatedAt: userProfiles.deactivatedAt, email: userProfiles.email,
     allowedMenus: userMenuPermissions.allowedMenus,
+    newProductsReadOnly: userMenuPermissions.newProductsReadOnly,
     canDeletePurchases: userMenuPermissions.canDeletePurchases,
   }).from(userProfiles)
     .leftJoin(userMenuPermissions, eq(userMenuPermissions.userId, userProfiles.id))
@@ -20,6 +21,7 @@ export const getUserAuthorization = cache(async (userId: string, sessionUser?: C
   const access: MenuAccess | null = row.deactivatedAt ? null : {
     superAdmin: row.role === 'super_admin',
     allowedMenus: row.allowedMenus ?? null,
+    ...(row.newProductsReadOnly ? { newProductsReadOnly: true } : {}),
     canDeletePurchases: row.canDeletePurchases ?? false,
   }
   return { deactivatedAt: row.deactivatedAt, email: row.email, access }
@@ -36,4 +38,11 @@ export async function assertMenuAccess(...menus: string[]): Promise<void> {
   if (!access || !menus.some((menu) => canUseMenu(access, menu))) {
     throw new Error('이 메뉴에 접근할 권한이 없습니다. 최고관리자에게 문의해주세요.')
   }
+}
+
+export async function assertNewProductsEdit({ linkedMenu = false } = {}): Promise<void> {
+  const user = await getCurrentUser()
+  const access = user && !user.mustChangePassword ? await getUserMenuAccess(user.id, user) : null
+  if (linkedMenu && access && (access.superAdmin || !access.newProductsReadOnly)) return
+  if (!canEditNewProducts(access)) throw new Error('상품관리 수정 권한이 없습니다.')
 }

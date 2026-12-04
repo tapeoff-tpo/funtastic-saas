@@ -26,6 +26,8 @@ export default async function AccountsPage() {
   const menuPermissions = Object.fromEntries(permissions.map((row) => [row.userId, row.allowedMenus]))
   const purchaseDeletePermissions = Object.fromEntries(permissions.map((row) => [row.userId, row.canDeletePurchases]))
 
+  const productReadOnlyPermissions = Object.fromEntries(permissions.map((row) => [row.userId, row.newProductsReadOnly]))
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -35,7 +37,7 @@ export default async function AccountsPage() {
         <CreateAccountDialog />
       </div>
 
-      <AccountsTable accounts={accounts} currentUserId={me.id} workspaceOwnerId={workspaceOwnerId} canDeleteAccounts={process.env.AUTH_PROVIDER === 'local'} menuPermissions={menuPermissions} purchaseDeletePermissions={purchaseDeletePermissions} />
+      <AccountsTable accounts={accounts} currentUserId={me.id} workspaceOwnerId={workspaceOwnerId} canDeleteAccounts={process.env.AUTH_PROVIDER === 'local'} menuPermissions={menuPermissions} purchaseDeletePermissions={purchaseDeletePermissions} productReadOnlyPermissions={productReadOnlyPermissions} />
     </div>
   )
 }

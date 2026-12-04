@@ -64,6 +64,7 @@ type Props = {
   initialStages: NewProductStage[]
   initialLayout: NewProductEditorLayout
   canManageSettings: boolean
+  canEdit: boolean
   exchangeRate: CnyKrwReferenceRate
 }
 
@@ -94,7 +95,7 @@ const toneClasses: Record<NewProductStageTone, string> = {
   red: 'bg-red-100 text-red-700',
 }
 
-export function NewProductBoard({ initialItemId, initialStages, initialLayout, canManageSettings, exchangeRate }: Props) {
+export function NewProductBoard({ initialItemId, initialStages, initialLayout, canManageSettings, canEdit, exchangeRate }: Props) {
   const router = useRouter()
   const [selectedStageIds, setSelectedStageIds] = useState<string[]>([])
   const [query, setQuery] = useState('')
@@ -349,7 +350,7 @@ export function NewProductBoard({ initialItemId, initialStages, initialLayout, c
               setDataRevision((current) => current + 1)
               router.refresh()
             }} />}
-            <Button onClick={startNewProduct}><Plus />신상품 등록</Button>
+            {canEdit && <Button onClick={startNewProduct}><Plus />신상품 등록</Button>}
           </div>
         </div>
         <p className="mt-2 text-[11px] text-muted-foreground">
@@ -357,12 +358,13 @@ export function NewProductBoard({ initialItemId, initialStages, initialLayout, c
         </p>
       </section>
 
-      {mode === 'create' ? (
+      {canEdit && mode === 'create' ? (
         <ProductEditor
           key={`new-${editorRevision}`}
           item={null}
           stages={initialStages}
           layout={layout}
+          canEdit={canEdit}
           exchangeRate={exchangeRate}
           onSaved={reloadItem}
           onDeleted={handleDeleted}
@@ -377,6 +379,7 @@ export function NewProductBoard({ initialItemId, initialStages, initialLayout, c
           item={item}
           stages={initialStages}
           layout={layout}
+          canEdit={canEdit}
           exchangeRate={exchangeRate}
           onSaved={reloadItem}
           onDeleted={handleDeleted}
@@ -384,6 +387,7 @@ export function NewProductBoard({ initialItemId, initialStages, initialLayout, c
       ) : selectedStageIds.length > 0 || hasSearchQuery ? (
         <ProductSummaryList
           key={`summary-${page}-${pageSize}-${sortBy}-${sortDirection}-${selectedStageIds.join(':')}-${query.trim()}`}
+          canEdit={canEdit}
           title={selectedStageName}
           stages={initialStages}
           summaries={summaries}
@@ -411,6 +415,7 @@ export function NewProductBoard({ initialItemId, initialStages, initialLayout, c
 }
 
 function ProductSummaryList({
+  canEdit,
   title,
   stages,
   summaries,
@@ -429,6 +434,7 @@ function ProductSummaryList({
   onPageSizeChange,
   onSortChange,
 }: {
+  canEdit: boolean
   title: string
   stages: NewProductStage[]
   summaries: NewProductSummary[]
@@ -521,7 +527,7 @@ function ProductSummaryList({
             총 {total.toLocaleString('ko-KR')}건{total > 0 ? ` · ${rangeStart.toLocaleString('ko-KR')}–${rangeEnd.toLocaleString('ko-KR')}건 표시` : ''}
           </p>
         </div>
-        {!loading && summaries.length > 0 && (
+        {canEdit && !loading && summaries.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
             <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
               <input type="checkbox" checked={allVisibleSelected} onChange={() => setSelectedIds(allVisibleSelected ? [] : summaries.map((summary) => summary.id))} />
@@ -544,14 +550,14 @@ function ProductSummaryList({
           <table ref={tableRef} className="w-full min-w-[940px] table-fixed text-sm">
             <thead className="bg-muted/50 text-xs text-muted-foreground">
               <tr className="border-b">
-                <th className="w-12 px-3 py-2.5 text-center">
+                {canEdit && <th className="w-12 px-3 py-2.5 text-center">
                   <input
                     type="checkbox"
                     checked={allVisibleSelected}
                     onChange={() => setSelectedIds(allVisibleSelected ? [] : summaries.map((summary) => summary.id))}
                     aria-label="현재 목록 전체 선택"
                   />
-                </th>
+                </th>}
                 <ProductSummarySortHeader label="상태" sort="status" activeSort={sortBy} direction={sortDirection} onSort={onSortChange} className="w-48 text-left" />
                 <th className="w-36 px-3 py-2.5 text-center font-medium">상품번호</th>
                 <ProductSummarySortHeader label="상품명" sort="productName" activeSort={sortBy} direction={sortDirection} onSort={onSortChange} className="w-[280px] text-center" />
@@ -579,13 +585,13 @@ function ProductSummaryList({
                       selectedIds.includes(summary.id) && 'bg-violet-50 hover:bg-violet-50',
                     )}
                   >
-                    <td className="px-3 py-3 text-center" onClick={(event) => event.stopPropagation()}>
+                    {canEdit && <td className="px-3 py-3 text-center" onClick={(event) => event.stopPropagation()}>
                       <label className="inline-flex cursor-pointer items-center justify-center" aria-label={`${summary.productName} 선택`}>
                         <input type="checkbox" checked={selectedIds.includes(summary.id)} onChange={() => toggle(summary.id)} />
                       </label>
-                    </td>
+                    </td>}
                     <td className="px-3 py-3 align-middle" onClick={(event) => event.stopPropagation()}>
-                      <div className="flex items-center gap-1.5">
+                      {canEdit ? <div className="flex items-center gap-1.5">
                         <select
                           aria-label={`${summary.productName} 상태`}
                           value={pendingStageIds[summary.id] ?? summary.stageId}
@@ -597,7 +603,7 @@ function ProductSummaryList({
                           {stages.map((stage) => <option key={stage.id} value={stage.id}>{stage.position}. {stage.name}</option>)}
                         </select>
                         {changingStageIds.includes(summary.id) ? <Loader2 className="size-4 shrink-0 animate-spin text-muted-foreground" aria-label="상태 저장 중" /> : null}
-                      </div>
+                      </div> : <span className={cn("inline-block rounded-md px-2 py-1 text-xs", toneClasses[summary.stageTone])}>{stageLabel}</span>}
                     </td>
                     <td className="w-36 truncate px-3 py-3 text-center font-mono text-xs text-muted-foreground">
                       {summary.sampleCode || summary.productNumber || '미입력'}
@@ -769,10 +775,11 @@ function StageMultiSelect({ stages, selectedIds, onChange }: {
     </div>
   )
 }
-function ProductEditor({ item, stages, layout, exchangeRate, onSaved, onDeleted }: {
+function ProductEditor({ item, stages, layout, canEdit, exchangeRate, onSaved, onDeleted }: {
   item: NewProductItem | null
   stages: NewProductStage[]
   layout: NewProductEditorLayout
+  canEdit: boolean
   exchangeRate: CnyKrwReferenceRate
   onSaved: (id: string) => void
   onDeleted: () => void
@@ -783,7 +790,8 @@ function ProductEditor({ item, stages, layout, exchangeRate, onSaved, onDeleted 
   const [pendingAttachments, setPendingAttachments] = useState<Partial<Record<NewProductAttachment['kind'], File[]>>>({})
   const [pendingAttachmentDeletes, setPendingAttachmentDeletes] = useState<string[]>([])
   const [pending, startTransition] = useTransition()
-  const [editing, setEditing] = useState(item === null)
+  const [editRequested, setEditing] = useState(item === null)
+  const editing = canEdit && editRequested
 
   function setValue<K extends keyof EditorValues>(key: K, value: EditorValues[K]) {
     setValues((current) => ({ ...current, [key]: value }))
@@ -1024,7 +1032,7 @@ function ProductEditor({ item, stages, layout, exchangeRate, onSaved, onDeleted 
             {item ? `최근 수정 ${formatDateTime(item.updatedAt)}` : '필요한 정보를 한 화면에서 입력한 뒤 저장하세요.'}
           </p>
         </div>
-        <div className="flex w-full shrink-0 flex-col gap-2 sm:w-auto sm:flex-row">
+        {canEdit && <div className="flex w-full shrink-0 flex-col gap-2 sm:w-auto sm:flex-row">
           {item && !editing && <DeleteProductDialog item={item} onDeleted={onDeleted} />}
           {item && !editing ? (
             <Button type="button" size="lg" onClick={() => setEditing(true)}><PencilLine />수정</Button>
@@ -1034,11 +1042,11 @@ function ProductEditor({ item, stages, layout, exchangeRate, onSaved, onDeleted 
               <Button onClick={save} disabled={pending || !values.productName.trim()} size="lg" className="w-full shrink-0 sm:w-auto"><Save />{pending ? '저장 중...' : item ? '변경사항 저장' : '신상품 저장'}</Button>
             </>
           )}
-        </div>
+        </div>}
       </div>
 
       {item && <a className="text-xs underline" href={`/operations/detail-pages?workflowItem=${encodeURIComponent(item.id)}`}>이 상품의 상세페이지 제작</a>}
-      {item && <ProductLinkPanel itemId={item.id} showPurchase initialPurchaseId={item.linkedPurchaseId} disabled={editing || pending} onApplied={() => onSaved(item.id)} />}
+      {item && canEdit && <ProductLinkPanel itemId={item.id} showPurchase initialPurchaseId={item.linkedPurchaseId} disabled={editing || pending} onApplied={() => onSaved(item.id)} />}
 
       {visibleSections.length > 1 && (
         <nav aria-label="상품 정보 항목 바로가기" className="rounded-xl border bg-card p-3 shadow-sm">

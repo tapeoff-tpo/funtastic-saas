@@ -38,6 +38,18 @@ describe('menu permission editor', () => {
     render(<MenuPermissionsDialog account={account} onClose={vi.fn()} />)
     fireEvent.click(screen.getByRole('checkbox', { name: '발주 삭제 허용 (개별·일괄)' }))
     fireEvent.click(screen.getByRole('button', { name: '권한 저장' }))
-    await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({ targetId: account.id, allowedMenus: null, canDeletePurchases: true }))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({ targetId: account.id, allowedMenus: null, canDeletePurchases: true, newProductsReadOnly: false }))
   })
+  it.each([['read', true], ['edit', false]])('saves the %s product permission when enabling the menu', async (mode, newProductsReadOnly) => {
+    render(<MenuPermissionsDialog account={{ ...account, allowedMenus: [] }} onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('checkbox', { name: '상품관리' }))
+    const permission = screen.getByRole('combobox', { name: '상품관리 권한' })
+    expect(permission).toHaveValue('read')
+    fireEvent.change(permission, { target: { value: mode } })
+    fireEvent.click(screen.getByRole('button', { name: '권한 저장' }))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({
+      targetId: account.id, allowedMenus: ['/new-products'], canDeletePurchases: false, newProductsReadOnly,
+    }))
+  })
+
 })

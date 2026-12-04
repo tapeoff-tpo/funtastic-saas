@@ -47,7 +47,13 @@
   min-width: 1080px;
   table-layout: fixed;
 }
-.table col { width: calc(100% / 7); }
+.table col:nth-child(1) { width: 17%; }
+.table col:nth-child(2) { width: 17%; }
+.table col:nth-child(3) { width: 12%; }
+.table col:nth-child(4) { width: 13%; }
+.table col:nth-child(5) { width: 22%; }
+.table col:nth-child(6) { width: 13%; }
+.table col:nth-child(7) { width: 6%; }
 .table.table th,
 .table.table td {
   padding: 0.7rem 0.5rem;

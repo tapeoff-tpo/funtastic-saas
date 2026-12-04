@@ -165,11 +165,14 @@ describe('purchase fund debit snapshots', () => {
 })
 
 describe('purchase fund debit persistence', () => {
-  function transactionWith(sourceRows: PurchaseFundDebitSourceRow[]) {
+  function transactionWith(sourceRows: PurchaseFundDebitSourceRow[], existing?: unknown[]) {
     const onConflictDoNothing = vi.fn().mockResolvedValue(undefined)
     const onConflictDoUpdate = vi.fn().mockResolvedValue(undefined)
+    const where = vi.fn().mockResolvedValue(undefined)
+    const set = vi.fn(() => ({ where }))
     const tx = {
-      execute: vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ item_id: sourceRows[0]?.id, source_key: 'supplier-order:3316362603001063953', supplier_order_number: '3316362603001063953', details: { lines: [{ sourcePurchaseItemId: sourceRows[0]?.id, sku: sourceRows[0]?.sku, purchaseManagementCode: sourceRows[0]?.purchaseManagementCode }] } }]),
+      execute: vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce(existing ?? [{ item_id: sourceRows[0]?.id, source_key: 'supplier-order:3316362603001063953', supplier_order_number: '3316362603001063953', details: { lines: [{ sourcePurchaseItemId: sourceRows[0]?.id, sku: sourceRows[0]?.sku, purchaseManagementCode: sourceRows[0]?.purchaseManagementCode }] } }]),
+      update: vi.fn(() => ({ set })),
       select: vi.fn(() => ({
         from: vi.fn(() => ({
           leftJoin: vi.fn(() => ({
@@ -184,7 +187,7 @@ describe('purchase fund debit persistence', () => {
         })),
       })),
     }
-    return { tx, onConflictDoNothing, onConflictDoUpdate }
+    return { tx, set, where, onConflictDoNothing, onConflictDoUpdate }
   }
 
   it('preserves an existing historical debit by default', async () => {
@@ -210,5 +213,38 @@ describe('purchase fund debit persistence', () => {
 
     expect(onConflictDoUpdate).toHaveBeenCalledOnce()
     expect(onConflictDoNothing).not.toHaveBeenCalled()
+  })
+
+  it('fills only a wholly missing CNY debit using the original quantity and exact purchase identity', async () => {
+    const source = row({ actualPurchaseQuantity: 180, costExchangeRateKrw: '200' })
+    const line = {
+      sourcePurchaseItemId: source.id, sku: source.sku, purchaseManagementCode: source.purchaseManagementCode,
+      quantity: 25, totalCostYuan: null, totalCostKrw: null,
+    }
+    const record = {
+      id: '44444444-4444-4444-8444-444444444444', item_id: source.id, source_key: `completion:${source.id}`,
+      supplier_order_number: source.supplierOrderNumber, amount_cny: null, amount_krw: '0', missing_cost_count: 1,
+      details: { lines: [line] },
+    }
+    const { tx, set, where, onConflictDoUpdate } = transactionWith([source], [
+      record,
+      { ...record, amount_cny: '500' },
+      { ...record, details: { lines: [{ ...line, sku: 'WRONG' }] } },
+      { ...record, details: { lines: [{ ...line, purchaseManagementCode: 'OTHER' }] } },
+      { ...record, details: { lines: [{ ...line, totalCostYuan: 200 }] } },
+    ])
+
+    await reconcilePurchaseFundDebitsInTransaction(tx as never, {
+      userId: '00000000-0000-4000-8000-000000000001',
+      fallbackExchangeRateKrw: 300,
+      existingEntryMode: 'preserve',
+    })
+
+    expect(set).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      amountCny: '250', amountKrw: '52500', missingCostCount: 0,
+      details: { lines: [{ ...line, unitCostYuan: 10, unitCostKrw: 2100, totalCostYuan: 250, totalCostKrw: 52500 }] },
+    }))
+    expect(where).toHaveBeenCalledOnce()
+    expect(onConflictDoUpdate).not.toHaveBeenCalled()
   })
 })

@@ -348,7 +348,7 @@ export async function ensurePurchaseFundDebitBackfill(input: {
       eq(purchaseFundEntries.entryType, 'purchase_debit'),
     ))
 
-  // Preserve previously recorded debit amounts when the balance page is read.
+  // Keep confirmed amounts and fill explicitly missing debits from their original purchase lines.
   const result = await reconcilePurchaseFundDebits({
     ...input,
     existingEntryMode: 'preserve',
@@ -366,13 +366,31 @@ export async function reconcilePurchaseFundDebitsInTransaction(
   },
 ) {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`purchase-fund-ledger:${input.userId}`}))`)
-  const existing = resultRows<RecordedCompletion & { source_key: string | null }>(await tx.execute(sql`
-    SELECT source_purchase_item_id::text AS item_id, supplier_order_number, details, source_key
+  const existing = resultRows<RecordedDebit>(await tx.execute(sql`
+    SELECT id, source_purchase_item_id::text AS item_id, supplier_order_number, details, source_key,
+      amount_cny, amount_krw, missing_cost_count
     FROM purchase_fund_entries
     WHERE user_id = ${input.userId}::uuid AND entry_type = 'purchase_debit'
       AND voided_at IS NULL
   `))
   const sourceItems = await loadRequestedFundSourceRows(tx, input.userId)
+  if (input.existingEntryMode === 'preserve') {
+    const sources = new Map<string, PurchaseFundDebitSourceRow | null>()
+    for (const source of sourceItems) sources.set(source.id, sources.has(source.id) ? null : source)
+    const order = normalizeSupplierOrderReference(input.supplierOrderNumber)
+    for (const entry of existing) {
+      if (order && normalizeSupplierOrderReference(entry.supplier_order_number) !== order) continue
+      const repair = buildMissingDebitAmount(entry, sources, input.fallbackExchangeRateKrw)
+      if (!repair) continue
+      await tx.update(purchaseFundEntries).set({ ...repair, updatedAt: new Date() }).where(and(
+        eq(purchaseFundEntries.id, entry.id),
+        eq(purchaseFundEntries.userId, input.userId),
+        eq(purchaseFundEntries.entryType, 'purchase_debit'),
+        isNull(purchaseFundEntries.voidedAt),
+        isNull(purchaseFundEntries.amountCny),
+      ))
+    }
+  }
   const backfilled = buildMissingCompletionSnapshots(sourceItems, existing, input.userId, input.fallbackExchangeRateKrw, input.supplierOrderNumber)
   for (const group of chunks(backfilled, 250)) {
     await tx.insert(purchaseFundEntries).values(group).onConflictDoNothing({ target: [purchaseFundEntries.userId, purchaseFundEntries.sourceKey] })
@@ -429,6 +447,72 @@ export async function reconcilePurchaseFundDebitsInTransaction(
 }
 
 type RecordedCompletion = { item_id: string | null; supplier_order_number: string | null; details: unknown }
+type RecordedDebit = RecordedCompletion & {
+  id: string
+  source_key: string | null
+  amount_cny: string | null
+  amount_krw: string
+  missing_cost_count: number
+}
+
+function buildMissingDebitAmount(
+  entry: RecordedDebit,
+  sources: ReadonlyMap<string, PurchaseFundDebitSourceRow | null>,
+  fallbackRate: number,
+) {
+  if (entry.amount_cny !== null || entry.missing_cost_count <= 0) return null
+  const details = entry.details as Record<string, unknown> | null
+  if (!details || !Array.isArray(details.lines) || details.lines.length === 0) return null
+
+  const lines: Record<string, unknown>[] = []
+  const seen = new Set<string>()
+  let amountCny = 0
+  let amountKrw = 0
+  let missingCostCount = 0
+  const canFillKrw = Number(entry.amount_krw) === 0
+    && details.lines.every((line) => line?.totalCostKrw == null)
+
+  for (const line of details.lines) {
+    if (!line || typeof line !== 'object' || Array.isArray(line) || line.totalCostYuan !== null) return null
+    const id = rawString(line.sourcePurchaseItemId)
+    const source = sources.get(id)
+    const quantity = wholePositiveNumber(line.quantity)
+    const sku = rawString(line.sku)
+    const managementCode = rawString(line.purchaseManagementCode)
+    if (!source || source.status === 'purchased' || !quantity || !sku || source.sku.trim() !== sku || seen.has(id)
+      || (managementCode && managementCode !== rawString(source.purchaseManagementCode))) return null
+    seen.add(id)
+
+    const costs = calculatePurchaseCosts({
+      requestedQuantity: quantity,
+      specialPriceCny: typeof line.unitCostYuan === 'number' ? line.unitCostYuan : source.specialPriceCny,
+      newCostCny: source.newCostCny,
+      exchangeRateKrw: source.costExchangeRateKrw ?? fallbackRate,
+    })
+    if (costs.totalCostYuan === null) return null
+    const recordedUnitKrw = typeof line.unitCostKrw === 'number' ? line.unitCostKrw : null
+    const totalCostKrw = canFillKrw
+      ? (recordedUnitKrw === null ? costs.totalCostKrw : Math.round(recordedUnitKrw * quantity))
+      : line.totalCostKrw
+    if (typeof totalCostKrw !== 'number') missingCostCount++
+    amountCny += costs.totalCostYuan
+    if (canFillKrw && typeof totalCostKrw === 'number') amountKrw += totalCostKrw
+    lines.push({
+      ...line,
+      unitCostYuan: costs.unitCostYuan,
+      totalCostYuan: costs.totalCostYuan,
+      ...(canFillKrw && totalCostKrw !== null
+        ? { unitCostKrw: line.unitCostKrw ?? costs.unitCostKrw, totalCostKrw } : {}),
+    })
+  }
+
+  return {
+    amountCny: String(Math.round(amountCny * 100) / 100),
+    ...(canFillKrw ? { amountKrw: String(Math.round(amountKrw)) } : {}),
+    missingCostCount,
+    details: { ...details, lines },
+  }
+}
 
 function completionSnapshot(item: PurchaseFundDebitSourceRow, userId: string, rate: number, occurredOn: string) {
   const quantity = Math.max(0, Math.trunc(item.actualPurchaseQuantity ?? item.requestedQuantity))

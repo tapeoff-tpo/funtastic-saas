@@ -147,7 +147,7 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot, comparison }
         <p className="text-sm">인보이스 {preview.billedCbm.toFixed(4)} CBM · 차이 {(result.cbm - preview.billedCbm).toFixed(4)} CBM</p>
       )}
       <div className="overflow-auto"><table className="w-full whitespace-nowrap text-left text-sm">
-        <thead className="bg-muted"><tr>{['품목', '수량', '배분 CBM', '상품 매입액 (수수료 포함)', '배분 부대비용', '이번 단위원가', '품목원가 (웍스)', '과거 입고 회차'].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead>
+        <thead className="bg-muted"><tr>{['품목', '수량', '배분 CBM', '상품 매입액 (수수료 포함)', '배분 부대비용', '이번 단위원가', '웍스 기준 원가', '과거 입고 회차'].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead>
         <tbody>{result.rows.map((row) => {
           const sku = row.sku.trim()
           const works = comparison?.works[sku]
@@ -157,7 +157,7 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot, comparison }
             <td className="p-2">{row.sku} · {row.name}</td><td className="p-2">{row.quantity}</td><td className="p-2">{row.cbm.toFixed(4)}</td>
             <td className="p-2">{won(row.goods)}원</td><td className="p-2">{won(row.allocated)}원</td><td className="p-2 font-semibold">{won(row.unitCost)}원</td>
             <td className="p-2">
-              {works === undefined ? <span className="text-muted-foreground">미등록</span> : <>
+              {works === undefined ? <span className="text-muted-foreground">미입력</span> : <>
                 <div>{won(works)}원</div>
                 <CostDifference current={row.unitCost} reference={works} />
               </>}

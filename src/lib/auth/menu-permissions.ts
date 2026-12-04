@@ -22,6 +22,7 @@ export const MENU_PERMISSION_GROUPS = [
     ['/purchasing/china-shipments', '중국출고'], ['/inventory', '재고관리'],
     ['/purchasing/import-documents', '무역서류'],
     ['/purchasing/shipment-costs', '원가계산'],
+    ['/purchasing/shipment-cost-analysis', '원가분석'],
     ['/inventory/adjustments', '입출고관리'], ['/purchasing/overdue', '구매/입고지연'],
   ] },
   { title: '상품등록·광고', items: [
@@ -79,6 +80,9 @@ export function canAccessPage(access: MenuAccess, href: string): boolean {
   const path = normalizeMenuPath(href)
   if (matches(path, '/admin/accounts')) return access.superAdmin
   if (path === '/purchasing/inbound-board') return canUseMenu(access, '/purchasing/import-documents')
+  if (matches(path, '/purchasing/shipment-cost-analysis')) {
+    return canUseMenu(access, '/purchasing/shipment-cost-analysis') || canUseMenu(access, '/purchasing/shipment-costs')
+  }
   if (path === PRODUCT_OPERATIONS_PATH) return PRODUCT_OPERATIONS_TABS.some((tab) => tab.menus.some((menu) => canUseMenu(access, menu)))
   if (['/', '/access-denied', '/settings', '/settings/account', '/settings/menu', '/change-password', '/manifest.webmanifest', '/favicon.ico', '/window.svg', '/vercel.svg', '/next.svg', '/globe.svg', '/file.svg'].includes(path)) return true
   if (matches(path, '/downloads')) {

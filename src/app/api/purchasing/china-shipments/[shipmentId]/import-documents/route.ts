@@ -166,6 +166,7 @@ export async function POST(request: Request, context: Context) {
       }, { status: 409 })
       revalidatePath('/costs')
       revalidatePath('/purchasing/shipment-costs')
+      revalidatePath('/purchasing/shipment-cost-analysis')
       return NextResponse.json({ saved: true })
     }
     if (costMode) return NextResponse.json({ error: '원가 계산 요청을 확인해주세요.' }, { status: 400 })

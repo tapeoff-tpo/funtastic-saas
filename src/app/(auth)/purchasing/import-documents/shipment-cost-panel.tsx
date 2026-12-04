@@ -245,7 +245,7 @@ export function ShipmentCostPanel({ packing, prices, url, snapshot, comparison, 
             })
             if (!response.ok) throw new Error((await response.json()).error || '회차 원가를 저장하지 못했습니다.')
             setSaved(true)
-            router.replace(`/purchasing/shipment-costs?shipment=${encodeURIComponent(shipmentId)}&view=analysis`)
+            router.replace(`/purchasing/shipment-cost-analysis?shipment=${encodeURIComponent(shipmentId)}`)
           } catch (cause) {
             setError(cause instanceof Error ? cause.message : '회차 원가를 저장하지 못했습니다.')
           } finally {

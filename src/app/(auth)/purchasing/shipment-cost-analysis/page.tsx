@@ -1,0 +1,78 @@
+import type { Metadata } from 'next'
+import Link from 'next/link'
+import { getCurrentUser } from '@/lib/auth/current-user'
+import { getUserMenuAccess } from '@/lib/auth/menu-access'
+import { canAccessPage, canUseMenu } from '@/lib/auth/menu-permissions'
+import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
+import { listChinaOutboundShipments } from '@/lib/purchasing/saas-china-outbound'
+import { getConfirmedShipmentCost, listConfirmedShipmentCostIds, listShipmentCostHistory, listShipmentCostSellingPrices } from '@/lib/purchasing/shipment-cost-store'
+import { getPurchasingItemTradeDataBySku, getPurchasingItemWorksCostsBySku } from '@/lib/purchasing/items'
+import { ShipmentCostAnalysis } from '../shipment-costs/shipment-cost-analysis'
+
+const path = '/purchasing/shipment-cost-analysis'
+export const metadata: Metadata = { title: '원가분석' }
+
+export default async function ShipmentCostAnalysisPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>
+}) {
+  const user = await getCurrentUser()
+  if (!user) return null
+  const access = await getUserMenuAccess(user.id, user)
+  if (!access || !canAccessPage(access, path)) return null
+  const [params, workspaceId] = await Promise.all([searchParams, getWorkspaceUserId(user.id)])
+  const [shipments, confirmedIds] = await Promise.all([
+    listChinaOutboundShipments(workspaceId),
+    listConfirmedShipmentCostIds(workspaceId),
+  ])
+  const ids = new Set(confirmedIds)
+  const confirmedShipments = shipments.filter(({ id }) => ids.has(id))
+  const selectedId = Array.isArray(params.shipment) ? params.shipment[0] : params.shipment
+  const selected = confirmedShipments.find(({ id }) => id === selectedId)
+  const confirmed = selected ? await getConfirmedShipmentCost(workspaceId, selected.id) : null
+
+  return <div className="min-w-0 space-y-4">
+    <h1 className="text-2xl font-semibold">원가분석</h1>
+    {selected && confirmed ? <>
+      <Link href={path} className="text-sm underline">확정 회차 목록으로</Link>
+      <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4">
+        <div>
+          <h2 className="font-semibold">{selected.displayName || selected.shipmentNo}</h2>
+          <p className="text-sm text-muted-foreground">{selected.shipmentNo} · 원가 확정</p>
+        </div>
+        {canUseMenu(access, '/purchasing/shipment-costs') &&
+          <Link href={`/purchasing/shipment-costs?shipment=${encodeURIComponent(selected.id)}&view=edit`}
+            className="rounded border bg-background px-3 py-1.5 text-sm">원가 수정하기</Link>}
+      </div>
+      <ConfirmedCostDetails workspaceId={workspaceId} shipmentId={selected.id} confirmed={confirmed} />
+    </> : <section className="overflow-hidden rounded-lg border bg-background" aria-label="확정 회차">
+      {selectedId && <p role="alert" className="p-4 text-sm">확정된 원가를 찾을 수 없습니다.</p>}
+      {confirmedShipments.length ? <ul className="divide-y">
+        {confirmedShipments.map((shipment) => <li key={shipment.id}>
+          <Link href={`${path}?shipment=${encodeURIComponent(shipment.id)}`}
+            className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 hover:bg-amber-50">
+            <span className="font-medium">{shipment.displayName || shipment.shipmentNo}</span>
+            <span className="text-sm text-muted-foreground">{[shipment.shipmentNo, shipment.plannedOutboundDate].filter(Boolean).join(' · ')}</span>
+          </Link>
+        </li>)}
+      </ul> : <p className="p-4 text-sm text-muted-foreground">확정된 원가 회차가 없습니다.</p>}
+    </section>}
+  </div>
+}
+
+async function ConfirmedCostDetails({ workspaceId, shipmentId, confirmed }: {
+  workspaceId: string
+  shipmentId: string
+  confirmed: NonNullable<Awaited<ReturnType<typeof getConfirmedShipmentCost>>>
+}) {
+  const skus = [...new Set(confirmed.result.rows.map(({ sku }) => sku.trim()))]
+  const [history, works, masterPrices, sellingPrices] = await Promise.all([
+    listShipmentCostHistory(workspaceId, skus, shipmentId, confirmed),
+    getPurchasingItemWorksCostsBySku(workspaceId, skus),
+    getPurchasingItemTradeDataBySku(workspaceId, skus),
+    listShipmentCostSellingPrices(workspaceId, skus),
+  ])
+  return <ShipmentCostAnalysis confirmed={confirmed} history={history} works={works}
+    masterPrices={masterPrices} sellingPrices={sellingPrices} />
+}

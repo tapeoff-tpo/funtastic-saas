@@ -38,6 +38,7 @@ const ROUTE_LABELS: Record<string, string> = {
   '/purchasing/china-shipments': '중국출고',
   '/purchasing/import-documents': '무역서류',
   '/purchasing/shipment-costs': '원가계산',
+  '/purchasing/shipment-cost-analysis': '원가분석',
   '/purchasing/inbound-board': '게시판',
   '/purchasing/orders': '발주',
   '/purchasing/payment-flow': '발주금액',

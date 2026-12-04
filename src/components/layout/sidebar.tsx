@@ -162,6 +162,7 @@ export const navSections: NavSection[] = [
       { href: '/purchasing/china-shipments', label: '중국출고', icon: Truck },
       { href: '/purchasing/import-documents', label: '무역서류', icon: FileSpreadsheet },
       { href: '/purchasing/shipment-costs', label: '원가계산', icon: FileSpreadsheet },
+      { href: '/purchasing/shipment-cost-analysis', label: '원가분석', icon: FileSpreadsheet },
     ],
   },
   {

@@ -72,6 +72,14 @@ export function getPurchaseReviewReason(rawData: Record<string, unknown>, reques
     return withHistoricalBulk({ main: '목표 재고에 근접해 보류' })
   }
 
+  const adjustment = rawData.quantityAdjustment as { percent?: number; baselineQuantity?: number } | undefined
+  if (adjustment?.baselineQuantity && typeof adjustment.percent === 'number') {
+    return withHistoricalBulk({
+      main: requestedQuantity > 0 ? `발주 추천 비율 ${adjustment.percent}% 적용` : '추천 비율 적용 후 발주 보류',
+      detail: `기본 ${formatNumber(adjustment.baselineQuantity)}개 → ${formatNumber(requestedQuantity)}개 · 최소수량 및 발주 단위 반영`,
+    })
+  }
+
   const target = number(rawData.targetStockQuantity)
   const stock = number(rawData.availableStockWithPipeline)
   const shortage = number(rawData.baseRecommendedQuantity)
@@ -170,7 +178,12 @@ export function getRecommendationBasis(rawData: Record<string, unknown>, metrics
   if (Number.isFinite(season) && season !== 1) notes.push({ label: season < 1 ? `여름 시즌 감산 ${formatNumber(season * 100)}%` : `겨울 시즌 증산 +${formatNumber((season - 1) * 100)}%`, className: season < 1 ? 'text-sky-700' : 'text-rose-700' })
   const bulk = specialBulkOutgoingText(rawData.specialBulkOutgoingAdjustment)
   if (bulk) notes.push({ label: bulk, className: 'text-fuchsia-700' })
-  if (!moqDeferred && fixedSetPurchase?.incomplete !== true && adjusted > Number(rawData.allocatedQuantity)) notes.push({ label: `예산 조정 ${formatNumber(adjusted)} → ${formatNumber(rawData.allocatedQuantity)}`, className: 'text-blue-700' })
+  const quantityAdjustment = rawData.quantityAdjustment as { percent?: number; baselineQuantity?: number } | undefined
+  if (quantityAdjustment?.baselineQuantity && typeof quantityAdjustment.percent === 'number') {
+    notes.push({ label: `추천 비율 ${quantityAdjustment.percent}% · ${formatNumber(quantityAdjustment.baselineQuantity)} → ${formatNumber(rawData.allocatedQuantity)}개`, className: 'text-blue-700' })
+  } else if (!moqDeferred && fixedSetPurchase?.incomplete !== true && adjusted > Number(rawData.allocatedQuantity)) {
+    notes.push({ label: `예산 조정 ${formatNumber(adjusted)} → ${formatNumber(rawData.allocatedQuantity)}`, className: 'text-blue-700' })
+  }
   return { items, notes }
 }
 

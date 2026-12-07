@@ -35,6 +35,7 @@ import {
   type PurchaseDelayReason,
 } from '@/lib/purchasing/purchase-delay'
 import type { PurchaseReviewListStatus } from '@/lib/purchasing/purchase-requests'
+import { usePurchaseQuantityPreview } from './purchase-quantity-preview'
 
 const PAGE_SOURCE = 'funtastic-saas'
 const EXTENSION_SOURCE = 'funtastic-1688-extension'
@@ -2174,6 +2175,7 @@ function useBulkSelection() {
 }
 
 const TARGET_STOCK_MONTHS_STORAGE_KEY = 'purchase-recommendation-target-stock-months'
+const QUANTITY_PERCENT_STORAGE_KEY = 'purchase-recommendation-quantity-percent'
 
 export function PurchaseRecommendationGenerator({
   initialTargetStockMonths = 1.2,
@@ -2182,6 +2184,7 @@ export function PurchaseRecommendationGenerator({
 }) {
   const [targetStockMonths, setTargetStockMonths] = useState(String(initialTargetStockMonths))
   const [budgetKrw, setBudgetKrw] = useState('')
+  const { percent: quantityPercent, setPercent: setQuantityPercent } = usePurchaseQuantityPreview()
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
@@ -2200,7 +2203,9 @@ export function PurchaseRecommendationGenerator({
   useEffect(() => {
     const storedJobId = sessionStorage.getItem('purchase-recommendation-job-id')
     if (storedJobId) setActiveJobId(storedJobId)
-  }, [])
+    const percent = Number(sessionStorage.getItem(QUANTITY_PERCENT_STORAGE_KEY))
+    if (Number.isInteger(percent) && percent >= 1 && percent <= 100) setQuantityPercent(percent)
+  }, [setQuantityPercent])
 
   useEffect(() => {
     if (!activeJobId) return
@@ -2279,12 +2284,13 @@ export function PurchaseRecommendationGenerator({
     setMessage(null)
     setError(null)
     localStorage.setItem(TARGET_STOCK_MONTHS_STORAGE_KEY, String(months))
+    sessionStorage.setItem(QUANTITY_PERCENT_STORAGE_KEY, String(quantityPercent))
     startTransition(async () => {
       try {
         const response = await fetch('/api/purchasing/purchase-requests/recommendations', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ targetStockMonths: months, budgetKrw: budget }),
+          body: JSON.stringify({ targetStockMonths: months, budgetKrw: budget, quantityPercent }),
         })
         const body = await response.json().catch(() => ({}))
         if (!response.ok) {
@@ -2332,7 +2338,7 @@ export function PurchaseRecommendationGenerator({
   }
 
   return (
-    <div className="flex flex-col gap-3 rounded-md border bg-background p-3 md:flex-row md:items-center md:justify-between">
+    <div className="flex flex-col gap-3 rounded-md border bg-background p-3">
       <div className="min-w-0">
         <p className="text-sm font-medium">자동 발주 추천</p>
         <p className="text-xs text-muted-foreground">
@@ -2341,7 +2347,7 @@ export function PurchaseRecommendationGenerator({
         {message && <p className="mt-1 text-xs text-emerald-700">{message}</p>}
         {error && <p className="mt-1 text-xs text-destructive">{error}</p>}
       </div>
-      <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <label className="text-xs text-muted-foreground" htmlFor="target-stock-months">
           목표 보유개월
         </label>
@@ -2385,6 +2391,25 @@ export function PurchaseRecommendationGenerator({
           {isDownloadingComparison ? <Loader2 className="animate-spin" /> : <Download />}
           예산 비교 엑셀
         </Button>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <label htmlFor="purchase-quantity-percent" className="text-xs font-medium">발주 추천 비율</label>
+        <input
+          id="purchase-quantity-percent"
+          type="range"
+          min={1}
+          max={100}
+          value={quantityPercent}
+          onChange={(event) => setQuantityPercent(event.currentTarget.valueAsNumber)}
+          aria-valuetext={`${quantityPercent}%`}
+          aria-describedby="purchase-quantity-percent-help"
+          disabled={isPending || activeJobId !== null}
+          className="w-40 max-w-full accent-primary"
+        />
+        <output htmlFor="purchase-quantity-percent" className="w-10 text-right text-sm font-semibold tabular-nums">{quantityPercent}%</output>
+        <span id="purchase-quantity-percent-help" className="text-xs text-muted-foreground">
+          현재 목록의 기본 추천량으로 예상 수량을 바로 보여줍니다. 변경한 목표 보유개월·예산을 반영하거나 수량을 저장하려면 추천 계산을 누르세요.
+        </span>
       </div>
     </div>
   )

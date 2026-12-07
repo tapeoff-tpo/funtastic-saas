@@ -26,6 +26,7 @@ import {
 import { getSkuOutgoingMetrics, PURCHASE_URL_HEADER } from './items'
 import { purchaseMasterPriceKeys, readPurchasePriceComparison, type ActualPurchasePrices } from './purchase-price-comparison'
 import { CHAMBERT_FIXED_SET_SKUS, formatSeoulDate, purchasePipelineQuantity } from './purchase-recommendations'
+import type { PurchaseQuantityCandidate } from './purchase-quantity-ratio'
 import { getDomesticReceivedDatesByPurchaseId, getDomesticReceivedQuantitiesByPurchaseId } from './inbound-board-store'
 import { getDomesticInboundScheduleLabel, getDomesticStockoutDays } from './recommendation-basis'
 import {
@@ -1376,6 +1377,15 @@ export async function getPurchaseReviewList(input: {
       rawDomesticInboundDate: sql<string | null>`${purchaseRequestItems.rawData}->>'domesticInboundDate'`,
       rawFixedSetPurchase: sql<unknown>`${purchaseRequestItems.rawData}->'fixedSetPurchase'`,
       rawAllocatedQuantity: sql<unknown>`${purchaseRequestItems.rawData}->'allocatedQuantity'`,
+      quantityPreview: sql<Omit<PurchaseQuantityCandidate, 'sku' | 'allocatedQuantity'> & { baselineQuantity?: number }>`jsonb_strip_nulls(jsonb_build_object(
+        'baselineQuantity', ${purchaseRequestItems.rawData}->'quantityAdjustment'->'baselineQuantity',
+        'purchaseMinimumQuantity', ${purchaseRequestItems.rawData}->'purchaseMinimumQuantity',
+        'purchaseRoundingUnit', ${purchaseRequestItems.rawData}->'purchaseRoundingUnit',
+        'moqProductGroupName', ${purchaseRequestItems.rawData}->'moqProductGroupName',
+        'moqMinimumOrderQuantity', ${purchaseRequestItems.rawData}->'moqMinimumOrderQuantity',
+        'moqRoundingUnit', ${purchaseRequestItems.rawData}->'moqRoundingUnit',
+        'siblingOptionBundleGroupName', ${purchaseRequestItems.rawData}->'siblingOptionBundleGroupName'
+      ))`,
       rawHoldReason: sql<Record<string, unknown> | null>`CASE
         WHEN ${purchaseRequestItems.requestedQuantity} = 0 THEN jsonb_strip_nulls(jsonb_build_object(
           'recommendationState', ${purchaseRequestItems.rawData}->'recommendationState',
@@ -1387,6 +1397,7 @@ export async function getPurchaseReviewList(input: {
           'effectiveMonthlyOutgoing', ${purchaseRequestItems.rawData}->'effectiveMonthlyOutgoing',
           'purchaseMinimumAdjustedQuantity', ${purchaseRequestItems.rawData}->'purchaseMinimumAdjustedQuantity',
           'allocatedQuantity', ${purchaseRequestItems.rawData}->'allocatedQuantity',
+          'quantityAdjustment', ${purchaseRequestItems.rawData}->'quantityAdjustment',
           'historicalBulkAdjustment', ${purchaseRequestItems.rawData}->'historicalBulkAdjustment',
           'budgetKrw', ${purchaseRequestItems.rawData}->'budgetKrw'
         ))
@@ -1638,6 +1649,11 @@ export async function getPurchaseReviewList(input: {
       pageKeys: pageRows.map((row) => row.selectionKey),
       rows: filteredRows.map((row) => ({ key: row.selectionKey, requestId: row.id })),
     },
+    quantityPreviewCandidates: [...autoReviewRowBySku.values()].flatMap((row): PurchaseQuantityCandidate[] => {
+      const { baselineQuantity, ...rules } = row.quantityPreview ?? {}
+      const allocatedQuantity = baselineQuantity ?? row.requestedQuantity
+      return allocatedQuantity > 0 ? [{ ...rules, sku: row.sku, allocatedQuantity }] : []
+    }),
     reviewStatusCounts: {
       review: baseRows.filter((row) => row.reviewStatus === 'review').length,
       not_required: baseRows.filter((row) => row.reviewStatus === 'not_required').length,

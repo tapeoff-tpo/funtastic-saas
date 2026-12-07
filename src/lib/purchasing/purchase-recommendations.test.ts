@@ -23,6 +23,43 @@ import {
   shouldDeferNearTargetPurchaseRecommendation,
 } from './purchase-recommendations'
 import { isDiscontinuedPurchasingStatus } from './purchase-delay'
+import { scalePurchaseAllocation } from './purchase-quantity-ratio'
+
+describe('purchase recommendation percentage', () => {
+  const candidate = (sku: string, allocatedQuantity: number) => ({
+    sku, recommendedQuantity: 500, allocatedQuantity, stockCoverageMonths: 0,
+    effectiveMonthlyOutgoing: 100, unitCostKrw: 1_000, purchaseRoundingUnit: 10, purchaseMinimumQuantity: 10,
+  })
+
+  it('scales the budget allocation, rounds down and preserves the 100% result', () => {
+    const items = [candidate('sku', 230)]
+    expect(scalePurchaseAllocation(items, 100)).toBe(items)
+    expect(scalePurchaseAllocation(items, 50)[0].allocatedQuantity).toBe(110)
+    expect(scalePurchaseAllocation(items, 1)).toEqual([])
+  })
+
+  it('holds a whole MOQ group whenever the rounded result is below its minimum', () => {
+    const items = [candidate('a', 220), candidate('b', 180)].map((item) => ({
+      ...item, moqProductGroupName: 'group', moqMinimumOrderQuantity: 200, moqRoundingUnit: 10,
+    }))
+    expect(scalePurchaseAllocation(items, 50).map((item) => item.allocatedQuantity)).toEqual([110, 90])
+    expect(scalePurchaseAllocation(items, 49)).toEqual([])
+  })
+
+  it('keeps the fixed-set component ratio and holds an incomplete set', () => {
+    const items = Array.from({ length: 7 }, (_, index) => {
+      const unitsPerSet = index === 6 ? 6 : 1
+      return {
+        ...candidate(`sku-${index}`, 230 * unitsPerSet),
+        siblingOptionBundleGroupName: '112226 세트 발주',
+        purchaseRoundingUnit: 10 * unitsPerSet,
+        purchaseMinimumQuantity: 10 * unitsPerSet,
+      }
+    })
+    expect(scalePurchaseAllocation(items, 50).map((item) => item.allocatedQuantity)).toEqual([110, 110, 110, 110, 110, 110, 660])
+    expect(scalePurchaseAllocation(items.slice(0, -1), 50)).toEqual([])
+  })
+})
 
 describe('domestic stockout forecast', () => {
   it.each([

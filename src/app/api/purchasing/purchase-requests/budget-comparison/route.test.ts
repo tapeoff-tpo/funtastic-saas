@@ -7,7 +7,7 @@ const state = vi.hoisted(() => ({
   getWorkspaceUserId: vi.fn(async () => 'workspace-owner'),
   getComparison: vi.fn(async () => state.comparison),
 }))
-vi.mock('@/lib/supabase/server', () => ({
+vi.mock('@/lib/auth/server', () => ({
   createClient: async () => ({ auth: { getUser: async () => ({ data: { user: state.user } }) } }),
 }))
 vi.mock('@/lib/admin-accounts/queries', () => ({ getWorkspaceUserId: state.getWorkspaceUserId }))

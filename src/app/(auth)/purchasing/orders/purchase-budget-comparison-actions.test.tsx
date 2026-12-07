@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { PurchaseRecommendationGenerator } from './purchase-request-actions'
+import { PurchaseQuantityPreviewProvider } from './purchase-quantity-preview'
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn() }),
@@ -19,7 +20,7 @@ describe('budget comparison download button', () => {
       ok: false,
       json: async () => ({ error: '구매예산을 입력하고 추천 계산을 먼저 실행해주세요.' }),
     } as Response)
-    render(<PurchaseRecommendationGenerator initialTargetStockMonths={1.5} />)
+    render(<PurchaseQuantityPreviewProvider candidates={[]}><PurchaseRecommendationGenerator initialTargetStockMonths={1.5} /></PurchaseQuantityPreviewProvider>)
     fireEvent.click(screen.getByRole('button', { name: '예산 비교 엑셀' }))
     expect(await screen.findByText('구매예산을 입력하고 추천 계산을 먼저 실행해주세요.')).toBeTruthy()
   })
@@ -35,7 +36,7 @@ describe('budget comparison download button', () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
       expect(this.download).toBe('비교.xlsx')
     })
-    render(<PurchaseRecommendationGenerator initialTargetStockMonths={1.5} />)
+    render(<PurchaseQuantityPreviewProvider candidates={[]}><PurchaseRecommendationGenerator initialTargetStockMonths={1.5} /></PurchaseQuantityPreviewProvider>)
     fireEvent.click(screen.getByRole('button', { name: '예산 비교 엑셀' }))
     await waitFor(() => expect(click).toHaveBeenCalledOnce())
     expect(createObjectURL).toHaveBeenCalledOnce()

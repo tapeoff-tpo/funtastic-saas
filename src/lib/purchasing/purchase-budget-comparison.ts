@@ -15,6 +15,8 @@ export type BudgetComparisonCandidate = {
   optionName: string | null
   recommendedQuantity: number
   allocatedQuantity: number
+  budgetAllocatedQuantity?: number
+  quantityPercent?: number
   availableStock: number
   pipelineQuantity: number
   targetStockQuantity: number
@@ -102,12 +104,16 @@ export function buildPurchaseBudgetComparison(input: {
     const beforeCostKrw = totalCost(before, cost, input.exchangeRateKrw)
     const afterCostKrw = totalCost(after, cost, input.exchangeRateKrw)
     const reasons: string[] = []
-    if (baselineQuantity > allocatedQuantity) {
+    const budgetAllocatedQuantity = candidate?.budgetAllocatedQuantity ?? allocatedQuantity
+    if (baselineQuantity > budgetAllocatedQuantity) {
       reasons.push(candidate?.moqProductGroupName
         ? '예산 부족 · MOQ 묶음'
         : candidate?.siblingOptionBundleGroupName
           ? '예산 부족 · 옵션 묶음'
           : '예산 제한')
+    }
+    if (candidate?.quantityPercent && budgetAllocatedQuantity > allocatedQuantity) {
+      reasons.push(`추천 비율 ${candidate.quantityPercent}% · ${budgetAllocatedQuantity} → ${allocatedQuantity}개`)
     }
     if (beforeAutoQuantity !== baselineQuantity) reasons.push('무예산 재계산 수량 변경')
     if (candidate && afterAutoQuantity !== allocatedQuantity) reasons.push('예산 배정과 최종 자동 검토 수량 불일치 · 상태 확인')

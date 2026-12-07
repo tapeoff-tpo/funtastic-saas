@@ -22,6 +22,7 @@ import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { buildPurchaseBudgetComparison } from './purchase-budget-comparison'
 import { getHistoricalBulkCandidates, type HistoricalBulkAdjustment } from './historical-bulk-outbound'
 import { ensurePurchaseBudgetComparisonSchema } from './purchase-budget-comparison-store'
+import { CHAMBERT_SET_BUDGET_GROUP, CHAMBERT_SET_COMPONENTS, purchaseAllocationGroup, scalePurchaseAllocation } from './purchase-quantity-ratio'
 
 type ProductGroupMoqRule = {
   productName: string
@@ -45,17 +46,7 @@ const PRODUCT_GROUP_MOQ_RULES: readonly ProductGroupMoqRule[] = [
   { productName: '미니스텝퍼', sku: '101542-0001', minimumOrderQuantity: 300, roundingUnit: 10, reorderStockPercent: 60 },
 ] as const
 
-const CHAMBERT_SET_BUDGET_GROUP = '112226 세트 발주'
 const CHAMBERT_SET_DEMAND_SKU = '112226-0001'
-const CHAMBERT_SET_COMPONENTS = new Map<string, number>([
-  [CHAMBERT_SET_DEMAND_SKU, 1],
-  ['112226-0002', 1],
-  ['112226-0003', 1],
-  ['112226-0004', 1],
-  ['112226-0005', 1],
-  ['112226-0006', 1],
-  ['112226-0007', 6],
-])
 export const CHAMBERT_FIXED_SET_SKUS: ReadonlySet<string> = new Set(CHAMBERT_SET_COMPONENTS.keys())
 
 type FixedSetPurchaseBasis = { unitsPerSet: number } & (
@@ -170,6 +161,8 @@ export type PurchaseBudgetCandidate = {
   effectiveMonthlyOutgoing: number
   unitCostKrw: number | null
   moqProductGroupName?: string | null
+  moqMinimumOrderQuantity?: number | null
+  moqRoundingUnit?: number | null
   siblingOptionBundleGroupName?: string | null
   purchaseMinimumQuantity?: number | null
   purchaseRoundingUnit?: number | null
@@ -591,8 +584,7 @@ function buildBudgetAllocationUnits<T extends PurchaseBudgetCandidate>(candidate
 
   for (const candidate of candidates) {
     const moqProductGroupName = candidate.moqProductGroupName?.trim()
-    const siblingOptionBundleGroupName = candidate.siblingOptionBundleGroupName?.trim()
-    const groupName = moqProductGroupName || siblingOptionBundleGroupName
+    const groupName = purchaseAllocationGroup(candidate)
     if (!groupName) {
       standaloneUnits.push({ atomicGroupName: null, isMoqGroup: false, candidates: [candidate] })
       continue
@@ -687,6 +679,7 @@ type PurchaseRecommendationRunInput = {
   requestedByUserId: string
   targetStockMonths: number
   budgetKrw?: number | null
+  quantityPercent?: number
   now?: Date
   /** Present only for a read-only short-meeting forecast. */
   previewOutbound?: ReadonlyMap<string, number>
@@ -735,6 +728,7 @@ export async function previewShortMeetingPurchaseRecommendations(input: {
 
 async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput) {
   const targetStockMonths = clampTargetMonths(input.targetStockMonths)
+  const quantityPercent = input.quantityPercent ?? 100
   const budgetKrw = input.budgetKrw == null
     ? null
     : Math.max(0, Math.trunc(finiteNumber(input.budgetKrw)))
@@ -1069,7 +1063,7 @@ async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput)
       }
     })
     const recommendationCandidates = allRecommendationRows.filter((item) => item.recommendedQuantity > 0)
-    const allocation = budgetKrw === null
+    const baselineAllocation = budgetKrw === null
       ? {
           items: recommendationCandidates.map((item) => ({
             ...item,
@@ -1086,6 +1080,20 @@ async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput)
         }
       : allocatePurchaseBudget(recommendationCandidates, budgetKrw)
 
+    const scaledItems = scalePurchaseAllocation(baselineAllocation.items, quantityPercent)
+    const spentBudgetKrw = quantityPercent === 100 ? baselineAllocation.spentBudgetKrw
+      : budgetKrw === null ? scaledItems.reduce((sum, item) => sum + (item.unitCostKrw ?? 0) * item.allocatedQuantity, 0)
+      : allocatePurchaseBudget(scaledItems.map((item) => ({
+        ...item,
+        recommendedQuantity: item.allocatedQuantity,
+      })), budgetKrw).spentBudgetKrw
+    const allocation = {
+      ...baselineAllocation,
+      items: scaledItems,
+      spentBudgetKrw,
+      remainingBudgetKrw: budgetKrw === null ? null : Math.max(0, budgetKrw - spentBudgetKrw),
+    }
+    const baselineQuantityBySku = new Map(baselineAllocation.items.map((item) => [item.sku, item.allocatedQuantity]))
     const allocatedQuantityBySku = new Map(
       allocation.items.map((item) => [item.row.sku, item.allocatedQuantity]),
     )
@@ -1100,7 +1108,7 @@ async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput)
       }))
       .filter((item) => (
         autoReviewRowBySku.has(item.row.sku)
-        || allocatedQuantityBySku.has(item.row.sku)
+        || baselineQuantityBySku.has(item.row.sku)
         || item.domesticStockout !== null
         || item.domesticInboundCoversTarget
         || item.moqStockReview?.deferred
@@ -1112,6 +1120,9 @@ async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput)
       .map((item) => ({
         ...item,
         allocatedQuantity: allocatedQuantityBySku.get(item.row.sku) ?? 0,
+        ...(quantityPercent === 100 ? {} : {
+          quantityAdjustment: { percent: quantityPercent, baselineQuantity: baselineQuantityBySku.get(item.sku) ?? 0 },
+        }),
       }))
 
     if (input.previewOutbound) {
@@ -1258,6 +1269,10 @@ async function runPurchaseRecommendations(input: PurchaseRecommendationRunInput)
           optionName: item.row.optionName,
           recommendedQuantity: item.recommendedQuantity,
           allocatedQuantity: allocatedQuantityBySku.get(item.row.sku) ?? 0,
+          ...(quantityPercent === 100 ? {} : {
+            budgetAllocatedQuantity: baselineQuantityBySku.get(item.sku) ?? 0,
+            quantityPercent,
+          }),
           availableStock: item.row.availableStock,
           pipelineQuantity: item.pipelineQuantity,
           targetStockQuantity: item.calculation.targetStockQuantity,
@@ -1399,6 +1414,7 @@ function buildAutoRecommendationRawData(input: {
     purchaseRoundingUnit: number
     purchaseMinimumAdjustedQuantity: number
     allocatedQuantity: number
+    quantityAdjustment?: { percent: number; baselineQuantity: number }
     domesticStockout: ReturnType<typeof calculateDomesticStockout>
     domesticInboundQuantity: number
     domesticInboundCoversTarget: boolean
@@ -1479,6 +1495,7 @@ function buildAutoRecommendationRawData(input: {
     purchaseMinimumAdjustedQuantity: input.item.purchaseMinimumAdjustedQuantity,
     spikeGuardAdjustedToMinimum: input.item.calculation.spikeGuardAdjustedToMinimum,
     allocatedQuantity: input.item.allocatedQuantity,
+    ...(input.item.quantityAdjustment ? { quantityAdjustment: input.item.quantityAdjustment } : {}),
     unitCostYuan: input.item.unitCostYuan,
     unitCostKrw: input.item.unitCostKrw,
     stockCoverageMonths: input.item.calculation.stockCoverageMonths,

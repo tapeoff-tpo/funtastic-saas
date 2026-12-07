@@ -13,6 +13,7 @@ import type { ProductImageResult } from '@/lib/purchasing/product-image-catalogu
 import { calculatePurchaseCosts } from '@/lib/purchasing/purchase-costs'
 import { getDomesticInboundScheduleLabel, getDomesticStockoutDays, getRecommendationBasis } from '@/lib/purchasing/recommendation-basis'
 import { PurchaseReviewAmount, PurchaseReviewHistorySummary, PurchaseReviewPriority, PurchaseReviewReason, PurchaseReviewSalesHistory } from './purchase-review-display'
+import { PurchaseQuantityEstimate, PurchaseQuantityPreviewProvider } from './purchase-quantity-preview'
 import { isPurchaseDelayTrackingDate } from '@/lib/purchasing/purchase-delay'
 import { cleanupExpiredCompletedOutboundItems } from '@/lib/purchasing/reflected-outbound-items'
 import {
@@ -563,8 +564,11 @@ export async function PurchasingOrdersView({
   const selectionScope = reviewSelection
     ? createHash('sha256').update(JSON.stringify([search, selectedReviewStatuses, reviewSelection.rows])).digest('hex')
     : undefined
+  const quantityPreviewCandidates = 'quantityPreviewCandidates' in purchaseRequestResult
+    ? purchaseRequestResult.quantityPreviewCandidates
+    : []
 
-  return (
+  const content = (
       <PurchaseBulkSelectionProvider
         key={selectionScope}
         ids={selectableIds}
@@ -1034,6 +1038,9 @@ export async function PurchasingOrdersView({
                         ) : (
                           <span className="inline-flex h-7 min-w-16 items-center justify-center text-xs text-muted-foreground">0</span>
                         )}
+                        {isPurchaseReviewList && item.rawData.source === 'auto_purchase_recommendation' && (
+                          <div className="mt-0.5 text-xs"><PurchaseQuantityEstimate sku={item.sku} /></div>
+                        )}
                         {(item.status === 'outbound_requested' || item.status === 'completed')
                           && cumulativeOutboundQuantity !== null ? (
                             <div className="mt-1 whitespace-nowrap text-[11px] text-muted-foreground">
@@ -1214,6 +1221,9 @@ export async function PurchasingOrdersView({
         </PurchaseColumns>
       </PurchaseBulkSelectionProvider>
   )
+  return showRecommendationGenerator
+    ? <PurchaseQuantityPreviewProvider candidates={quantityPreviewCandidates}>{content}</PurchaseQuantityPreviewProvider>
+    : content
 }
 
 function PurchaseTablePagination({

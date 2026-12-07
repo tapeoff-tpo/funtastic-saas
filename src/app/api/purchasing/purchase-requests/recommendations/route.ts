@@ -13,6 +13,7 @@ export const maxDuration = 300
 const bodySchema = z.object({
   targetStockMonths: z.coerce.number().min(0.1).max(12).default(1.2),
   budgetKrw: z.coerce.number().positive().max(10_000_000_000).nullable().optional(),
+  quantityPercent: z.number().int().min(1).max(100).default(100),
 })
 
 export async function POST(request: NextRequest) {
@@ -22,7 +23,11 @@ export async function POST(request: NextRequest) {
 
   const body = bodySchema.safeParse(await request.json().catch(() => ({})))
   if (!body.success) {
-    return NextResponse.json({ error: '목표 보유개월은 0.1~12 사이로 입력해주세요.' }, { status: 400 })
+    const field = body.error.issues[0]?.path[0]
+    const error = field === 'quantityPercent' ? '발주 추천 비율은 1~100% 사이로 입력해주세요.'
+      : field === 'budgetKrw' ? '구매예산은 1원~100억원 사이로 입력해주세요.'
+      : '목표 보유개월은 0.1~12 사이로 입력해주세요.'
+    return NextResponse.json({ error }, { status: 400 })
   }
 
   const workspaceUserId = await getWorkspaceUserId(user.id)
@@ -59,6 +64,7 @@ export async function POST(request: NextRequest) {
           requestedByUserId,
           targetStockMonths,
           budgetKrw,
+          quantityPercent: body.data.quantityPercent,
         })
         revalidatePath('/purchasing/purchases')
         await db
@@ -91,6 +97,7 @@ export async function POST(request: NextRequest) {
       jobId: job.id,
       targetStockMonths,
       budgetKrw,
+      quantityPercent: body.data.quantityPercent,
     })
   } catch (error) {
     if (jobId) {

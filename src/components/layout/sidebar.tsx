@@ -1,7 +1,6 @@
 'use client'
 
 import Link from 'next/link'
-import { useIntentPrefetch } from './use-intent-prefetch'
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { usePathname } from 'next/navigation'
 import {
@@ -260,7 +259,6 @@ const sectionPosition = (section: NavSection): MenuPosition => ({
 
 export function Sidebar({ onCollapse, onNavigate, mobile = false }: SidebarProps = {}) {
   const pathname = usePathname()
-  const intent = useIntentPrefetch()
   const { favorites, toggleFavorite, isFavorite } = useNavState()
   const access = useMenuAccess()
   const [orderedSections, setOrderedSections] = useState<NavSection[]>(navSections)
@@ -395,7 +393,6 @@ export function Sidebar({ onCollapse, onNavigate, mobile = false }: SidebarProps
         draggable={!saving}
         onDragStart={(event) => {
           dragged.current = position
-          intent.cancel()
           event.dataTransfer.effectAllowed = 'move'
           event.dataTransfer.setData('text/plain', menuPositionKey(position))
         }}
@@ -444,12 +441,6 @@ export function Sidebar({ onCollapse, onNavigate, mobile = false }: SidebarProps
           draggable={false}
           prefetch={false}
           onClick={() => onNavigate?.()}
-          onMouseEnter={() => intent.prepare(item.href)}
-          onFocus={() => intent.prepare(item.href)}
-          onMouseLeave={intent.cancel}
-          onBlur={intent.cancel}
-          onTouchEnd={intent.cancel}
-          onTouchStart={() => intent.prepare(item.href)}
           className={`flex min-w-0 flex-1 items-center font-medium ${
             mobile
               ? 'min-h-11 gap-3 px-3 py-2 text-sm'

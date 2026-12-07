@@ -1,7 +1,6 @@
 'use client'
 
 import Link from 'next/link'
-import { useIntentPrefetch } from './layout/use-intent-prefetch'
 import { usePathname } from 'next/navigation'
 
 const RELATED_WORK = [
@@ -20,7 +19,6 @@ const RELATED_WORK = [
 
 export function ProductFlowNav() {
   const pathname = usePathname()
-  const intent = useIntentPrefetch()
 
   return (
     <nav
@@ -34,10 +32,6 @@ export function ProductFlowNav() {
             <Link
               href={stage.href}
               prefetch={false}
-              onMouseEnter={() => intent.prepare(stage.href)}
-              onFocus={() => intent.prepare(stage.href)}
-              onMouseLeave={intent.cancel}
-              onBlur={intent.cancel}
               className={`block shrink-0 whitespace-nowrap rounded px-2 py-1 text-xs font-medium transition-colors ${
                 pathname === stage.href ? 'bg-foreground text-background' : 'text-muted-foreground hover:bg-muted hover:text-foreground'
               }`}

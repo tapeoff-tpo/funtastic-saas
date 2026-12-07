@@ -26,17 +26,13 @@ describe('Sidebar navigation prefetch', () => {
   beforeEach(() => { prefetch.mockReset(); vi.useFakeTimers() })
   afterEach(() => vi.useRealTimers())
 
-  it('waits for intent and warms again after expiry', () => {
+  it('does not prefetch a route when the link stays hovered or focused', () => {
     render(<Sidebar />)
     const link = screen.getByRole('link', { name: '대시보드' })
-    fireEvent.mouseEnter(link); fireEvent.focus(link)
-    expect(prefetch).not.toHaveBeenCalled()
-    act(() => vi.advanceTimersByTime(120))
-    expect(prefetch).toHaveBeenCalledExactlyOnceWith('/analytics/overview')
-    act(() => vi.advanceTimersByTime(15_000))
     fireEvent.mouseEnter(link)
-    act(() => vi.advanceTimersByTime(120))
-    expect(prefetch).toHaveBeenCalledTimes(2)
+    fireEvent.focus(link)
+    act(() => vi.advanceTimersByTime(15_000))
+    expect(prefetch).not.toHaveBeenCalled()
   })
 
   it('does not load routes when the pointer briefly crosses them', () => {

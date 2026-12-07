@@ -1,3 +1,6 @@
+import { getUserMenuAccess } from '@/lib/auth/menu-access'
+import { canAccessPage } from '@/lib/auth/menu-permissions'
+import { HistoricalTradeLink, HistoricalTradeRounds } from '../historical-trade-rounds'
 import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { getCurrentUser } from '@/lib/auth/current-user'
@@ -15,6 +18,11 @@ export default async function ImportDocumentsPage({
   const user = await getCurrentUser()
   if (!user) return null
   const [params, workspaceUserId] = await Promise.all([searchParams, getWorkspaceUserId(user.id)])
+  if (typeof params.history === 'string') {
+    const access = await getUserMenuAccess(user.id, user)
+    if (!access || !canAccessPage(access, '/purchasing/import-documents')) return null
+    return <HistoricalTradeRounds page="import-documents" userId={workspaceUserId} selection={params.history} />
+  }
   if (params.document === 'board') {
     const post = typeof params.post === 'string' ? '?post=' + encodeURIComponent(params.post) : ''
     redirect('/purchasing/inbound-board' + post)
@@ -24,7 +32,7 @@ export default async function ImportDocumentsPage({
   const selected = shipments.find((shipment) => shipment.id === selectedId)
 
   return <div className="min-w-0 space-y-4">
-    <h1 className="text-2xl font-semibold">무역서류</h1>
+    <div className="flex items-center justify-between"><h1 className="text-2xl font-semibold">무역서류</h1><HistoricalTradeLink page="import-documents" /></div>
     <ImportDocumentsWorkspace
       key={selected?.id ?? 'none'}
       selectedShipmentId={selected?.id ?? ''}

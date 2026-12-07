@@ -1,3 +1,6 @@
+import { getUserMenuAccess } from '@/lib/auth/menu-access'
+import { canAccessPage } from '@/lib/auth/menu-permissions'
+import { HistoricalTradeLink, HistoricalTradeRounds } from '../historical-trade-rounds'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
@@ -17,6 +20,11 @@ export default async function ShipmentCostsPage({
   const user = await getCurrentUser()
   if (!user) return null
   const [params, workspaceUserId] = await Promise.all([searchParams, getWorkspaceUserId(user.id)])
+  if (typeof params.history === 'string') {
+    const access = await getUserMenuAccess(user.id, user)
+    if (!access || !canAccessPage(access, '/purchasing/shipment-costs')) return null
+    return <HistoricalTradeRounds page="shipment-costs" userId={workspaceUserId} selection={params.history} />
+  }
   const shipments = await listChinaOutboundShipments(workspaceUserId)
   const selectedId = Array.isArray(params.shipment) ? params.shipment[0] : params.shipment
   const selected = shipments.find((shipment) => shipment.id === selectedId)
@@ -29,7 +37,7 @@ export default async function ShipmentCostsPage({
   }
 
   return <div className="min-w-0 space-y-4">
-    <h1 className="text-2xl font-semibold">원가계산</h1>
+    <div className="flex items-center justify-between"><h1 className="text-2xl font-semibold">원가계산</h1><HistoricalTradeLink page="shipment-costs" /></div>
     {selected ? <>
       <Link href="/purchasing/shipment-costs" className="inline-flex text-sm underline">출고 목록으로</Link>
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-background p-4">

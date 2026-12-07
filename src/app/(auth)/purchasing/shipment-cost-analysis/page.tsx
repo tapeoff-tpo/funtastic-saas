@@ -1,3 +1,4 @@
+import { HistoricalTradeLink, HistoricalTradeRounds } from '../historical-trade-rounds'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { getCurrentUser } from '@/lib/auth/current-user'
@@ -25,6 +26,7 @@ export default async function ShipmentCostAnalysisPage({
   const access = await getUserMenuAccess(user.id, user)
   if (!access || !canAccessPage(access, path)) return null
   const [params, workspaceId] = await Promise.all([searchParams, getWorkspaceUserId(user.id)])
+  if (typeof params.history === 'string') return <HistoricalTradeRounds page="shipment-cost-analysis" userId={workspaceId} selection={params.history} />
   const [shipments, confirmedIds] = await Promise.all([
     listChinaOutboundShipments(workspaceId),
     listConfirmedShipmentCostIds(workspaceId),
@@ -36,7 +38,7 @@ export default async function ShipmentCostAnalysisPage({
   const confirmed = selected ? await getConfirmedShipmentCost(workspaceId, selected.id) : null
 
   return <div className="min-w-0 space-y-4">
-    <h1 className="text-2xl font-semibold">원가분석</h1>
+    <div className="flex items-center justify-between"><h1 className="text-2xl font-semibold">원가분석</h1><HistoricalTradeLink page="shipment-cost-analysis" /></div>
     {selected && confirmed ? <>
       <Link href={path} className="text-sm underline">확정 회차 목록으로</Link>
       <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4">

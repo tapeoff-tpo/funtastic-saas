@@ -8,8 +8,8 @@ BEGIN
       ADD COLUMN read_only_menus text[] NOT NULL DEFAULT ARRAY[]::text[];
 
     UPDATE public.user_menu_permissions
-    SET allowed_menus = array_append(allowed_menus, '/purchasing/inbound-board')
-    WHERE '/purchasing/import-documents' = ANY (allowed_menus)
-      AND NOT ('/purchasing/inbound-board' = ANY (allowed_menus));
+    SET allowed_menus = allowed_menus || jsonb_build_array('/purchasing/inbound-board'::text)
+    WHERE allowed_menus ? '/purchasing/import-documents'
+      AND NOT (allowed_menus ? '/purchasing/inbound-board');
   END IF;
 END $$;

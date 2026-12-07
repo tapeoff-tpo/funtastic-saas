@@ -1634,6 +1634,7 @@ export async function getPurchaseReviewList(input: {
     total,
     costTotals: summarizePurchaseCosts(costRows, input.exchangeRateKrw),
     missingCostItems,
+    selectableReviewIds: [...new Set(reviewRows.flatMap((row) => row.id ? [row.id] : []))].sort(),
     reviewStatusCounts: {
       review: baseRows.filter((row) => row.reviewStatus === 'review').length,
       not_required: baseRows.filter((row) => row.reviewStatus === 'not_required').length,

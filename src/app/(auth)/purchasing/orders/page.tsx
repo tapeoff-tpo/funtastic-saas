@@ -72,6 +72,7 @@ import {
   PurchaseRequestExcelActions,
   PurchaseReviewStatusFilter,
   PurchaseRowCheckbox,
+  PurchaseSelectAllPagesButton,
   PurchaseSelectAllButton,
   PurchaseSelectAllCheckbox,
   PurchaseStatusButton,
@@ -555,11 +556,15 @@ export async function PurchasingOrdersView({
   ) : null
 
   const selectableIds = items.flatMap((item) => item.id ? [item.id] : [])
+  const selectableReviewIds = !stockoutOnly && 'selectableReviewIds' in purchaseRequestResult
+    ? purchaseRequestResult.selectableReviewIds
+    : undefined
 
   return (
       <PurchaseBulkSelectionProvider
-        key={isPurchaseReviewList ? selectableIds.join(',') : undefined}
+        key={selectableReviewIds ? JSON.stringify([search, selectedReviewStatuses, selectableReviewIds]) : undefined}
         ids={selectableIds}
+        allPageIds={selectableReviewIds}
         nextStatus={nextStatus}
       >
         <PurchaseColumns scope={`${user.id}:${basePath}:${status}`} columns={columns}>
@@ -751,7 +756,12 @@ export async function PurchasingOrdersView({
               placement="top"
               listLabel={isMainOrders ? listLabel : undefined}
               searchControls={isMainOrders ? searchControls : undefined}
-              selectionControl={isPurchaseReviewList ? <PurchaseSelectAllButton /> : undefined}
+              selectionControl={isPurchaseReviewList ? (
+                <>
+                  <PurchaseSelectAllButton />
+                  <PurchaseSelectAllPagesButton />
+                </>
+              ) : undefined}
               basePath={basePath}
               status={selectedStatus}
               arrivalWarehouse={arrivalWarehouse}

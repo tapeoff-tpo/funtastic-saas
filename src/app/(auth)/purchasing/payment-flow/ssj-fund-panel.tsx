@@ -7,6 +7,7 @@ import { calculateAppliedPurchaseExchangeRateKrw } from '@/lib/purchasing/purcha
 import type { SsjFundData } from '@/lib/purchasing/ssj-fund'
 import { calculateSsjDirectDeposit, calculateSsjRemittance, splitSsjDirectDeposit } from '@/lib/purchasing/ssj-remittance'
 import { deleteSsjFundEvent, recheckSsjFundDebits, saveSsjFundEvent } from './ssj-fund-actions'
+import { PurchaseExchangeRate } from './purchase-exchange-rate'
 
 const yuan = (cents: number) => (cents / 100).toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' 元'
 const dateTime = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' })
@@ -235,6 +236,7 @@ export function SsjFundPanel({ data, rate, canManage }: {
       {data.unknownDebits > 0 && <p role="status" className="text-sm">
         금액을 확인할 수 없는 구매 차감 {data.unknownDebits}건은 잔액과 송금 필요 금액 계산에서 제외했어요.
       </p>}
+      <PurchaseExchangeRate reference={rate} />
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="space-y-3 rounded-lg border p-4">
           <h2 className="text-base font-medium">SSJ 선충전·송금 기록</h2>

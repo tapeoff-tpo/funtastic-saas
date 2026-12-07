@@ -23,7 +23,7 @@ export default async function PurchasePaymentFlowPage() {
 
   const [workspaceUserId, exchangeRateReference] = await Promise.all([
     getWorkspaceUserId(user.id),
-    getLatestCnyKrwReferenceRate(),
+    getLatestCnyKrwReferenceRate({ fresh: true }),
   ])
   await ensurePurchaseFundDebitBackfill({
     userId: workspaceUserId,
@@ -50,11 +50,10 @@ export default async function PurchasePaymentFlowPage() {
         </Link>
       </header>
 
-      <PurchaseFundLedgerPanel data={fundLedger} exchangeRateReference={exchangeRateReference} agencyOnly />
       <SsjFundPanel data={ssjFund} rate={exchangeRateReference} canManage={Boolean(access?.superAdmin)} />
       <details className="space-y-3 rounded-lg border p-4">
         <summary className="cursor-pointer text-sm font-medium">기존 발주 차감·입금 장부</summary>
-      <PurchaseFundLedgerPanel data={fundLedger} exchangeRateReference={exchangeRateReference} canCancelUnpurchased={Boolean(access?.superAdmin)} />
+        <PurchaseFundLedgerPanel data={fundLedger} canCancelUnpurchased={Boolean(access?.superAdmin)} />
       </details>
     </div>
   )

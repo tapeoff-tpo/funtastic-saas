@@ -72,6 +72,7 @@ import {
   PurchaseRequestExcelActions,
   PurchaseReviewStatusFilter,
   PurchaseRowCheckbox,
+  PurchaseSelectAllButton,
   PurchaseSelectAllCheckbox,
   PurchaseStatusButton,
 } from './purchase-request-actions'
@@ -553,8 +554,14 @@ export async function PurchasingOrdersView({
     </nav>
   ) : null
 
+  const selectableIds = items.flatMap((item) => item.id ? [item.id] : [])
+
   return (
-      <PurchaseBulkSelectionProvider ids={items.flatMap((item) => item.id ? [item.id] : [])} nextStatus={nextStatus}>
+      <PurchaseBulkSelectionProvider
+        key={isPurchaseReviewList ? selectableIds.join(',') : undefined}
+        ids={selectableIds}
+        nextStatus={nextStatus}
+      >
         <PurchaseColumns scope={`${user.id}:${basePath}:${status}`} columns={columns}>
     <div className="min-w-0 space-y-4">
       <PurchaseOrderRetentionCleanup />
@@ -744,6 +751,7 @@ export async function PurchasingOrdersView({
               placement="top"
               listLabel={isMainOrders ? listLabel : undefined}
               searchControls={isMainOrders ? searchControls : undefined}
+              selectionControl={isPurchaseReviewList ? <PurchaseSelectAllButton /> : undefined}
               basePath={basePath}
               status={selectedStatus}
               arrivalWarehouse={arrivalWarehouse}
@@ -1197,6 +1205,7 @@ function PurchaseTablePagination({
   placement,
   listLabel,
   searchControls,
+  selectionControl,
   basePath,
   status,
   arrivalWarehouse,
@@ -1215,6 +1224,7 @@ function PurchaseTablePagination({
   placement: 'top' | 'bottom'
   listLabel?: string
   searchControls?: ReactNode
+  selectionControl?: ReactNode
   basePath: string
   arrivalWarehouse?: PurchaseArrivalWarehouse
   status: PurchaseRequestStatus | undefined
@@ -1245,6 +1255,7 @@ function PurchaseTablePagination({
         {searchControls}
       </div>
       <div className="flex w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end md:w-auto md:flex-nowrap">
+        {selectionControl}
         <PurchasePaginationControls
           key={`${placement}-${page}-${pageSize}`}
           basePath={basePath}

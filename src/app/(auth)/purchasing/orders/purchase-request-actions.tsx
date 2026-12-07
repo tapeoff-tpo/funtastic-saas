@@ -194,6 +194,7 @@ const PURCHASE_REVIEW_STATUS_OPTIONS: Array<{ value: PurchaseReviewListStatus; l
 type BulkSelectionContextValue = {
   ids: string[]
   selectedIds: Set<string>
+  allSelected: boolean
   nextStatus: PurchaseRequestStatus | null
   toggle: (id: string) => void
   toggleAll: () => void
@@ -238,6 +239,7 @@ export function PurchaseBulkSelectionProvider({
     <BulkSelectionContext.Provider value={{
       ids,
       selectedIds,
+      allSelected: ids.length > 0 && ids.every((id) => selectedIds.has(id)),
       nextStatus,
       toggle,
       toggleAll,
@@ -250,7 +252,7 @@ export function PurchaseBulkSelectionProvider({
 
 export function PurchaseSelectAllCheckbox() {
   const context = useBulkSelection()
-  const checked = context.ids.length > 0 && context.ids.every((id) => context.selectedIds.has(id))
+  const checked = context.allSelected
   const indeterminate = context.selectedIds.size > 0 && !checked
 
   return (
@@ -264,6 +266,16 @@ export function PurchaseSelectAllCheckbox() {
       onChange={context.toggleAll}
       className="h-4 w-4"
     />
+  )
+}
+
+export function PurchaseSelectAllButton() {
+  const { ids, allSelected, toggleAll } = useBulkSelection()
+
+  return (
+    <Button type="button" variant="outline" size="sm" disabled={ids.length === 0} onClick={toggleAll}>
+      {allSelected ? '전체 선택 해제' : '현재 페이지 전체 선택'}
+    </Button>
   )
 }
 

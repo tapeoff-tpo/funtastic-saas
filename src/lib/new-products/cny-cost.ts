@@ -19,10 +19,12 @@ export function calculateCnyCostKrw(input: {
   return Math.round((chinaUnitPriceCny + unitShippingCny) * exchangeRateKrw)
 }
 
-export async function getLatestCnyKrwReferenceRate(): Promise<CnyKrwReferenceRate> {
+export async function getLatestCnyKrwReferenceRate(
+  { fresh = false }: { fresh?: boolean } = {},
+): Promise<CnyKrwReferenceRate> {
   try {
     const response = await fetch('https://api.frankfurter.dev/v1/latest?base=CNY&symbols=KRW', {
-      next: { revalidate: 60 * 60 },
+      ...(fresh ? { cache: 'no-store' } : { next: { revalidate: 60 * 60 } }),
       signal: AbortSignal.timeout(2_500),
     })
     if (!response.ok) throw new Error(`환율 조회 실패 (${response.status})`)

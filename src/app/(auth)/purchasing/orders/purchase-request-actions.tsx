@@ -4,6 +4,7 @@ import {
   createContext,
   useEffect,
   useContext,
+  useMemo,
   useRef,
   useState,
   useTransition,
@@ -193,10 +194,14 @@ const PURCHASE_REVIEW_STATUS_OPTIONS: Array<{ value: PurchaseReviewListStatus; l
 
 type BulkSelectionContextValue = {
   ids: string[]
+  allPageIds?: readonly string[]
   selectedIds: Set<string>
+  selectedKeys: Set<string>
+  allSelected: boolean
   nextStatus: PurchaseRequestStatus | null
   toggle: (id: string) => void
   toggleAll: () => void
+  selectAllPages: () => void
   clear: () => void
 }
 
@@ -204,17 +209,30 @@ const BulkSelectionContext = createContext<BulkSelectionContextValue | null>(nul
 
 export function PurchaseBulkSelectionProvider({
   ids,
+  reviewRows,
   nextStatus,
   children,
 }: {
   ids: string[]
+  reviewRows?: readonly { key: string; requestId: string | null }[]
   nextStatus: PurchaseRequestStatus | null
   children: ReactNode
 }) {
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set())
+  const reviewRequestIds = useMemo(
+    () => reviewRows && new Map(reviewRows.map(({ key, requestId }) => [key, requestId])),
+    [reviewRows],
+  )
+  const allPageIds = useMemo(() => reviewRequestIds && [...reviewRequestIds.keys()], [reviewRequestIds])
+  const selectedIds = reviewRequestIds
+    ? new Set([...selectedKeys].flatMap((key) => {
+      const requestId = reviewRequestIds.get(key)
+      return requestId ? [requestId] : []
+    }))
+    : selectedKeys
 
   function toggle(id: string) {
-    setSelectedIds((current) => {
+    setSelectedKeys((current) => {
       const next = new Set(current)
       if (next.has(id)) next.delete(id)
       else next.add(id)
@@ -223,24 +241,38 @@ export function PurchaseBulkSelectionProvider({
   }
 
   function toggleAll() {
-    setSelectedIds((current) => (
-      ids.length > 0 && ids.every((id) => current.has(id))
-        ? new Set()
-        : new Set(ids)
-    ))
+    setSelectedKeys((current) => {
+      if (!allPageIds) return ids.length > 0 && ids.every((id) => current.has(id)) ? new Set() : new Set(ids)
+
+      const next = new Set(current)
+      if (ids.every((id) => current.has(id))) {
+        for (const id of ids) next.delete(id)
+      } else {
+        for (const id of ids) next.add(id)
+      }
+      return next
+    })
+  }
+
+  function selectAllPages() {
+    setSelectedKeys(new Set(allPageIds))
   }
 
   function clear() {
-    setSelectedIds(new Set())
+    setSelectedKeys(new Set())
   }
 
   return (
     <BulkSelectionContext.Provider value={{
       ids,
+      allPageIds,
       selectedIds,
+      selectedKeys,
+      allSelected: ids.length > 0 && ids.every((id) => selectedKeys.has(id)),
       nextStatus,
       toggle,
       toggleAll,
+      selectAllPages,
       clear,
     }}>
       {children}
@@ -250,8 +282,8 @@ export function PurchaseBulkSelectionProvider({
 
 export function PurchaseSelectAllCheckbox() {
   const context = useBulkSelection()
-  const checked = context.ids.length > 0 && context.ids.every((id) => context.selectedIds.has(id))
-  const indeterminate = context.selectedIds.size > 0 && !checked
+  const checked = context.allSelected
+  const indeterminate = !checked && context.ids.some((id) => context.selectedKeys.has(id))
 
   return (
     <input
@@ -267,6 +299,40 @@ export function PurchaseSelectAllCheckbox() {
   )
 }
 
+export function PurchaseSelectAllButton() {
+  const { ids, allPageIds, allSelected, toggleAll } = useBulkSelection()
+  const clearLabel = allPageIds ? '현재 페이지 선택 해제' : '전체 선택 해제'
+
+  return (
+    <Button type="button" variant="outline" size="sm" disabled={ids.length === 0} onClick={toggleAll}>
+      {allSelected ? clearLabel : '현재 페이지 전체 선택'}
+    </Button>
+  )
+}
+
+export function PurchaseSelectAllPagesButton() {
+  const { allPageIds, selectedKeys, selectedIds, selectAllPages, clear } = useBulkSelection()
+  const allPagesSelected = Boolean(allPageIds?.length && allPageIds.every((id) => selectedKeys.has(id)))
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button type="button" variant="outline" size="sm" disabled={!allPageIds?.length || allPagesSelected}
+        onClick={selectAllPages}>
+        모든 페이지 전체 선택
+      </Button>
+      {selectedKeys.size > 0 && (
+        <>
+          <span aria-live="polite" className="whitespace-nowrap text-xs text-muted-foreground">
+            {selectedKeys.size.toLocaleString('ko-KR')}건 선택
+            {selectedIds.size < selectedKeys.size && ` · 발주요청 대상 ${selectedIds.size.toLocaleString('ko-KR')}건`}
+          </span>
+          <Button type="button" variant="ghost" size="sm" onClick={clear}>전체 선택 해제</Button>
+        </>
+      )}
+    </div>
+  )
+}
+
 export function PurchaseRowCheckbox({ id }: { id: string }) {
   const context = useBulkSelection()
 
@@ -274,7 +340,7 @@ export function PurchaseRowCheckbox({ id }: { id: string }) {
     <input
       type="checkbox"
       aria-label="발주 항목 선택"
-      checked={context.selectedIds.has(id)}
+      checked={context.selectedKeys.has(id)}
       onChange={() => context.toggle(id)}
       className="h-4 w-4"
     />
@@ -293,23 +359,31 @@ export function PurchaseBulkStatusButton() {
   function moveSelected() {
     const ids = Array.from(context.selectedIds)
     if (ids.length === 0) return
+    if (context.allPageIds && [...context.selectedKeys].some((key) => !context.ids.includes(key))
+      && !window.confirm(`다른 페이지의 항목을 포함해 발주요청 대상 ${ids.length.toLocaleString('ko-KR')}건을 이동할까요?`)) return
     setMessage(null)
 
     startTransition(async () => {
-      const response = await fetch('/api/purchasing/purchase-requests/status', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids, status: context.nextStatus }),
-      })
-      const body = await response.json().catch(() => ({}))
-      if (!response.ok || (Array.isArray(body.failed) && body.failed.length > 0)) {
-        setMessage(body.error ?? '선택 항목 이동에 실패했습니다.')
-        router.refresh()
-        return
+      let updated = 0
+      for (let offset = 0; offset < ids.length; offset += 200) {
+        try {
+          const response = await fetch('/api/purchasing/purchase-requests/status', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ids: ids.slice(offset, offset + 200), status: context.nextStatus }),
+          })
+          const body = await response.json().catch(() => ({}))
+          updated += Number(body.updatedCount ?? 0)
+          if (!response.ok && !Array.isArray(body.failed)) break
+        } catch {
+          break
+        }
       }
 
-      context.clear()
-      setMessage(`${body.updatedCount.toLocaleString('ko-KR')}건 이동 완료`)
+      if (updated === ids.length) context.clear()
+      setMessage(updated === ids.length
+        ? `${updated.toLocaleString('ko-KR')}건 이동 완료`
+        : `${updated.toLocaleString('ko-KR')}건 이동 완료 · ${(ids.length - updated).toLocaleString('ko-KR')}건 미완료`)
       router.refresh()
     })
   }

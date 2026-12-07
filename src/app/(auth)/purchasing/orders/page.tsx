@@ -1,6 +1,7 @@
 ﻿import Link from 'next/link'
 import type { Metadata } from 'next'
 import type { ReactNode } from 'react'
+import { createHash } from 'node:crypto'
 import { ExternalLink, Eye, EyeOff } from 'lucide-react'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserAuthorization } from '@/lib/auth/menu-access'
@@ -72,6 +73,8 @@ import {
   PurchaseRequestExcelActions,
   PurchaseReviewStatusFilter,
   PurchaseRowCheckbox,
+  PurchaseSelectAllPagesButton,
+  PurchaseSelectAllButton,
   PurchaseSelectAllCheckbox,
   PurchaseStatusButton,
 } from './purchase-request-actions'
@@ -553,8 +556,21 @@ export async function PurchasingOrdersView({
     </nav>
   ) : null
 
+  const reviewSelection = !stockoutOnly && 'reviewSelection' in purchaseRequestResult
+    ? purchaseRequestResult.reviewSelection
+    : undefined
+  const selectableIds = reviewSelection?.pageKeys ?? items.flatMap((item) => item.id ? [item.id] : [])
+  const selectionScope = reviewSelection
+    ? createHash('sha256').update(JSON.stringify([search, selectedReviewStatuses, reviewSelection.rows])).digest('hex')
+    : undefined
+
   return (
-      <PurchaseBulkSelectionProvider ids={items.flatMap((item) => item.id ? [item.id] : [])} nextStatus={nextStatus}>
+      <PurchaseBulkSelectionProvider
+        key={selectionScope}
+        ids={selectableIds}
+        reviewRows={reviewSelection?.rows}
+        nextStatus={nextStatus}
+      >
         <PurchaseColumns scope={`${user.id}:${basePath}:${status}`} columns={columns}>
     <div className="min-w-0 space-y-4">
       <PurchaseOrderRetentionCleanup />
@@ -744,6 +760,12 @@ export async function PurchasingOrdersView({
               placement="top"
               listLabel={isMainOrders ? listLabel : undefined}
               searchControls={isMainOrders ? searchControls : undefined}
+              selectionControl={isPurchaseReviewList ? (
+                <>
+                  <PurchaseSelectAllButton />
+                  <PurchaseSelectAllPagesButton />
+                </>
+              ) : undefined}
               basePath={basePath}
               status={selectedStatus}
               arrivalWarehouse={arrivalWarehouse}
@@ -834,6 +856,7 @@ export async function PurchasingOrdersView({
                 ) : (
                   items.map((item, index) => {
                     const rowNumber = (page - 1) * pageSize + index + 1
+                    const selectionKey = reviewSelection?.pageKeys[index] ?? item.id
                     const arrivalWarehouse = purchaseArrivalWarehouseDisplay(
                       item.rawData,
                       'inboundWarehouseCode' in item ? item.inboundWarehouseCode : null,
@@ -889,11 +912,11 @@ export async function PurchasingOrdersView({
                     const priorityRank = 'purchasePriorityRank' in item ? item.purchasePriorityRank : null
                     return (
                       <tr
-                        key={item.id ?? item.sku}
+                        key={selectionKey ?? item.sku}
                         className={`border-t align-middle ${!isRequestedStatus && !isMainOrders ? '[&>td]:align-top [&>td:not([data-purchase-plan])]:pt-8' : ''} ${isOverdueRow ? 'bg-red-50/80' : ''}`}
                       >
                       <td data-purchase-column="select" className={`sticky left-0 z-10 px-3 py-2 text-center align-middle ${stickyCellClassName}`}>
-                        {item.id ? <PurchaseRowCheckbox id={item.id} /> : null}
+                        {selectionKey ? <PurchaseRowCheckbox id={selectionKey} /> : null}
                       </td>
                       <td data-purchase-column="number" className={`sticky left-12 z-10 px-3 py-2 text-center text-xs text-muted-foreground tabular-nums align-middle ${stickyCellClassName}`}>
                         {rowNumber.toLocaleString('ko-KR')}
@@ -1197,6 +1220,7 @@ function PurchaseTablePagination({
   placement,
   listLabel,
   searchControls,
+  selectionControl,
   basePath,
   status,
   arrivalWarehouse,
@@ -1215,6 +1239,7 @@ function PurchaseTablePagination({
   placement: 'top' | 'bottom'
   listLabel?: string
   searchControls?: ReactNode
+  selectionControl?: ReactNode
   basePath: string
   arrivalWarehouse?: PurchaseArrivalWarehouse
   status: PurchaseRequestStatus | undefined
@@ -1245,6 +1270,7 @@ function PurchaseTablePagination({
         {searchControls}
       </div>
       <div className="flex w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end md:w-auto md:flex-nowrap">
+        {selectionControl}
         <PurchasePaginationControls
           key={`${placement}-${page}-${pageSize}`}
           basePath={basePath}

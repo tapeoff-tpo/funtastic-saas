@@ -1535,7 +1535,7 @@ export async function getPurchaseReviewList(input: {
     requestedStatuses.includes(row.reviewStatus)
     && (!input.stockoutOnly || getDomesticStockoutDays(row.rawData) !== null)
     && matchesPurchaseReviewSearch(row, normalizedSearch)
-  ))
+  )).map((row, index) => ({ ...row, selectionKey: `${row.sku}:${index}` }))
   const sortedRows = sortPurchaseReviewListRows(filteredRows, input.stockoutOnly ? 'domesticStockout' : input.sort, input.order)
   const sortMetrics = input.stockoutOnly && input.sort === 'domesticStock'
     ? await getPurchaseReviewOperationalMetricsBySku({ userId: input.userId, skus: sortedRows.map((row) => row.sku) })
@@ -1634,6 +1634,10 @@ export async function getPurchaseReviewList(input: {
     total,
     costTotals: summarizePurchaseCosts(costRows, input.exchangeRateKrw),
     missingCostItems,
+    reviewSelection: {
+      pageKeys: pageRows.map((row) => row.selectionKey),
+      rows: filteredRows.map((row) => ({ key: row.selectionKey, requestId: row.id })),
+    },
     reviewStatusCounts: {
       review: baseRows.filter((row) => row.reviewStatus === 'review').length,
       not_required: baseRows.filter((row) => row.reviewStatus === 'not_required').length,

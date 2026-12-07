@@ -4,6 +4,7 @@ import {
   createContext,
   useEffect,
   useContext,
+  useMemo,
   useRef,
   useState,
   useTransition,
@@ -195,6 +196,7 @@ type BulkSelectionContextValue = {
   ids: string[]
   allPageIds?: readonly string[]
   selectedIds: Set<string>
+  selectedKeys: Set<string>
   allSelected: boolean
   nextStatus: PurchaseRequestStatus | null
   toggle: (id: string) => void
@@ -207,19 +209,30 @@ const BulkSelectionContext = createContext<BulkSelectionContextValue | null>(nul
 
 export function PurchaseBulkSelectionProvider({
   ids,
-  allPageIds,
+  reviewRows,
   nextStatus,
   children,
 }: {
   ids: string[]
-  allPageIds?: readonly string[]
+  reviewRows?: readonly { key: string; requestId: string | null }[]
   nextStatus: PurchaseRequestStatus | null
   children: ReactNode
 }) {
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set())
+  const reviewRequestIds = useMemo(
+    () => reviewRows && new Map(reviewRows.map(({ key, requestId }) => [key, requestId])),
+    [reviewRows],
+  )
+  const allPageIds = useMemo(() => reviewRequestIds && [...reviewRequestIds.keys()], [reviewRequestIds])
+  const selectedIds = reviewRequestIds
+    ? new Set([...selectedKeys].flatMap((key) => {
+      const requestId = reviewRequestIds.get(key)
+      return requestId ? [requestId] : []
+    }))
+    : selectedKeys
 
   function toggle(id: string) {
-    setSelectedIds((current) => {
+    setSelectedKeys((current) => {
       const next = new Set(current)
       if (next.has(id)) next.delete(id)
       else next.add(id)
@@ -228,7 +241,7 @@ export function PurchaseBulkSelectionProvider({
   }
 
   function toggleAll() {
-    setSelectedIds((current) => {
+    setSelectedKeys((current) => {
       if (!allPageIds) return ids.length > 0 && ids.every((id) => current.has(id)) ? new Set() : new Set(ids)
 
       const next = new Set(current)
@@ -242,11 +255,11 @@ export function PurchaseBulkSelectionProvider({
   }
 
   function selectAllPages() {
-    setSelectedIds(new Set(allPageIds))
+    setSelectedKeys(new Set(allPageIds))
   }
 
   function clear() {
-    setSelectedIds(new Set())
+    setSelectedKeys(new Set())
   }
 
   return (
@@ -254,7 +267,8 @@ export function PurchaseBulkSelectionProvider({
       ids,
       allPageIds,
       selectedIds,
-      allSelected: ids.length > 0 && ids.every((id) => selectedIds.has(id)),
+      selectedKeys,
+      allSelected: ids.length > 0 && ids.every((id) => selectedKeys.has(id)),
       nextStatus,
       toggle,
       toggleAll,
@@ -269,7 +283,7 @@ export function PurchaseBulkSelectionProvider({
 export function PurchaseSelectAllCheckbox() {
   const context = useBulkSelection()
   const checked = context.allSelected
-  const indeterminate = !checked && context.ids.some((id) => context.selectedIds.has(id))
+  const indeterminate = !checked && context.ids.some((id) => context.selectedKeys.has(id))
 
   return (
     <input
@@ -297,8 +311,8 @@ export function PurchaseSelectAllButton() {
 }
 
 export function PurchaseSelectAllPagesButton() {
-  const { allPageIds, selectedIds, selectAllPages, clear } = useBulkSelection()
-  const allPagesSelected = Boolean(allPageIds?.length && allPageIds.every((id) => selectedIds.has(id)))
+  const { allPageIds, selectedKeys, selectedIds, selectAllPages, clear } = useBulkSelection()
+  const allPagesSelected = Boolean(allPageIds?.length && allPageIds.every((id) => selectedKeys.has(id)))
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -306,10 +320,11 @@ export function PurchaseSelectAllPagesButton() {
         onClick={selectAllPages}>
         모든 페이지 전체 선택
       </Button>
-      {selectedIds.size > 0 && (
+      {selectedKeys.size > 0 && (
         <>
           <span aria-live="polite" className="whitespace-nowrap text-xs text-muted-foreground">
-            {selectedIds.size.toLocaleString('ko-KR')}건 선택
+            {selectedKeys.size.toLocaleString('ko-KR')}건 선택
+            {selectedIds.size < selectedKeys.size && ` · 발주요청 대상 ${selectedIds.size.toLocaleString('ko-KR')}건`}
           </span>
           <Button type="button" variant="ghost" size="sm" onClick={clear}>전체 선택 해제</Button>
         </>
@@ -325,7 +340,7 @@ export function PurchaseRowCheckbox({ id }: { id: string }) {
     <input
       type="checkbox"
       aria-label="발주 항목 선택"
-      checked={context.selectedIds.has(id)}
+      checked={context.selectedKeys.has(id)}
       onChange={() => context.toggle(id)}
       className="h-4 w-4"
     />
@@ -344,8 +359,8 @@ export function PurchaseBulkStatusButton() {
   function moveSelected() {
     const ids = Array.from(context.selectedIds)
     if (ids.length === 0) return
-    if (context.allPageIds && ids.some((id) => !context.ids.includes(id))
-      && !window.confirm(`다른 페이지의 항목을 포함해 선택한 ${ids.length.toLocaleString('ko-KR')}건을 이동할까요?`)) return
+    if (context.allPageIds && [...context.selectedKeys].some((key) => !context.ids.includes(key))
+      && !window.confirm(`다른 페이지의 항목을 포함해 발주요청 대상 ${ids.length.toLocaleString('ko-KR')}건을 이동할까요?`)) return
     setMessage(null)
 
     startTransition(async () => {

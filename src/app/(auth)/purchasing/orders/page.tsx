@@ -1,6 +1,7 @@
 ﻿import Link from 'next/link'
 import type { Metadata } from 'next'
 import type { ReactNode } from 'react'
+import { createHash } from 'node:crypto'
 import { ExternalLink, Eye, EyeOff } from 'lucide-react'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserAuthorization } from '@/lib/auth/menu-access'
@@ -555,16 +556,19 @@ export async function PurchasingOrdersView({
     </nav>
   ) : null
 
-  const selectableIds = items.flatMap((item) => item.id ? [item.id] : [])
-  const selectableReviewIds = !stockoutOnly && 'selectableReviewIds' in purchaseRequestResult
-    ? purchaseRequestResult.selectableReviewIds
+  const reviewSelection = !stockoutOnly && 'reviewSelection' in purchaseRequestResult
+    ? purchaseRequestResult.reviewSelection
+    : undefined
+  const selectableIds = reviewSelection?.pageKeys ?? items.flatMap((item) => item.id ? [item.id] : [])
+  const selectionScope = reviewSelection
+    ? createHash('sha256').update(JSON.stringify([search, selectedReviewStatuses, reviewSelection.rows])).digest('hex')
     : undefined
 
   return (
       <PurchaseBulkSelectionProvider
-        key={selectableReviewIds ? JSON.stringify([search, selectedReviewStatuses, selectableReviewIds]) : undefined}
+        key={selectionScope}
         ids={selectableIds}
-        allPageIds={selectableReviewIds}
+        reviewRows={reviewSelection?.rows}
         nextStatus={nextStatus}
       >
         <PurchaseColumns scope={`${user.id}:${basePath}:${status}`} columns={columns}>
@@ -852,6 +856,7 @@ export async function PurchasingOrdersView({
                 ) : (
                   items.map((item, index) => {
                     const rowNumber = (page - 1) * pageSize + index + 1
+                    const selectionKey = reviewSelection?.pageKeys[index] ?? item.id
                     const arrivalWarehouse = purchaseArrivalWarehouseDisplay(
                       item.rawData,
                       'inboundWarehouseCode' in item ? item.inboundWarehouseCode : null,
@@ -907,11 +912,11 @@ export async function PurchasingOrdersView({
                     const priorityRank = 'purchasePriorityRank' in item ? item.purchasePriorityRank : null
                     return (
                       <tr
-                        key={item.id ?? item.sku}
+                        key={selectionKey ?? item.sku}
                         className={`border-t align-middle ${!isRequestedStatus && !isMainOrders ? '[&>td]:align-top [&>td:not([data-purchase-plan])]:pt-8' : ''} ${isOverdueRow ? 'bg-red-50/80' : ''}`}
                       >
                       <td data-purchase-column="select" className={`sticky left-0 z-10 px-3 py-2 text-center align-middle ${stickyCellClassName}`}>
-                        {item.id ? <PurchaseRowCheckbox id={item.id} /> : null}
+                        {selectionKey ? <PurchaseRowCheckbox id={selectionKey} /> : null}
                       </td>
                       <td data-purchase-column="number" className={`sticky left-12 z-10 px-3 py-2 text-center text-xs text-muted-foreground tabular-nums align-middle ${stickyCellClassName}`}>
                         {rowNumber.toLocaleString('ko-KR')}

@@ -257,7 +257,7 @@ function parsePriceTableWorkbook(fileBuffer: ArrayBuffer): {
         sourceSheetName: sheetName,
         rowNumber: index + 1,
         productCode: pickValue(rawData, ['상품코드', '사방넷상품코드', '제품코드']),
-        productName: pickValue(rawData, ['상품명', '상품약어', '모델명']),
+        productName: getPriceTableModelName(rawData) ?? pickValue(rawData, ['상품약어', '상품명']),
         optionName: pickValue(rawData, ['옵션상세명칭', '옵션']),
         registeredProductName: pickValue(rawData, ['등록해야 할 상품명', '등록상품명']),
         rawData,
@@ -320,6 +320,14 @@ function rowToObject(headers: string[], values: Array<string | number | boolean 
     if (value && !isPriceNumberDateKey(headers[index]) && !headers[index].startsWith(REGISTRATION_EDIT_PREFIX)) rawData[headers[index]] = value
   }
   return rawData
+}
+
+export function getPriceTableModelName(rawData: Record<string, unknown>): string | null {
+  const entry = Object.entries(rawData).find(([key, value]) =>
+    /^(?:상품약어(?:\s*\[수정불가\])?\s+)?모델명$/.test(key.trim())
+      && typeof value === 'string' && value.trim(),
+  )
+  return entry ? String(entry[1]).trim() : null
 }
 
 function pickValue(rawData: Record<string, string>, candidates: string[]) {

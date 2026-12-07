@@ -7,7 +7,7 @@ import { products } from '@/lib/db/schema'
 import { Search, X } from 'lucide-react'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { formatPriceNumberDate } from '@/lib/analytics/price-number-date'
-import { listPriceTableRows } from '@/lib/analytics/price-table'
+import { getPriceTableModelName, listPriceTableRows } from '@/lib/analytics/price-table'
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
 import { canUseMenu } from '@/lib/auth/menu-permissions'
 import { getPriceRegistrationFees } from '@/lib/analytics/price-registration-fees'
@@ -119,7 +119,7 @@ export default async function PriceTablePage({
     rowNumber: row.rowNumber,
     sourceNumber: getPriceTableSourceNumber(row.sourceSheetName, row.rawData),
     productCode: row.productCode,
-    productName: row.productName,
+    productName: (row.sourceSheetName === '상품등록' ? getPriceTableModelName(row.rawData) : null) ?? row.productName,
     optionName: row.optionName,
     registeredProductName: row.registeredProductName,
     rawData: activeView === 'compare' ? {

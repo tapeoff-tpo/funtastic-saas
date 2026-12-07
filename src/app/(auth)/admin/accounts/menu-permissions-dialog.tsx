@@ -17,10 +17,7 @@ export function MenuPermissionsDialog({ account, menuPermissionsReady = true, on
   const [unrestricted, setUnrestricted] = useState(account.allowedMenus === null)
   const [canDeletePurchases, setCanDeletePurchases] = useState(account.canDeletePurchases ?? false)
   const [selected, setSelected] = useState<string[]>(account.allowedMenus ?? [...MENU_PATHS])
-  const [readOnlyMenus, setReadOnlyMenus] = useState(() => new Set([
-    ...(account.readOnlyMenus ?? []),
-    ...MENU_PATHS.filter((path) => account.allowedMenus !== null && !account.allowedMenus.includes(path)),
-  ]))
+  const [readOnlyMenus, setReadOnlyMenus] = useState(() => new Set(account.readOnlyMenus ?? []))
   const [pending, startTransition] = useTransition()
   useEffect(() => { ref.current?.showModal() }, [])
 
@@ -28,7 +25,6 @@ export function MenuPermissionsDialog({ account, menuPermissionsReady = true, on
     setSelected((current) => open
       ? [...new Set([...current, ...paths])]
       : current.filter((path) => !paths.includes(path)))
-    if (!open) setEditingAllowed(paths, false)
   }
 
   function setEditingAllowed(paths: readonly string[], allowed: boolean) {
@@ -69,7 +65,7 @@ export function MenuPermissionsDialog({ account, menuPermissionsReady = true, on
           <input type="checkbox" checked={unrestricted} disabled={pending} onChange={(event) => setUnrestricted(event.target.checked)} />
           전체 메뉴 허용 · 앞으로 추가되는 메뉴 포함
         </label>
-        <p className="text-xs text-muted-foreground">메뉴를 열면 조회할 수 있습니다. 변경 작업은 수정 허용을 체크하세요.</p>
+        <p className="text-xs text-muted-foreground">새로 여는 메뉴는 기본으로 수정할 수 있습니다. 조회만 허용하려면 수정 허용 체크를 해제하세요.</p>
       </div>
       <fieldset disabled={pending} className="px-4 py-3">
         <table aria-label="메뉴별 권한" className="w-full table-fixed text-sm">

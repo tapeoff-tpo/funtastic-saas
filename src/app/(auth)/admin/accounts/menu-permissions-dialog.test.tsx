@@ -29,8 +29,8 @@ describe('menu permission editor', () => {
   it('sets a whole section and allows an individual exception', async () => {
     render(<MenuPermissionsDialog account={{ ...account, allowedMenus: [] }} onClose={vi.fn()} />)
     fireEvent.click(screen.getByRole('checkbox', { name: '상품·품목 모두 열기' }))
-    expect(screen.getByRole('checkbox', { name: '상품관리 수정 허용' })).not.toBeChecked()
-    fireEvent.click(screen.getByRole('checkbox', { name: '상품관리 수정 허용' }))
+    expect(screen.getByRole('checkbox', { name: '상품관리 수정 허용' })).toBeChecked()
+    fireEvent.click(screen.getByRole('checkbox', { name: '품목·원가 수정 허용' }))
     fireEvent.click(screen.getByRole('button', { name: '권한 저장' }))
     await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({
       allowedMenus: expect.arrayContaining(['/new-products', '/costs']),
@@ -39,8 +39,8 @@ describe('menu permission editor', () => {
     expect(mocks.save.mock.calls[0][0].readOnlyMenus).not.toContain('/new-products')
   })
 
-  it('limits section editing to open menus and reopens a closed menu as read-only', () => {
-    render(<MenuPermissionsDialog account={{ ...account, allowedMenus: ['/new-products', '/costs'] }} onClose={vi.fn()} />)
+  it('limits section editing to open menus and retains a read-only choice when reopened', () => {
+    render(<MenuPermissionsDialog account={{ ...account, allowedMenus: ['/new-products', '/costs'], readOnlyMenus: ['/new-products'] }} onClose={vi.fn()} />)
     const open = screen.getByRole('checkbox', { name: '상품관리 메뉴 열기' })
     const edit = screen.getByRole('checkbox', { name: '상품관리 수정 허용' })
     fireEvent.click(open)

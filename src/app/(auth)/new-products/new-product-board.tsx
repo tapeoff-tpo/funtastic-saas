@@ -114,12 +114,7 @@ export function NewProductBoard({ initialItemId, initialStages, initialLayout, c
   const [sortBy, setSortBy] = useState<NewProductSummarySort>('updatedAt')
   const [sortDirection, setSortDirection] = useState<NewProductSummarySortDirection>('desc')
   const detailLoader = useMemo(() => createNewProductDetailLoader(), [])
-  const detailIntentTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(() => () => { if (detailIntentTimer.current) clearTimeout(detailIntentTimer.current); detailLoader.clear() }, [detailLoader])
-  function prepareProduct(id: string) {
-    if (detailIntentTimer.current) clearTimeout(detailIntentTimer.current)
-    detailIntentTimer.current = setTimeout(() => { void detailLoader.load(id).catch(() => {}) }, 120)
-  }
+  useEffect(() => () => detailLoader.clear(), [detailLoader])
 
   const showProduct = useCallback((id: string) => {
     setMode('view')
@@ -229,7 +224,6 @@ export function NewProductBoard({ initialItemId, initialStages, initialLayout, c
 
   function selectProduct(id: string) {
     if (!id) return
-    if (detailIntentTimer.current) clearTimeout(detailIntentTimer.current)
     window.history.pushState(
       { ...window.history.state, newProductItemId: id },
       '',
@@ -402,7 +396,6 @@ export function NewProductBoard({ initialItemId, initialStages, initialLayout, c
           sortBy={sortBy}
           sortDirection={sortDirection}
           onSelect={selectProduct}
-          onPrepare={prepareProduct}
           onDeleted={handleDeleted}
           onStageChanged={handleSummaryStageChanged}
           onPageChange={setPage}
@@ -429,7 +422,6 @@ function ProductSummaryList({
   sortBy,
   sortDirection,
   onSelect,
-  onPrepare,
   onDeleted,
   onStageChanged,
   onPageChange,
@@ -447,7 +439,6 @@ function ProductSummaryList({
   sortBy: NewProductSummarySort
   sortDirection: NewProductSummarySortDirection
   onSelect: (id: string) => void
-  onPrepare: (id: string) => void
   onDeleted: () => void
   onStageChanged: (itemId: string, stageId: string) => void
   onPageChange: (page: number) => void
@@ -560,7 +551,6 @@ function ProductSummaryList({
                 return (
                   <tr
                     key={summary.id}
-                    onPointerEnter={() => onPrepare(summary.id)}
                     onClick={(event) => {
                       if ((event.target as HTMLElement).closest('button, input, label, select')) return
                       onSelect(summary.id)
@@ -595,7 +585,7 @@ function ProductSummaryList({
                       {summary.sampleCode || summary.productNumber || '미입력'}
                     </td>
                     <td className="w-[280px] px-3 py-3 align-middle">
-                      <button type="button" onFocus={() => onPrepare(summary.id)} onClick={() => onSelect(summary.id)} className="block w-full text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                      <button type="button" onClick={() => onSelect(summary.id)} className="block w-full text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                         <span data-no-translate title={summary.productName} className="block truncate font-semibold text-foreground">{summary.productName}</span>
                       </button>
                     </td>

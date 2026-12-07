@@ -2,7 +2,7 @@
 import { revalidatePath } from 'next/cache'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { assertMenuAccess, assertNewProductsEdit } from '@/lib/auth/menu-access'
+import { assertMenuAccess, assertMenuEdit, assertNewProductsEdit } from '@/lib/auth/menu-access'
 import {
   applyProductLink,
   previewProductLink,
@@ -47,6 +47,7 @@ export async function applyProductLinkAction(
   try {
     const auth = await context(itemId, target)
     await assertNewProductsEdit({ linkedMenu: target === 'cost' })
+    for (const menu of menus[target]) await assertMenuEdit(menu)
     const result = await applyProductLink(
       auth.userId,
       auth.actorId,
@@ -79,7 +80,7 @@ export async function requestWorkflowPurchaseAction(
     if (!/^[0-9a-f-]{36}$/i.test(itemId))
       throw new Error('상품을 확인해주세요.')
     await assertNewProductsEdit()
-    await assertMenuAccess('/purchasing/orders')
+    await assertMenuEdit('/purchasing/orders')
     const user = await getCurrentUser()
     if (!user) throw new Error('로그인이 필요합니다.')
     const { requestWorkflowPurchase } = await import(
@@ -112,7 +113,7 @@ export async function uploadWorkflowDetailPageAction(
     if (!/^[0-9a-f-]{36}$/i.test(itemId))
       throw new Error('상품을 확인해주세요.')
     await assertNewProductsEdit()
-    await assertMenuAccess('/operations/detail-pages')
+    await assertMenuEdit('/operations/detail-pages')
     const user = await getCurrentUser()
     if (!user) throw new Error('로그인이 필요합니다.')
     const file = form.get('image')

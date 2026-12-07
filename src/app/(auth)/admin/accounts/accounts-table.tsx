@@ -20,12 +20,12 @@ interface Props {
   workspaceOwnerId: string
   canDeleteAccounts: boolean
   menuPermissions: Record<string, string[] | null>
-  productPermissionsReady: boolean
-  productReadOnlyPermissions: Record<string, boolean>
+  menuPermissionsReady: boolean
+  readOnlyPermissions: Record<string, string[]>
   purchaseDeletePermissions: Record<string, boolean>
 }
 
-export function AccountsTable({ accounts, currentUserId, workspaceOwnerId, canDeleteAccounts, menuPermissions, purchaseDeletePermissions, productPermissionsReady, productReadOnlyPermissions }: Props) {
+export function AccountsTable({ accounts, currentUserId, workspaceOwnerId, canDeleteAccounts, menuPermissions, purchaseDeletePermissions, menuPermissionsReady, readOnlyPermissions }: Props) {
   const [pending, startTransition] = useTransition()
   const [editing, setEditing] = useState<UserProfile | null>(null)
 
@@ -87,7 +87,7 @@ export function AccountsTable({ accounts, currentUserId, workspaceOwnerId, canDe
 
   return (
     <>
-      {editing && <MenuPermissionsDialog key={editing.id} account={{ id: editing.id, email: editing.email, allowedMenus: menuPermissions[editing.id] ?? null, canDeletePurchases: purchaseDeletePermissions[editing.id] ?? false, newProductsReadOnly: productReadOnlyPermissions[editing.id] }} productPermissionsReady={productPermissionsReady} onClose={() => setEditing(null)} />}
+      {editing && <MenuPermissionsDialog key={editing.id} account={{ id: editing.id, email: editing.email, allowedMenus: menuPermissions[editing.id] ?? null, canDeletePurchases: purchaseDeletePermissions[editing.id] ?? false, readOnlyMenus: readOnlyPermissions[editing.id] }} menuPermissionsReady={menuPermissionsReady} onClose={() => setEditing(null)} />}
       <div className="space-y-3 md:hidden">
         {accounts.map((a) => {
           const isSelf = a.id === currentUserId

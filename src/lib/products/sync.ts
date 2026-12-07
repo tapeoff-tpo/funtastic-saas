@@ -1,5 +1,3 @@
-'use server'
-
 /**
  * Product sync to marketplaces.
  *

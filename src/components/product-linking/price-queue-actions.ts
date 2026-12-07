@@ -2,7 +2,7 @@
 import { revalidatePath } from 'next/cache'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { assertMenuAccess } from '@/lib/auth/menu-access'
+import { assertMenuAccess, assertMenuEdit } from '@/lib/auth/menu-access'
 import {
   listPriceQueue,
   saveQueuePrices,
@@ -41,6 +41,7 @@ export async function saveQueuePricesAction(input: {
   try {
     if (!/^[0-9a-f-]{36}$/i.test(input.id)) throw Error('상품을 확인해주세요.')
     const c = await context()
+    await assertMenuEdit('/analytics/price-table')
     await saveQueuePrices(c.userId, c.actorId, input)
     revalidatePath('/analytics/price-table')
     return { success: true as const }

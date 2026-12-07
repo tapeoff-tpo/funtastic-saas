@@ -3,7 +3,7 @@
 import { REGISTRATION_CATALOG_TAG } from '@/lib/operations/registration-groups'
 import { revalidatePath, updateTag } from 'next/cache'
 import { getCurrentUser } from '@/lib/auth/current-user'
-import { assertMenuAccess } from '@/lib/auth/menu-access'
+import { assertMenuEdit } from '@/lib/auth/menu-access'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { db } from '@/lib/db'
 import { analyticsPriceTableRows } from '@/lib/db/schema'
@@ -13,7 +13,7 @@ import { getPriceTableDisplayColumns } from './price-table-columns'
 
 export async function addManualPriceProduct(form: FormData): Promise<{ error?: string }> {
   try {
-    await assertMenuAccess('/analytics/price-table')
+    await assertMenuEdit('/analytics/price-table')
     const user = await getCurrentUser()
     if (!user) return { error: '로그인이 필요합니다.' }
     const text = (key: string, max = 500) => String(form.get(key) ?? '').trim().slice(0, max)

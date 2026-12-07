@@ -6,14 +6,14 @@ import { z } from 'zod'
 import { db } from '@/lib/db'
 import { products, analyticsPriceTableRows } from '@/lib/db/schema'
 import { getCurrentUser } from '@/lib/auth/current-user'
-import { assertMenuAccess } from '@/lib/auth/menu-access'
+import { assertMenuEdit } from '@/lib/auth/menu-access'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { registrationBaseCode } from '@/lib/operations/registration-groups'
 
 export async function ensureManualRegistrationGroup(sku: string) {
   try {
-    await assertMenuAccess('/operations/marketplace-registration')
-    await assertMenuAccess('/analytics/price-table')
+    await assertMenuEdit('/operations/marketplace-registration')
+    await assertMenuEdit('/analytics/price-table')
     const user = await getCurrentUser()
     if (!user || user.mustChangePassword) return { error: '다시 로그인해주세요.' }
     if (!z.string().regex(/^[1-9][0-9]{5}(?:-[0-9]{4})?$/).safeParse(sku).success) return { error: '상품코드를 확인해주세요.' }

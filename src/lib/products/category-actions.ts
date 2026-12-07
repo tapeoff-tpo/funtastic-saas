@@ -1,5 +1,3 @@
-'use server'
-
 /**
  * Category mapping server actions.
  *

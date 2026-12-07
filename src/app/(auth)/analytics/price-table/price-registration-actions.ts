@@ -8,7 +8,7 @@ import { revalidatePath, updateTag } from 'next/cache'
 import { z } from 'zod'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCurrentUser } from '@/lib/auth/current-user'
-import { assertMenuAccess } from '@/lib/auth/menu-access'
+import { assertMenuEdit } from '@/lib/auth/menu-access'
 import { priceRegistrationProductKey, savePriceRegistrationExclusion } from '@/lib/analytics/price-registration-exclusions'
 import { db } from '@/lib/db'
 import { REGISTRATION_CATALOG_TAG, registrationBaseCode, groupRegistrationNumbers, registrationGroupSnapshot } from '@/lib/operations/registration-groups'
@@ -16,7 +16,7 @@ import { analyticsPriceTableRows } from '@/lib/db/schema'
 
 export async function setPriceRegistrationExcluded(rowId: string, excluded: boolean) {
   try {
-    await assertMenuAccess('/analytics/price-table')
+    await assertMenuEdit('/analytics/price-table')
     const user = await getCurrentUser()
     if (!user || !z.string().uuid().safeParse(rowId).success || typeof excluded !== 'boolean') {
       return { error: '상품을 다시 확인해주세요.' }
@@ -44,7 +44,7 @@ export async function saveMallPrice(input: {
   previousPrice: number | null
 }) {
   try {
-    await assertMenuAccess('/analytics/price-table')
+    await assertMenuEdit('/analytics/price-table')
     const user = await getCurrentUser()
     if (!user || user.mustChangePassword) return { error: '다시 로그인해주세요.' }
     const parsed = z.object({
@@ -92,8 +92,8 @@ export async function saveManualRegistrationNumber(input: {
   groupSnapshot?: string
 }) {
   try {
-    await assertMenuAccess('/operations/marketplace-registration')
-    await assertMenuAccess('/analytics/price-table')
+    await assertMenuEdit('/operations/marketplace-registration')
+    await assertMenuEdit('/analytics/price-table')
     const user = await getCurrentUser()
     if (!user || user.mustChangePassword) return { error: '다시 로그인해주세요.' }
     const parsed = z.object({
@@ -158,8 +158,8 @@ export async function saveManualRegistrationNumber(input: {
 
 export async function saveMallDisplayedPrice(input: { rowId: string; mallId: string; price: string; previousPrice: number | null }) {
   try {
-    await assertMenuAccess('/operations/marketplace-registration')
-    await assertMenuAccess('/analytics/price-table')
+    await assertMenuEdit('/operations/marketplace-registration')
+    await assertMenuEdit('/analytics/price-table')
     const user = await getCurrentUser()
     if (!user || user.mustChangePassword) return { error: '다시 로그인해주세요.' }
     const parsed = z.object({

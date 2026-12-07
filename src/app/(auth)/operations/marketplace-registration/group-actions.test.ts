@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   access: vi.fn(), user: vi.fn(), owner: vi.fn(), existing: vi.fn(), items: vi.fn(), write: vi.fn(),
 }))
-vi.mock('@/lib/auth/menu-access', () => ({ assertMenuAccess: mocks.access }))
+vi.mock('@/lib/auth/menu-access', () => ({ assertMenuEdit: mocks.access }))
 vi.mock('@/lib/auth/current-user', () => ({ getCurrentUser: mocks.user }))
 vi.mock('@/lib/admin-accounts/queries', () => ({ getWorkspaceUserId: mocks.owner }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))

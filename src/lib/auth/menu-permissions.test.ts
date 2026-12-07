@@ -84,7 +84,8 @@ describe('menu authorization policy', () => {
         if (entry.isDirectory()) walk(join(folder, entry.name), [...segments, entry.name.startsWith('[') ? 'sample-id' : entry.name])
         else if (entry.name === 'route.ts') {
           const path = `/api/${segments.join('/')}`
-          if (path === '/api/health' || path.startsWith('/api/debug/')) continue
+          // Auth endpoints are excluded by the proxy matcher.
+          if (path === '/api/health' || path.startsWith('/api/debug/') || path.startsWith('/api/auth/')) continue
           if (!canAccessApi({ superAdmin: false, allowedMenus: [...MENU_PATHS] }, path)) uncovered.push(path)
         }
       }
@@ -145,4 +146,21 @@ it('allows product reads while blocking direct writes for read-only accounts', (
   expect(canAccessApi({ ...access, allowedMenus: null }, '/api/new-products/works-sync', 'POST')).toBe(false)
   expect(canAccessApi({ ...access, newProductsReadOnly: false }, '/api/new-products/works-sync', 'POST')).toBe(true)
   expect(canAccessApi({ ...access, superAdmin: true }, '/api/new-products/works-sync', 'POST')).toBe(true)
+})
+
+it('enforces menu read-only independently across sections', () => {
+  const access = {
+    superAdmin: false,
+    allowedMenus: ['/inventory', '/purchasing/china-shipments', '/purchasing/orders', '/purchasing/inbound-board'],
+    readOnlyMenus: ['/inventory', '/purchasing/orders', '/purchasing/inbound-board'],
+    canDeletePurchases: true,
+  }
+  expect(canAccessPage(access, '/inventory')).toBe(true)
+  expect(canAccessApi(access, '/api/inventory/export')).toBe(true)
+  expect(canAccessApi(access, '/api/inventory/bulk-upload', 'POST')).toBe(false)
+  expect(canAccessApi(access, '/api/purchasing/china-shipments/123/workbook', 'POST')).toBe(true)
+  expect(canAccessApi(access, '/api/purchasing/purchase-requests/123/inspection', 'POST')).toBe(false)
+  expect(canAccessApi(access, '/api/purchasing/inbound-board')).toBe(true)
+  expect(canAccessApi(access, '/api/purchasing/inbound-board', 'PATCH')).toBe(false)
+  expect(canAccessApi({ ...access, allowedMenus: null }, '/api/inventory/bulk-upload', 'POST')).toBe(false)
 })

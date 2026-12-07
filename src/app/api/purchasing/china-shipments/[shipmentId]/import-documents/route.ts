@@ -10,7 +10,7 @@ import { z } from 'zod'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
-import { canUseMenu } from '@/lib/auth/menu-permissions'
+import { canEditMenu, canUseMenu } from '@/lib/auth/menu-permissions'
 import { exportChinaImportDocument, prepareImportDocument } from '@/lib/purchasing/china-import-document'
 import { getAllPurchasingItems, getPurchasingItemTradeDataBySku, getPurchasingItemLocationsBySku, getPurchasingItemWorksCostsBySku } from '@/lib/purchasing/items'
 import { readPurchasePriceComparison, resolveShipmentPurchasePrice } from '@/lib/purchasing/purchase-price-comparison'
@@ -77,7 +77,7 @@ async function load(context: Context, costMode: boolean) {
     items: await loadShipmentPurchasePrices(document.items, detail.shipment.status === 'dispatched', { userId, shipmentId }),
   } : document
   const snapshot = createHash('sha256').update(JSON.stringify({ prepared, boxes: detail.boxes, pallets: detail.pallets, allocations: detail.boxItems })).digest('hex')
-  return { detail, metadata, prepared, snapshot, userId, requestedByUserId: user.id }
+  return { detail, metadata, prepared, snapshot, access, userId, requestedByUserId: user.id }
 }
 
 async function loadShipmentPurchasePrices(
@@ -153,6 +153,9 @@ export async function POST(request: Request, context: Context) {
     }
     const body = await request.json().catch(() => null)
     if (body?.intent === 'confirm-cost') {
+      if (!costMode || !canEditMenu(loaded.access, '/purchasing/shipment-costs')) {
+        return NextResponse.json({ error: '원가계산 수정 권한이 필요합니다.' }, { status: 403 })
+      }
       const cost = costSchema.safeParse(body)
       if (!cost.success) return NextResponse.json({ error: 'B/L 번호, 원가 기준일 및 계산 입력값을 확인해주세요.' }, { status: 400 })
       if (cost.data.snapshot !== loaded.snapshot) return NextResponse.json({ error: '출고정보가 변경되었습니다. 새로고침 후 다시 계산해주세요.' }, { status: 409 })
@@ -171,6 +174,9 @@ export async function POST(request: Request, context: Context) {
     }
     if (costMode) return NextResponse.json({ error: '원가 계산 요청을 확인해주세요.' }, { status: 400 })
     if (body?.intent === 'save-document') {
+      if (!canEditMenu(loaded.access, '/purchasing/import-documents')) {
+        return NextResponse.json({ error: '무역서류 수정 권한이 필요합니다.' }, { status: 403 })
+      }
       const parsed = previewSchema.safeParse(body)
       const revision = z.number().int().nonnegative().safeParse(body.revision)
       if (!parsed.success || !revision.success) return NextResponse.json({ error: '저장할 문서 입력값을 확인해주세요.' }, { status: 400 })

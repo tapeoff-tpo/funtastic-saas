@@ -1,5 +1,3 @@
-'use server'
-
 /**
  * Product management server actions.
  *

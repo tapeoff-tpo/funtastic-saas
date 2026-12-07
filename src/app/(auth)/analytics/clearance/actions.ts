@@ -4,7 +4,7 @@ import { revalidatePath, updateTag } from 'next/cache'
 import { sql } from 'drizzle-orm'
 import { createClient } from '@/lib/auth/server'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { assertMenuAccess } from '@/lib/auth/menu-access'
+import { assertMenuEdit } from '@/lib/auth/menu-access'
 import { db } from '@/lib/db'
 import { defaultClearanceSettings, ensureClearanceTables } from '@/lib/analytics/clearance'
 
@@ -12,7 +12,7 @@ type Result = { success?: boolean; error?: string; message?: string }
 const numeric = (data: FormData, key: string, fallback: number) => { const value = Number(data.get(key)); return Number.isFinite(value) ? value : fallback }
 
 async function workspace() {
-  await assertMenuAccess('/analytics')
+  await assertMenuEdit('/analytics/clearance')
   const { data: { user } } = await createClient().then((client) => client.auth.getUser())
   if (!user) throw new Error('인증이 필요합니다.')
   return getWorkspaceUserId(user.id)

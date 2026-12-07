@@ -37,7 +37,7 @@ export default async function NewProductsPage({ searchParams }: { searchParams: 
           상품관리
         </h1>
       </header>
-      {canEdit ? <div className="flex flex-wrap items-start gap-2"><CatalogueImageSyncButton />{setup.viewer.isMain && <WorksQualityImportButton />}</div> : <p className="text-sm text-muted-foreground">읽기 전용</p>}
+      {canEdit && <div className="flex flex-wrap items-start gap-2"><CatalogueImageSyncButton />{setup.viewer.isMain && <WorksQualityImportButton />}</div>}
       <NewProductBoard
         initialItemId={item && /^[0-9a-f-]{36}$/i.test(item) ? item : undefined}
         initialStages={setup.stages}

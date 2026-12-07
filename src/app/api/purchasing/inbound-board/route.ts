@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
-import { canUseMenu } from '@/lib/auth/menu-permissions'
+import { canAccessInboundBoard, canEditInboundBoard, canEditMenu } from '@/lib/auth/menu-permissions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getChinaOutboundShipmentDetail } from '@/lib/purchasing/saas-china-outbound'
 import { getPurchasingItemLocationsBySku } from '@/lib/purchasing/items'
@@ -19,11 +19,13 @@ const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
 const noticeCategory = z.union([z.enum(['sold-out', 'inbound-info']), z.templateLiteral(['custom-', z.uuid()])])
   .transform((value) => value as NoticeCategory)
 const dates = z.object({ expectedDate: date, receivedDate: date.nullable() })
-async function authorize() {
+async function authorize(mode: 'read' | 'write' | 'publish' = 'read') {
   const user = await getCurrentUser()
   if (!user || user.mustChangePassword) return { response: NextResponse.json({ error: '인증이 필요합니다.' }, { status: 401 }) }
   const access = await getUserMenuAccess(user.id, user)
-  if (!access || !canUseMenu(access, '/purchasing/import-documents')) return { response: NextResponse.json({ error: '무역서류 권한이 필요합니다.' }, { status: 403 }) }
+  const permitted = access && (mode === 'read' ? canAccessInboundBoard(access) : mode === 'write'
+    ? canEditInboundBoard(access) : canEditMenu(access, '/purchasing/import-documents'))
+  if (!access || !permitted) return { response: NextResponse.json({ error: '게시판 권한이 필요합니다.' }, { status: 403 }) }
   return { userId: await getWorkspaceUserId(user.id), actorId: user.id, isAdmin: access.superAdmin }
 }
 export async function GET(request: Request) {
@@ -62,9 +64,9 @@ export async function GET(request: Request) {
 }
 export async function POST(request: Request) {
   try {
-    const auth = await authorize()
-    if (auth.response) return auth.response
     if (request.headers.get('content-type')?.startsWith('multipart/form-data')) {
+      const auth = await authorize('write')
+      if (auth.response) return auth.response
       if (Number(request.headers.get('content-length')) > 2_200_000) return NextResponse.json({ error: '첨부파일은 2MB까지 가능합니다.' }, { status: 413 })
       const form = await request.formData()
       const parsed = z.object({ category: noticeCategory, title: z.string().trim().min(1).max(200), body: z.string().trim().max(15000) })
@@ -80,6 +82,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ id }, { status: 201, headers })
     }
     const body = await request.json().catch(() => null)
+    const auth = await authorize(body?.action === 'create-category' ? 'write' : 'publish')
+    if (auth.response) return auth.response
     if (body?.action === 'create-category') {
       const name = z.string().trim().min(1).max(30).safeParse(body.name)
       if (!name.success || ['전체', '입고리스트', '품절리스트', '입고정보 공유'].includes(name.data)) {
@@ -104,7 +108,7 @@ export async function POST(request: Request) {
 }
 export async function PATCH(request: Request) {
   try {
-    const auth = await authorize()
+    const auth = await authorize('write')
     if (auth.response) return auth.response
     const parsed = dates.extend({ id: z.string().uuid(), revision: z.number().int().positive(), memoName: z.string().trim().max(100).optional(), note: z.string().trim().max(3000).optional(), freightKrw: z.number().int().min(0).max(2147483647).nullable().optional() }).safeParse(await request.json().catch(() => null))
     if (!parsed.success) return NextResponse.json({ error: '입고 날짜를 확인해주세요.' }, { status: 400 })
@@ -119,7 +123,7 @@ export async function PATCH(request: Request) {
 
 export async function DELETE(request: Request) {
   try {
-    const auth = await authorize()
+    const auth = await authorize('write')
     if (auth.response) return auth.response
     const parsed = z.object({ id: z.string().uuid(), revision: z.number().int().positive() }).safeParse(await request.json().catch(() => null))
     if (!parsed.success) return NextResponse.json({ error: '삭제할 메모를 확인해주세요.' }, { status: 400 })

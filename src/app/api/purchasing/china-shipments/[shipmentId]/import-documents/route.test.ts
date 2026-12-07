@@ -15,7 +15,7 @@ vi.mock('@/lib/purchasing/shipment-cost-store', () => ({ confirmShipmentCost: mo
 import { GET, POST } from './route'
 const shipmentId = '11111111-1111-4111-8111-111111111111'
 const context = () => ({ params: Promise.resolve({ shipmentId }) })
-const request = (data: unknown) => new Request('http://localhost/documents', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
+const request = (data: unknown, mode = '') => new Request('http://localhost/documents' + mode, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
 describe('import document export route', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -113,22 +113,34 @@ describe('import document export route', () => {
   })
 
   it('recalculates on the server and records the confirmed cost under the workspace owner', async () => {
-    const snapshot = (await (await GET(new Request('http://localhost'), context())).json()).snapshot
+    mocks.access.mockResolvedValue({ superAdmin: false, allowedMenus: ['/purchasing/shipment-costs'] })
+    const snapshot = (await (await GET(new Request('http://localhost?mode=cost'), context())).json()).snapshot
     const inputs = { charges: 2538506, vat: 1136460, exchangeRate: 207.5, prices: {} }
     const result = { distributable: 1402046, rows: [{ sku: 'SKU-A', unitCost: 4000 }] }
     const body = { intent: 'confirm-cost', snapshot, bl: 'BL-01', date: '2026-10-19', inputs }
     mocks.calculate.mockReturnValue(result)
     mocks.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
-    expect((await POST(request({ ...body, snapshot: 'a'.repeat(64) }), context())).status).toBe(409)
+    expect((await POST(request({ ...body, snapshot: 'a'.repeat(64) }, '?mode=cost'), context())).status).toBe(409)
     expect(mocks.calculate).not.toHaveBeenCalled()
-    expect((await POST(request(body), context())).status).toBe(200)
+    expect((await POST(request(body, '?mode=cost'), context())).status).toBe(200)
     expect(mocks.calculate).toHaveBeenCalledWith(expect.objectContaining({ items: [{ sku: 'SKU-A' }], boxItems: [] }), inputs)
     expect(mocks.confirm).toHaveBeenCalledWith({
       userId: 'shared-owner', actorId: 'admin2', shipmentId, snapshot, bl: 'BL-01', date: '2026-10-19', inputs, result,
     })
     expect(mocks.revalidate).toHaveBeenCalledWith('/costs')
-    expect((await POST(request(body), context())).status).toBe(409)
+    expect((await POST(request(body, '?mode=cost'), context())).status).toBe(409)
     expect(mocks.export).not.toHaveBeenCalled()
+  })
+
+  it('blocks cost confirmation for a read-only account with trade edit access', async () => {
+    mocks.access.mockResolvedValue({
+      superAdmin: false,
+      allowedMenus: ['/purchasing/shipment-costs', '/purchasing/import-documents'],
+      readOnlyMenus: ['/purchasing/shipment-costs'],
+    })
+    expect((await GET(new Request('http://localhost?mode=cost'), context())).status).toBe(200)
+    expect((await POST(request({ intent: 'confirm-cost' }, '?mode=cost'), context())).status).toBe(403)
+    expect(mocks.confirm).not.toHaveBeenCalled()
   })
   it('embeds only missing-HS shipment images from the canonical workspace after snapshot validation', async () => {
     mocks.prepare.mockReturnValue({ shipmentNo: 'CN-1', items: [

@@ -1,5 +1,3 @@
-'use server'
-
 /**
  * Reverse collection -- import existing products from connected marketplaces.
  *

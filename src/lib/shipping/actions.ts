@@ -10,7 +10,7 @@
  * /shipping/held management page.
  */
 
-import { assertMenuAccess } from '@/lib/auth/menu-access'
+import { assertMenuEdit } from '@/lib/auth/menu-access'
 import { db } from '@/lib/db'
 import { orders, shipments } from '@/lib/db/schema'
 import { eq, and, inArray } from 'drizzle-orm'
@@ -45,6 +45,7 @@ export async function queueInvoiceUpload(
   carrierId: string,
   userId: string,
 ): Promise<{ success: boolean; error?: string }> {
+  await assertMenuEdit('/shipping/invoice', '/orders', '/shipping/scan')
   try {
     // Look up order for marketplace context
     const [order] = await db
@@ -139,6 +140,7 @@ export async function registerInvoice(
   carrierId: string,
   userId: string,
 ): Promise<{ success: boolean; error?: string }> {
+  await assertMenuEdit('/shipping/invoice', '/orders', '/shipping/scan')
   try {
     const carrierName = getCarrierName(carrierId)
     const previousStatus = await db.transaction(async (tx) => {
@@ -259,6 +261,7 @@ export async function bulkQueueInvoiceUpload(
   uploadOrders: Array<{ orderId: string; trackingNumber: string; carrierId: string }>,
   userId: string,
 ): Promise<{ queued: number; errors: Array<{ orderId: string; error: string }> }> {
+  await assertMenuEdit('/shipping/invoice', '/orders', '/shipping/scan')
   let queued = 0
   const errors: Array<{ orderId: string; error: string }> = []
 
@@ -284,6 +287,7 @@ export async function bulkRegisterInvoice(
   uploadOrders: Array<{ orderId: string; trackingNumber: string; carrierId: string }>,
   userId: string,
 ): Promise<{ queued: number; errors: Array<{ orderId: string; error: string }> }> {
+  await assertMenuEdit('/shipping/invoice', '/orders', '/shipping/scan')
   let queued = 0
   const errors: Array<{ orderId: string; error: string }> = []
 
@@ -316,7 +320,7 @@ export async function bulkRegisterInvoice(
 export async function reprocessHeldOrder(
   orderId: string,
 ): Promise<{ success: boolean; error?: string }> {
-  await assertMenuAccess('/shipping/held')
+  await assertMenuEdit('/shipping/held')
   try {
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
@@ -362,7 +366,7 @@ export async function updateHeldMemo(
   orderId: string,
   memo: string,
 ): Promise<{ success: boolean; error?: string }> {
-  await assertMenuAccess('/shipping/held')
+  await assertMenuEdit('/shipping/held')
   try {
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()

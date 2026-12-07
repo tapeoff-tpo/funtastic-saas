@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCurrentUser } from '@/lib/auth/current-user'
-import { assertMenuAccess, getUserMenuAccess } from '@/lib/auth/menu-access'
+import { assertMenuEdit, getUserMenuAccess } from '@/lib/auth/menu-access'
 import { addSsjFundEvent, voidSsjFundEvent } from '@/lib/purchasing/ssj-fund'
 import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { calculateSsjDirectDeposit, calculateSsjRemittance } from '@/lib/purchasing/ssj-remittance'
@@ -43,7 +43,7 @@ export async function cancelUnpurchasedDebit(entryId: string): Promise<ActionSta
 }
 
 export async function recheckSsjFundDebits(): Promise<{ error?: string; checked?: boolean }> {
-  await assertMenuAccess(path)
+  await assertMenuEdit(path)
   const user = await getCurrentUser()
   if (!user) return { error: '로그인이 필요해요.' }
 
@@ -62,7 +62,7 @@ export async function recheckSsjFundDebits(): Promise<{ error?: string; checked?
 }
 
 export async function saveSsjFundEvent(_state: ActionState, form: FormData): Promise<ActionState> {
-  await assertMenuAccess(path)
+  await assertMenuEdit(path)
   const user = await getCurrentUser()
   if (!user) return { error: '로그인이 필요해요.' }
   const parsed = schema.safeParse({

@@ -8,7 +8,7 @@ import { TabBar } from './tab-bar'
 import { getRouteLabel, NavStateProvider } from './nav-state'
 import { PurchasingLanguageSwitcher } from '@/components/purchasing-language-switcher'
 import { MenuAccessProvider } from './menu-access-provider'
-import { UNRESTRICTED_MENU_ACCESS, type MenuAccess } from '@/lib/auth/menu-permissions'
+import { isMenuReadOnly, menuForPage, UNRESTRICTED_MENU_ACCESS, type MenuAccess } from '@/lib/auth/menu-permissions'
 
 interface AppShellProps {
   children: React.ReactNode
@@ -19,6 +19,8 @@ const STORAGE_KEY = 'funtastic-sidebar-collapsed'
 
 export function AppShell({ children, menuAccess = UNRESTRICTED_MENU_ACCESS }: AppShellProps) {
   const pathname = usePathname()
+  const activeMenu = menuForPage(pathname)
+  const readOnly = activeMenu && isMenuReadOnly(menuAccess, activeMenu)
   const is1688TrackingPopup = pathname === '/purchasing/orders/1688-tracking-run'
   const mainRef = useRef<HTMLElement>(null)
   const [showScrollTop, setShowScrollTop] = useState(false)
@@ -107,6 +109,7 @@ export function AppShell({ children, menuAccess = UNRESTRICTED_MENU_ACCESS }: Ap
             className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-gray-50 p-3 pb-[calc(5rem+env(safe-area-inset-bottom))] sm:p-4 sm:pb-[calc(5rem+env(safe-area-inset-bottom))] md:p-6 md:pb-24"
           >
             <PurchasingLanguageSwitcher />
+            {readOnly && <p role="status" className="mb-3 rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600">읽기 전용 · 이 메뉴의 변경 사항은 저장할 수 없습니다.</p>}
             {children}
           </main>
           {showScrollTop ? (

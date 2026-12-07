@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
-  assertMenuAccess: vi.fn(),
+  assertMenuEdit: vi.fn(),
   revalidatePath: vi.fn(),
   getWorkspaceUserId: vi.fn(),
   getUser: vi.fn(),
@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   applyInventoryPacking: vi.fn(),
 }))
 
-vi.mock('@/lib/auth/menu-access', () => ({ assertMenuAccess: mocks.assertMenuAccess }))
+vi.mock('@/lib/auth/menu-access', () => ({ assertMenuEdit: mocks.assertMenuEdit }))
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }))
 vi.mock('@/lib/admin-accounts/queries', () => ({ getWorkspaceUserId: mocks.getWorkspaceUserId }))
 vi.mock('@/lib/auth/server', () => ({ createClient: async () => ({ auth: { getUser: mocks.getUser } }) }))
@@ -27,7 +27,7 @@ const shipmentItemId = '22222222-2222-4222-8222-222222222222'
 describe('China outbound item box split action weights', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.assertMenuAccess.mockResolvedValue(undefined)
+    mocks.assertMenuEdit.mockResolvedValue(undefined)
     mocks.getWorkspaceUserId.mockResolvedValue('canonical-owner')
     mocks.getUser.mockResolvedValue({ data: { user: { id: 'admin-login' } }, error: null })
     mocks.saveBoxSplits.mockResolvedValue(undefined)
@@ -38,7 +38,7 @@ describe('China outbound item box split action weights', () => {
     mocks.applyInventoryPacking.mockResolvedValueOnce(summary)
     expect(await applyChinaOutboundInventoryPackingAction({ shipmentId, userId: 'untrusted-owner' })).toEqual({ ok: true, inventoryPacking: summary })
     expect(mocks.applyInventoryPacking).toHaveBeenCalledExactlyOnceWith({ shipmentId, userId: 'canonical-owner' })
-    expect(mocks.assertMenuAccess).toHaveBeenCalledWith('/purchasing/china-shipments')
+    expect(mocks.assertMenuEdit).toHaveBeenCalledWith('/purchasing/china-shipments')
     expect(mocks.revalidatePath.mock.calls).toEqual([['/purchasing/china-shipments'], ['/purchasing/import-documents']])
   })
 
@@ -53,7 +53,7 @@ describe('China outbound item box split action weights', () => {
   it.each([undefined, null, 0.001, 12.345, 999_999_999])('forwards weight %s and preserves omitted versus explicit clear under the canonical workspace', async (weight) => {
     const allocation = { boxNo: '1', quantity: 10, ...(weight !== undefined ? { grossWeightKg: weight } : {}) }
     expect(await saveChinaOutboundItemBoxSplitsAction({ shipmentId, shipmentItemId, allocations: [allocation] })).toEqual({ ok: true })
-    expect(mocks.assertMenuAccess).toHaveBeenCalledWith('/purchasing/china-shipments')
+    expect(mocks.assertMenuEdit).toHaveBeenCalledWith('/purchasing/china-shipments')
     expect(mocks.getWorkspaceUserId).toHaveBeenCalledWith('admin-login')
     expect(mocks.saveBoxSplits).toHaveBeenCalledExactlyOnceWith({ shipmentId, shipmentItemId, allocations: [allocation], userId: 'canonical-owner' })
     if (weight === undefined) expect(mocks.saveBoxSplits.mock.calls[0][0].allocations[0]).not.toHaveProperty('grossWeightKg')
@@ -72,7 +72,7 @@ describe('China outbound item box split action weights', () => {
     mocks.saveBoxSplits.mockResolvedValue(savedState)
     const allocation = { boxNo: '1', quantity: 10 }
     expect(await saveChinaOutboundItemBoxSplitsAction({ shipmentId, shipmentItemId, returnSavedState: true, allocations: [allocation] })).toEqual({ ok: true, savedState })
-    expect(mocks.assertMenuAccess).toHaveBeenCalledWith('/purchasing/china-shipments')
+    expect(mocks.assertMenuEdit).toHaveBeenCalledWith('/purchasing/china-shipments')
     expect(mocks.saveBoxSplits).toHaveBeenCalledExactlyOnceWith({ shipmentId, shipmentItemId, allocations: [allocation], userId: 'canonical-owner' })
     expect(mocks.revalidatePath).not.toHaveBeenCalled()
   })
@@ -86,7 +86,7 @@ describe('China outbound item box split action weights', () => {
   it.each([0, 5, 7.125])('saves editable pallet tare %s under the canonical workspace and refreshes packing documents', async (tareWeightKg) => {
     expect(await saveChinaOutboundPalletTareWeightAction({ shipmentId, palletId: shipmentItemId, tareWeightKg })).toEqual({ ok: true })
     expect(mocks.savePalletTare).toHaveBeenCalledExactlyOnceWith({ shipmentId, palletId: shipmentItemId, tareWeightKg, userId: 'canonical-owner' })
-    expect(mocks.assertMenuAccess).toHaveBeenCalledWith('/purchasing/china-shipments')
+    expect(mocks.assertMenuEdit).toHaveBeenCalledWith('/purchasing/china-shipments')
     expect(mocks.revalidatePath.mock.calls).toEqual([['/purchasing/china-shipments'], ['/purchasing/import-documents']])
   })
 
@@ -99,7 +99,7 @@ describe('China outbound item box split action weights', () => {
   it.each([{ lengthCm: 50, widthCm: 40, heightCm: 30 }, { grossWeightKg: 7.125 }, { lengthCm: 50, widthCm: 40, heightCm: 30, grossWeightKg: 12 }])('applies selected box measurements under the canonical workspace (%j)', async (measurements) => {
     const input = { shipmentId, boxIds: [shipmentItemId], ...measurements }
     expect(await saveChinaOutboundBoxesMeasurementsAction(input)).toEqual({ ok: true })
-    expect(mocks.assertMenuAccess).toHaveBeenCalledWith('/purchasing/china-shipments')
+    expect(mocks.assertMenuEdit).toHaveBeenCalledWith('/purchasing/china-shipments')
     expect(mocks.getWorkspaceUserId).toHaveBeenCalledWith('admin-login')
     expect(mocks.saveBoxesMeasurements).toHaveBeenCalledExactlyOnceWith({ ...input, userId: 'canonical-owner' })
     expect(mocks.revalidatePath).toHaveBeenCalledWith('/purchasing/china-shipments')

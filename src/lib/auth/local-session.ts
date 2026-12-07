@@ -40,7 +40,8 @@ export const validateLocalSession = cache(async (token?: string) => {
   const [row] = await sql`
     SELECT a.user_id::text AS id, a.email, p.email AS "profileEmail", p.role,
       m.allowed_menus AS "allowedMenus", m.can_delete_purchases AS "canDeletePurchases",
-      (to_jsonb(m)->>'new_products_read_only')::boolean AS "newProductsReadOnly"
+      (to_jsonb(m)->>'new_products_read_only')::boolean AS "newProductsReadOnly",
+      to_jsonb(m)->'read_only_menus' AS "readOnlyMenus"
     FROM app_auth_sessions s JOIN app_auth_accounts a ON a.user_id = s.user_id
     JOIN user_profiles p ON p.id = a.user_id
     LEFT JOIN user_menu_permissions m ON m.user_id = p.id
@@ -55,6 +56,7 @@ export const validateLocalSession = cache(async (token?: string) => {
       superAdmin: row.role === 'super_admin',
       allowedMenus: row.allowedMenus ?? null,
       ...(row.newProductsReadOnly ? { newProductsReadOnly: true } : {}),
+      ...(Array.isArray(row.readOnlyMenus) ? { readOnlyMenus: row.readOnlyMenus } : {}),
       canDeletePurchases: row.canDeletePurchases ?? false,
     },
   }

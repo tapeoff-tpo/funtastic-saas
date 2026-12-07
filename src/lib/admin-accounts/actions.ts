@@ -35,9 +35,10 @@ const menuPermissionSchema = z.object({
   allowedMenus: z.array(z.string().refine((path) => MENU_PATHS.includes(path), '알 수 없는 메뉴입니다.')).max(MENU_PATHS.length).nullable(),
   canDeletePurchases: z.boolean().optional(),
   newProductsReadOnly: z.boolean().optional(),
+  readOnlyMenus: z.array(z.string().refine((path) => MENU_PATHS.includes(path))).max(MENU_PATHS.length).optional(),
 })
 
-export async function saveMenuPermissions(input: { targetId: string; allowedMenus: string[] | null; canDeletePurchases?: boolean; newProductsReadOnly?: boolean }): Promise<ActionResult> {
+export async function saveMenuPermissions(input: { targetId: string; allowedMenus: string[] | null; canDeletePurchases?: boolean; newProductsReadOnly?: boolean; readOnlyMenus?: string[] }): Promise<ActionResult> {
   const guard = await assertSuperAdmin()
   if (!guard.ok) return { success: false, error: guard.error }
   const parsed = menuPermissionSchema.safeParse(input)
@@ -51,7 +52,12 @@ export async function saveMenuPermissions(input: { targetId: string; allowedMenu
       const [before] = await tx.select().from(userMenuPermissions).where(eq(userMenuPermissions.userId, target.id))
       const deletePermission = parsed.data.canDeletePurchases === undefined ? {} : { canDeletePurchases: parsed.data.canDeletePurchases }
       const { newProductsReadOnly } = parsed.data
-      const productPermission = newProductsReadOnly === undefined ? {} : { newProductsReadOnly }
+      const readOnlyMenus = parsed.data.readOnlyMenus?.filter((path, i, paths) =>
+        paths.indexOf(path) === i && (allowedMenus === null || allowedMenus.includes(path)))
+      const productPermission = {
+        ...(newProductsReadOnly === undefined ? {} : { newProductsReadOnly }),
+        ...(readOnlyMenus === undefined ? {} : { readOnlyMenus, newProductsReadOnly: readOnlyMenus.includes('/new-products') }),
+      }
       await tx.insert(userMenuPermissions).values({ userId: target.id, allowedMenus, ...deletePermission, ...productPermission, updatedBy: guard.callerId })
         .onConflictDoUpdate({ target: userMenuPermissions.userId, set: { allowedMenus, ...deletePermission, ...productPermission, updatedBy: guard.callerId, updatedAt: new Date() } })
       await tx.insert(auditLogs).values({
@@ -59,6 +65,7 @@ export async function saveMenuPermissions(input: { targetId: string; allowedMenu
         metadata: {
           before: before?.allowedMenus ?? null,
           after: allowedMenus,
+          ...(readOnlyMenus === undefined ? {} : { readOnlyMenusBefore: before?.readOnlyMenus ?? [], readOnlyMenusAfter: readOnlyMenus }),
           ...(newProductsReadOnly === undefined ? {} : {
             newProductsReadOnlyBefore: before?.newProductsReadOnly ?? false,
             newProductsReadOnlyAfter: newProductsReadOnly,

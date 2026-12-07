@@ -1,6 +1,6 @@
 'use server'
 
-import { assertMenuAccess } from '@/lib/auth/menu-access'
+import { assertMenuEdit } from '@/lib/auth/menu-access'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
@@ -230,7 +230,7 @@ const removeBoxItemSchema = z.object({
 })
 
 export async function receiveSaasChinaInventoryAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/saas-china-inventory')
+  await assertMenuEdit('/purchasing/saas-china-inventory')
   return runAction(async () => {
     const value = receiveSchema.parse(input)
     const actor = await getActor()
@@ -240,7 +240,7 @@ export async function receiveSaasChinaInventoryAction(input: unknown): Promise<A
 }
 
 export async function adjustSaasChinaInventoryAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/saas-china-inventory')
+  await assertMenuEdit('/purchasing/saas-china-inventory')
   return runAction(async () => {
     const value = adjustSchema.parse(input)
     const actor = await getActor()
@@ -250,7 +250,7 @@ export async function adjustSaasChinaInventoryAction(input: unknown): Promise<Ac
 }
 
 export async function createSaasChinaOutboundWarehouseAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/saas-china-inventory', '/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/saas-china-inventory', '/purchasing/china-shipments')
   return runAction(async () => {
     const value = createOutboundWarehouseSchema.parse(input)
     const actor = await getActor()
@@ -260,7 +260,7 @@ export async function createSaasChinaOutboundWarehouseAction(input: unknown): Pr
 }
 
 export async function renameSaasChinaOutboundWarehouseAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/saas-china-inventory', '/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/saas-china-inventory', '/purchasing/china-shipments')
   return runAction(async () => {
     const value = renameOutboundWarehouseSchema.parse(input)
     const actor = await getActor()
@@ -270,7 +270,7 @@ export async function renameSaasChinaOutboundWarehouseAction(input: unknown): Pr
 }
 
 export async function createChinaOutboundShipmentAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/saas-china-inventory', '/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/saas-china-inventory', '/purchasing/china-shipments')
   return runAction(async () => {
     const value = createShipmentSchema.parse(input)
     const actor = await getActor()
@@ -281,7 +281,7 @@ export async function createChinaOutboundShipmentAction(input: unknown): Promise
 }
 
 export async function updateChinaOutboundShipmentAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = updateShipmentSchema.parse(input)
     const actor = await getActor()
@@ -291,7 +291,7 @@ export async function updateChinaOutboundShipmentAction(input: unknown): Promise
 }
 
 export async function addChinaOutboundPalletAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = addPalletSchema.parse(input)
     const actor = await getActor()
@@ -301,7 +301,7 @@ export async function addChinaOutboundPalletAction(input: unknown): Promise<Acti
 }
 
 export async function addChinaOutboundBoxAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = addBoxSchema.parse(input)
     const actor = await getActor()
@@ -311,7 +311,7 @@ export async function addChinaOutboundBoxAction(input: unknown): Promise<ActionR
 }
 
 export async function configureChinaOutboundPackagingAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = configurePackagingSchema.parse(input)
     const actor = await getActor()
@@ -321,7 +321,7 @@ export async function configureChinaOutboundPackagingAction(input: unknown): Pro
 }
 
 export async function saveChinaOutboundBoxDimensionsAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = saveBoxDimensionsSchema.parse(input)
     const actor = await getActor()
@@ -331,7 +331,7 @@ export async function saveChinaOutboundBoxDimensionsAction(input: unknown): Prom
 }
 
 export async function saveChinaOutboundBoxesMeasurementsAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = saveBoxesMeasurementsSchema.parse(input)
     const actor = await getActor()
@@ -342,7 +342,7 @@ export async function saveChinaOutboundBoxesMeasurementsAction(input: unknown): 
 }
 
 export async function addChinaOutboundBoxItemAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = addBoxItemSchema.parse(input)
     const actor = await getActor()
@@ -352,7 +352,7 @@ export async function addChinaOutboundBoxItemAction(input: unknown): Promise<Act
 }
 
 export async function saveChinaOutboundItemPackingAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = saveItemPackingSchema.parse(input)
     const actor = await getActor()
@@ -362,7 +362,7 @@ export async function saveChinaOutboundItemPackingAction(input: unknown): Promis
 }
 
 export async function saveChinaOutboundItemBoxSplitsAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const { returnSavedState, ...value } = saveItemBoxSplitsSchema.parse(input)
     const actor = await getActor()
@@ -376,7 +376,7 @@ export async function saveChinaOutboundItemBoxSplitsAction(input: unknown): Prom
 }
 
 export async function saveChinaOutboundBoxCompletionStatusesAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = saveBoxCompletionStatusesSchema.parse(input)
     const actor = await getActor()
@@ -386,7 +386,7 @@ export async function saveChinaOutboundBoxCompletionStatusesAction(input: unknow
 }
 
 export async function saveChinaOutboundPalletCompletionStatusesAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = savePalletCompletionStatusesSchema.parse(input)
     const actor = await getActor()
@@ -396,7 +396,7 @@ export async function saveChinaOutboundPalletCompletionStatusesAction(input: unk
 }
 
 export async function addChinaOutboundShipmentItemsAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = addShipmentItemsSchema.parse(input)
     const actor = await getActor()
@@ -406,7 +406,7 @@ export async function addChinaOutboundShipmentItemsAction(input: unknown): Promi
 }
 
 export async function applyChinaOutboundInventoryPackingAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = z.object({ shipmentId }).parse(input)
     const actor = await getActor()
@@ -418,7 +418,7 @@ export async function applyChinaOutboundInventoryPackingAction(input: unknown): 
 }
 
 export async function addChinaOutboundSampleAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = z.object({
       shipmentId, requestId: z.string().uuid(), productName: text('상품명', 1_000), chineseProductName: optionalText(1000),
@@ -432,7 +432,7 @@ export async function addChinaOutboundSampleAction(input: unknown): Promise<Acti
 }
 
 export async function mergeChinaOutboundBoxesAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = z.object({ shipmentId, boxIds: z.array(z.string().uuid()).min(2).max(5000) }).parse(input)
     const actor = await getActor()
@@ -442,7 +442,7 @@ export async function mergeChinaOutboundBoxesAction(input: unknown): Promise<Act
 }
 
 export async function saveChinaOutboundPalletTareWeightAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = z.object({ shipmentId, palletId: z.string().uuid(), tareWeightKg: z.number().finite().min(0).max(999_999_999) }).parse(input)
     const actor = await getActor()
@@ -453,7 +453,7 @@ export async function saveChinaOutboundPalletTareWeightAction(input: unknown): P
 }
 
 export async function saveChinaOutboundPackageWeightAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = z.object({ shipmentId, kind: z.enum(['box', 'pallet']), packageId: z.string().uuid(), grossWeightKg: z.number().finite().positive().max(999_999_999) }).parse(input)
     const actor = await getActor()
@@ -463,7 +463,7 @@ export async function saveChinaOutboundPackageWeightAction(input: unknown): Prom
 }
 
 export async function saveChinaOutboundItemChineseNameAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = z.object({ shipmentId, shipmentItemId: z.string().uuid(), chineseProductName: text('중국어 상품명', 1000) }).parse(input)
     const actor = await getActor()
@@ -473,7 +473,7 @@ export async function saveChinaOutboundItemChineseNameAction(input: unknown): Pr
 }
 
 export async function saveChinaOutboundPalletDimensionsAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = z.object({ shipmentId, palletId: z.string().uuid(), lengthCm: splitDimension, widthCm: splitDimension, heightCm: splitDimension, manualCbm, tareWeightKg: z.number().finite().min(0).max(999999999).optional(), finalize: z.boolean().optional(), refresh: z.boolean().optional() }).superRefine((value, context) => {
       const count = [value.lengthCm, value.widthCm, value.heightCm].filter((dimension) => dimension != null).length
@@ -490,7 +490,7 @@ export async function saveChinaOutboundPalletDimensionsAction(input: unknown): P
 }
 
 export async function assignChinaOutboundBoxesToPalletsAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = assignPalletsSchema.parse(input)
     const actor = await getActor()
@@ -500,7 +500,7 @@ export async function assignChinaOutboundBoxesToPalletsAction(input: unknown): P
 }
 
 export async function removeChinaOutboundBoxItemAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = removeBoxItemSchema.parse(input)
     const actor = await getActor()
@@ -510,7 +510,7 @@ export async function removeChinaOutboundBoxItemAction(input: unknown): Promise<
 }
 
 export async function markChinaOutboundShipmentReadyAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = z.object({ shipmentId }).parse(input)
     const actor = await getActor()
@@ -520,7 +520,7 @@ export async function markChinaOutboundShipmentReadyAction(input: unknown): Prom
 }
 
 export async function dispatchChinaOutboundShipmentAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = z.object({ shipmentId }).parse(input)
     const actor = await getActor()
@@ -530,7 +530,7 @@ export async function dispatchChinaOutboundShipmentAction(input: unknown): Promi
 }
 
 export async function cancelChinaOutboundShipmentAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = z.object({ shipmentId }).parse(input)
     const actor = await getActor()
@@ -540,7 +540,7 @@ export async function cancelChinaOutboundShipmentAction(input: unknown): Promise
 }
 
 export async function deleteChinaOutboundShipmentAction(input: unknown): Promise<ActionResult> {
-  await assertMenuAccess('/purchasing/china-shipments')
+  await assertMenuEdit('/purchasing/china-shipments')
   return runAction(async () => {
     const value = z.object({ shipmentId }).parse(input)
     const actor = await getActor()

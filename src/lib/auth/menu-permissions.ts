@@ -17,13 +17,17 @@ export const MENU_PERMISSION_GROUPS = [
   ] },
   { title: '발주·입고', items: [
     ['/purchasing/purchases', '발주검토'], ['/purchasing/orders', '발주'], ['/purchasing/payment-flow', '발주금액'],
-    ['/purchasing/raw-data', '발주 로우데이터'], ['/outbound-reflection', '출고반영'],
+    ['/purchasing/raw-data', '발주 로우데이터'], ['/purchasing/overdue', '구매/입고지연'],
+  ] },
+  { title: '중국재고·출고', items: [
     ['/purchasing/china-inventory', '중국재고'], ['/purchasing/saas-china-inventory', '중국재고(SaaS)'],
-    ['/purchasing/china-shipments', '중국출고'], ['/inventory', '재고관리'],
+    ['/purchasing/china-shipments', '중국출고'],
     ['/purchasing/import-documents', '무역서류'],
     ['/purchasing/shipment-costs', '원가계산'],
     ['/purchasing/shipment-cost-analysis', '원가분석'],
-    ['/inventory/adjustments', '입출고관리'], ['/purchasing/overdue', '구매/입고지연'],
+  ] },
+  { title: '재고관리', items: [
+    ['/inventory', '재고관리'], ['/inventory/adjustments', '입출고관리'],
   ] },
   { title: '상품등록·광고', items: [
     ['/operations/coupang-registration', '쿠팡상품등록'],
@@ -35,14 +39,17 @@ export const MENU_PERMISSION_GROUPS = [
     ['/analytics/rocket-outbound', '로켓배송/대량 매출'], ['/analytics/short-meeting', '숏미팅'],
     ['/analytics/sabangnet-review', '사방넷 검수'],
   ] },
-  { title: '운영·설정', items: [
+  { title: '운영', items: [
+    ['/purchasing/inbound-board', '게시판'], ['/outbound-reflection', '출고반영'],
     ['/operations/ai-accounts', 'AI 계정공유'], ['/purchasing/quotes', '견적서'], ['/operations/clients', '거래처 정보'], ['/operations/flow', '운영 흐름'], ['/admin/dev-log', '개발 작업 일지'],
+  ] },
+  { title: '설정', items: [
     ['/settings/company', '회사 설정'], ['/settings/marketplaces', '마켓연동'], ['/settings/market-settings', '마켓설정'],
   ] },
 ] as const
 
 export const MENU_PATHS: readonly string[] = MENU_PERMISSION_GROUPS.flatMap((group) => group.items.map(([path]) => path))
-export type MenuAccess = { superAdmin: boolean; allowedMenus: string[] | null; canDeletePurchases?: boolean; newProductsReadOnly?: boolean }
+export type MenuAccess = { superAdmin: boolean; allowedMenus: string[] | null; canDeletePurchases?: boolean; newProductsReadOnly?: boolean; readOnlyMenus?: string[] }
 export const UNRESTRICTED_MENU_ACCESS: MenuAccess = { superAdmin: true, allowedMenus: null }
 
 const matches = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`)
@@ -72,20 +79,40 @@ export function canUseMenu(access: MenuAccess, menu: string): boolean {
 
 export const NEW_PRODUCTS_MENU = '/new-products'
 
+export function isMenuReadOnly(access: MenuAccess, menu: string): boolean {
+  return !access.superAdmin && Boolean(
+    access.readOnlyMenus?.includes(menu) || (menu === NEW_PRODUCTS_MENU && access.newProductsReadOnly),
+  )
+}
+
+export function canEditMenu(access: MenuAccess | null, menu: string): boolean {
+  return Boolean(access && canUseMenu(access, menu) && !isMenuReadOnly(access, menu))
+}
+
 export function canEditNewProducts(access: MenuAccess | null): boolean {
-  return Boolean(access && canUseMenu(access, NEW_PRODUCTS_MENU) && (access.superAdmin || !access.newProductsReadOnly))
+  return canEditMenu(access, NEW_PRODUCTS_MENU)
 }
 
 export function canDeletePurchaseRequests(access: MenuAccess | null): boolean {
   return Boolean(access && (access.superAdmin || (
-    access.canDeletePurchases && ['/purchasing/orders', '/purchasing/purchases', '/purchasing/overdue'].some((menu) => canUseMenu(access, menu))
+    access.canDeletePurchases && ['/purchasing/orders', '/purchasing/purchases', '/purchasing/overdue'].some((menu) => canEditMenu(access, menu))
   )))
+}
+
+export function canAccessInboundBoard(access: MenuAccess): boolean {
+  return canUseMenu(access, '/purchasing/inbound-board')
+    || (access.readOnlyMenus === undefined && canUseMenu(access, '/purchasing/import-documents'))
+}
+
+export function canEditInboundBoard(access: MenuAccess): boolean {
+  return canEditMenu(access, '/purchasing/inbound-board')
+    || (access.readOnlyMenus === undefined && canEditMenu(access, '/purchasing/import-documents'))
 }
 
 export function canAccessPage(access: MenuAccess, href: string): boolean {
   const path = normalizeMenuPath(href)
   if (matches(path, '/admin/accounts')) return access.superAdmin
-  if (path === '/purchasing/inbound-board') return canUseMenu(access, '/purchasing/import-documents')
+  if (path === '/purchasing/inbound-board') return canAccessInboundBoard(access)
   if (matches(path, '/purchasing/shipment-cost-analysis')) {
     return canUseMenu(access, '/purchasing/shipment-cost-analysis') || canUseMenu(access, '/purchasing/shipment-costs')
   }
@@ -101,7 +128,6 @@ export function canAccessPage(access: MenuAccess, href: string): boolean {
 
 /** Shared APIs list all legitimate consuming menus, never trust Referer. */
 const API_MENU_RULES: Array<[string, string[]]> = [
-  ['/api/purchasing/inbound-board', ['/purchasing/import-documents']],
   ['/api/purchasing/product-images', ['/purchasing/orders', '/purchasing/overdue', '/purchasing/china-shipments']],
   ['/api/purchasing/purchase-requests/recommendations', ['/purchasing/purchases']],
   ['/api/purchasing/purchase-requests/budget-comparison', ['/purchasing/purchases']],
@@ -132,17 +158,28 @@ const API_MENU_RULES: Array<[string, string[]]> = [
 
 export function canAccessApi(access: MenuAccess, href: string, method = 'GET'): boolean {
   const path = normalizeMenuPath(href)
+  const writes = !['GET', 'HEAD', 'OPTIONS'].includes(method) || path === '/api/cafe24/callback'
+  if (matches(path, '/api/purchasing/inbound-board')) {
+    return writes
+      ? canEditInboundBoard(access) || (method === 'POST' && canEditMenu(access, '/purchasing/import-documents'))
+      : canAccessInboundBoard(access)
+  }
+  if (/^\/api\/purchasing\/china-shipments\/[^/]+\/import-documents$/.test(path)) {
+    return ['/purchasing/china-shipments', '/purchasing/import-documents', '/purchasing/shipment-costs'].some((menu) => canUseMenu(access, menu))
+  }
+  const apiMenu = menuForPage(path.slice(4))
+  if (writes && apiMenu && isMenuReadOnly(access, apiMenu)) return false
+  if (writes && !access.superAdmin && (access.readOnlyMenus?.length || access.newProductsReadOnly)) {
+    access = { ...access, allowedMenus: (access.allowedMenus ?? [...MENU_PATHS]).filter((menu) => !isMenuReadOnly(access, menu)) }
+  }
   if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
     if (matches(path, '/api/new-products')) return canEditNewProducts(access)
-    if (matches(path, '/api/purchasing/purchase-url-verification') && !access.superAdmin && access.newProductsReadOnly) return false
+    if (matches(path, '/api/purchasing/purchase-url-verification') && isMenuReadOnly(access, NEW_PRODUCTS_MENU)) return false
   }
   if (path === '/api/menu-access' || path === '/api/settings/menu-order' || path === '/api/check-ip') return true
   if (matches(path, '/api/purchasing/quotes/clients')) {
     return (method === 'GET' ? ['/operations/clients', '/purchasing/quotes'] : ['/operations/clients'])
       .some((menu) => canUseMenu(access, menu))
-  }
-  if (/^\/api\/purchasing\/china-shipments\/[^/]+\/import-documents$/.test(path)) {
-    return ['/purchasing/china-shipments', '/purchasing/import-documents', '/purchasing/shipment-costs'].some((menu) => canUseMenu(access, menu))
   }
   if (/^\/api\/purchasing\/purchase-requests\/[^/]+\/inspection(?:\/(?:labels|correction|issues(?:\/[^/]+\/attachments\/[^/]+)?))?$/.test(path)) {
     return ['/purchasing/orders', '/purchasing/overdue'].some((menu) => canUseMenu(access, menu))

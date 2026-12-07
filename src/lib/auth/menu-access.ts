@@ -3,7 +3,7 @@ import { eq, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { userMenuPermissions, userProfiles } from '@/lib/db/schema'
 import { getCurrentUser, type CurrentUser } from './current-user'
-import { canEditNewProducts, canUseMenu, type MenuAccess } from './menu-permissions'
+import { canEditMenu, canEditNewProducts, canUseMenu, isMenuReadOnly, type MenuAccess } from './menu-permissions'
 
 export const getUserAuthorization = cache(async (userId: string, sessionUser?: CurrentUser) => {
   // Session validation already checks the profile and loads current permissions.
@@ -13,6 +13,7 @@ export const getUserAuthorization = cache(async (userId: string, sessionUser?: C
     role: userProfiles.role, deactivatedAt: userProfiles.deactivatedAt, email: userProfiles.email,
     allowedMenus: userMenuPermissions.allowedMenus,
     newProductsReadOnly: sql<boolean | null>`(to_jsonb(${userMenuPermissions})->>'new_products_read_only')::boolean`,
+    readOnlyMenus: sql<string[] | null>`to_jsonb(${userMenuPermissions})->'read_only_menus'`,
     canDeletePurchases: userMenuPermissions.canDeletePurchases,
   }).from(userProfiles)
     .leftJoin(userMenuPermissions, eq(userMenuPermissions.userId, userProfiles.id))
@@ -22,6 +23,7 @@ export const getUserAuthorization = cache(async (userId: string, sessionUser?: C
     superAdmin: row.role === 'super_admin',
     allowedMenus: row.allowedMenus ?? null,
     ...(row.newProductsReadOnly ? { newProductsReadOnly: true } : {}),
+    ...(row.readOnlyMenus ? { readOnlyMenus: row.readOnlyMenus } : {}),
     canDeletePurchases: row.canDeletePurchases ?? false,
   }
   return { deactivatedAt: row.deactivatedAt, email: row.email, access }
@@ -40,9 +42,17 @@ export async function assertMenuAccess(...menus: string[]): Promise<void> {
   }
 }
 
+export async function assertMenuEdit(...menus: string[]): Promise<void> {
+  const user = await getCurrentUser()
+  const access = user && !user.mustChangePassword ? await getUserMenuAccess(user.id, user) : null
+  if (!menus.some((menu) => canEditMenu(access, menu))) {
+    throw new Error('이 메뉴의 수정 권한이 없습니다.')
+  }
+}
+
 export async function assertNewProductsEdit({ linkedMenu = false } = {}): Promise<void> {
   const user = await getCurrentUser()
   const access = user && !user.mustChangePassword ? await getUserMenuAccess(user.id, user) : null
-  if (linkedMenu && access && (access.superAdmin || !access.newProductsReadOnly)) return
+  if (linkedMenu && access && !isMenuReadOnly(access, '/new-products')) return
   if (!canEditNewProducts(access)) throw new Error('상품관리 수정 권한이 없습니다.')
 }

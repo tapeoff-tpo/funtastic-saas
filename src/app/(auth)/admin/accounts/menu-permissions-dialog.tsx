@@ -17,25 +17,32 @@ export function MenuPermissionsDialog({ account, menuPermissionsReady = true, on
   const [unrestricted, setUnrestricted] = useState(account.allowedMenus === null)
   const [canDeletePurchases, setCanDeletePurchases] = useState(account.canDeletePurchases ?? false)
   const [selected, setSelected] = useState<string[]>(account.allowedMenus ?? [...MENU_PATHS])
-  const [readOnlyMenus, setReadOnlyMenus] = useState(() => new Set(account.readOnlyMenus ?? []))
+  const [readOnlyMenus, setReadOnlyMenus] = useState(() => new Set([
+    ...(account.readOnlyMenus ?? []),
+    ...MENU_PATHS.filter((path) => account.allowedMenus !== null && !account.allowedMenus.includes(path)),
+  ]))
   const [pending, startTransition] = useTransition()
   useEffect(() => { ref.current?.showModal() }, [])
 
-  function setMode(paths: readonly string[], mode: string) {
-    if (!unrestricted) {
-      setSelected((current) => mode === 'off'
-        ? current.filter((path) => !paths.includes(path))
-        : [...new Set([...current, ...paths])])
-    }
+  function setMenusOpen(paths: readonly string[], open: boolean) {
+    setSelected((current) => open
+      ? [...new Set([...current, ...paths])]
+      : current.filter((path) => !paths.includes(path)))
+    if (!open) setEditingAllowed(paths, false)
+  }
+
+  function setEditingAllowed(paths: readonly string[], allowed: boolean) {
     setReadOnlyMenus((current) => {
       const next = new Set(current)
       for (const path of paths) {
-        if (mode === 'read') next.add(path)
-        else next.delete(path)
+        if (allowed) next.delete(path)
+        else next.add(path)
       }
       return next
     })
   }
+
+  const isOpen = (path: string) => unrestricted || selected.includes(path)
 
   return <dialog ref={ref} onCancel={(event) => { if (pending) event.preventDefault() }} onClose={onClose}
     aria-labelledby="menu-permissions-title" className="fixed inset-0 m-auto max-h-[90dvh] w-[min(48rem,95vw)] rounded-xl border bg-background p-0 text-foreground shadow-xl backdrop:bg-black/40">
@@ -46,7 +53,7 @@ export function MenuPermissionsDialog({ account, menuPermissionsReady = true, on
         try {
           const result = await saveMenuPermissions({
             targetId: account.id, allowedMenus: unrestricted ? null : selected,
-            canDeletePurchases, readOnlyMenus: [...readOnlyMenus],
+            canDeletePurchases, readOnlyMenus: [...readOnlyMenus].filter(isOpen),
           })
           if (!result.success) { toast.error(result.error); return }
           toast.success('메뉴 권한을 저장했습니다.')
@@ -62,38 +69,54 @@ export function MenuPermissionsDialog({ account, menuPermissionsReady = true, on
           <input type="checkbox" checked={unrestricted} disabled={pending} onChange={(event) => setUnrestricted(event.target.checked)} />
           전체 메뉴 허용 · 앞으로 추가되는 메뉴 포함
         </label>
-        <p className="text-xs text-muted-foreground">분류 전체 또는 메뉴별로 접근 수준을 설정할 수 있습니다. 계정관리와 권한 변경은 최고관리자 전용입니다.</p>
+        <p className="text-xs text-muted-foreground">메뉴를 열면 조회할 수 있습니다. 변경 작업은 수정 허용을 체크하세요.</p>
       </div>
-      <fieldset disabled={pending} className="space-y-4 p-4">
-        {MENU_PERMISSION_GROUPS.map((group) => {
-          const paths = group.items.map(([path]) => path)
-          return <section key={group.title} className="rounded-lg border">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-3 py-2">
-              <h3 className="text-sm font-semibold">{group.title}</h3>
-              <select aria-label={`${group.title} 일괄 권한`} value="" onChange={(event) => setMode(paths, event.target.value)}
-                className="rounded-md border bg-background px-2 py-1 text-xs">
-                <option value="" disabled>분류 일괄 설정</option>
-                {!unrestricted && <option value="off">모두 접근 차단</option>}
-                <option value="read">모두 읽기 전용</option>
-                <option value="edit">모두 읽기·수정</option>
-              </select>
-            </div>
-            <div className="divide-y px-3">
+      <fieldset disabled={pending} className="px-4 py-3">
+        <table aria-label="메뉴별 권한" className="w-full table-fixed text-sm">
+          <thead className="border-b text-xs text-muted-foreground">
+            <tr>
+              <th scope="col" className="py-2 pl-3 text-left font-medium">메뉴</th>
+              <th scope="col" className="w-24 font-medium sm:w-32">메뉴 열기</th>
+              <th scope="col" className="w-24 font-medium sm:w-32">수정 허용</th>
+            </tr>
+          </thead>
+          {MENU_PERMISSION_GROUPS.map((group) => {
+            const paths = group.items.map(([path]) => path)
+            const openPaths = paths.filter(isOpen)
+            const allOpen = openPaths.length === paths.length
+            const editableCount = openPaths.filter((path) => !readOnlyMenus.has(path)).length
+            const allEditable = openPaths.length > 0 && editableCount === openPaths.length
+            return <tbody key={group.title}>
+              <tr className="border-y bg-muted/40">
+                <th scope="rowgroup" className="py-2 pl-3 text-left font-semibold">{group.title}</th>
+                <td className="text-center">
+                  <PermissionCheckbox label={`${group.title} 모두 열기`} checked={allOpen}
+                    mixed={openPaths.length > 0 && !allOpen} disabled={unrestricted}
+                    onChange={(checked) => setMenusOpen(paths, checked)} />
+                </td>
+                <td className="text-center">
+                  <PermissionCheckbox label={`${group.title} 열린 메뉴 모두 수정 허용`} checked={allEditable}
+                    mixed={editableCount > 0 && !allEditable} disabled={openPaths.length === 0}
+                    onChange={(checked) => setEditingAllowed(openPaths, checked)} />
+                </td>
+              </tr>
               {group.items.map(([path, label]) => {
-                const mode = !unrestricted && !selected.includes(path) ? 'off' : readOnlyMenus.has(path) ? 'read' : 'edit'
-                return <label key={path} className="flex items-center justify-between gap-3 py-2 text-sm">
-                  {label}
-                  <select aria-label={`${label} 권한`} value={mode} onChange={(event) => setMode([path], event.target.value)}
-                    className="w-32 rounded-md border bg-background px-2 py-1 text-xs">
-                    {!unrestricted && <option value="off">접근 차단</option>}
-                    <option value="read">읽기 전용</option>
-                    <option value="edit">읽기·수정</option>
-                  </select>
-                </label>
+                const open = isOpen(path)
+                return <tr key={path} className="border-b border-border/50 hover:bg-muted/30">
+                  <th scope="row" className="py-2 pl-5 text-left font-normal">{label}</th>
+                  <td className="text-center">
+                    <PermissionCheckbox label={`${label} 메뉴 열기`} checked={open} disabled={unrestricted}
+                      onChange={(checked) => setMenusOpen([path], checked)} />
+                  </td>
+                  <td className="text-center">
+                    <PermissionCheckbox label={`${label} 수정 허용`} checked={open && !readOnlyMenus.has(path)}
+                      disabled={!open} onChange={(checked) => setEditingAllowed([path], checked)} />
+                  </td>
+                </tr>
               })}
-            </div>
-          </section>
-        })}
+            </tbody>
+          })}
+        </table>
       </fieldset>
       <label className="flex items-center gap-2 border-t p-4 text-sm font-medium">
         <input type="checkbox" checked={canDeletePurchases} disabled={pending} onChange={(event) => setCanDeletePurchases(event.target.checked)} />
@@ -106,4 +129,19 @@ export function MenuPermissionsDialog({ account, menuPermissionsReady = true, on
       </div>
     </form>
   </dialog>
+}
+
+function PermissionCheckbox({ label, checked, mixed = false, disabled, onChange }: {
+  label: string
+  checked: boolean
+  mixed?: boolean
+  disabled?: boolean
+  onChange: (checked: boolean) => void
+}) {
+  return <label className="inline-flex size-8 items-center justify-center">
+    <input type="checkbox" aria-label={label} checked={checked} disabled={disabled}
+      ref={(input) => { if (input) input.indeterminate = mixed }}
+      onChange={(event) => onChange(event.target.checked)}
+      className="size-4 cursor-pointer accent-primary disabled:cursor-default disabled:opacity-40" />
+  </label>
 }

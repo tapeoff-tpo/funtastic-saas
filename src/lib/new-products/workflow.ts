@@ -237,7 +237,6 @@ export type ItemMasterSyncResult = {
 
 export type NewProductSummary = {
   id: string
-  productImageId?: string | null
   productNumber: number
   stageId: string
   stageName: string
@@ -718,48 +717,48 @@ export async function listNewProductSummaries(input: {
       )`
     : sql``
 
-  const [summaryResult, countResult] = await Promise.all([
-    db.execute<NewProductSummary>(sql`
-      SELECT
-        item.id,
-        item.product_number AS "productNumber",
-        item.stage_id AS "stageId",
-        stage.name AS "stageName",
-        stage.tone AS "stageTone",
-        item.owner_operator_id AS "ownerOperatorId",
-        operator.display_name AS "ownerName",
-        item.product_name AS "productName",
-        item.sample_code AS "sampleCode",
-        item.created_at::text AS "createdAt",
-        item.updated_at::text AS "updatedAt",
-        (SELECT attachment.id::text FROM new_product_workflow_attachments attachment
-          WHERE attachment.item_id = item.id AND attachment.user_id = item.user_id AND attachment.kind = 'product_image'
-          ORDER BY attachment.created_at LIMIT 1) AS "productImageId"
-      FROM new_product_workflow_items item
-      JOIN new_product_workflow_stages stage ON stage.id = item.stage_id
-      LEFT JOIN new_product_workflow_operators operator ON operator.id = item.owner_operator_id
-      WHERE item.user_id = ${input.userId}::uuid
-      ${stageCondition}
-      ${searchCondition}
-      ORDER BY ${newProductSummaryOrderSql(sortBy, sortDirection)}
-      LIMIT ${limit}
-      OFFSET ${offset}
-    `),
-    db.execute<{ count: number }>(sql`
-      SELECT COUNT(*)::int AS count
-      FROM new_product_workflow_items item
-      WHERE item.user_id = ${input.userId}::uuid
-      ${stageCondition}
-      ${searchCondition}
-    `),
-  ])
-  const [{ count } = { count: 0 }] = resultRows<{ count: number }>(countResult)
+  const result = await db.execute<{ summaries: NewProductSummary[]; total: number }>(sql`
+    SELECT to_json(ARRAY(
+      SELECT row_to_json(summary)
+      FROM (
+          SELECT
+            item.id,
+            item.product_number AS "productNumber",
+            item.stage_id AS "stageId",
+            stage.name AS "stageName",
+            stage.tone AS "stageTone",
+            item.owner_operator_id AS "ownerOperatorId",
+            operator.display_name AS "ownerName",
+            item.product_name AS "productName",
+            item.sample_code AS "sampleCode",
+            item.created_at::text AS "createdAt",
+            item.updated_at::text AS "updatedAt"
+          FROM new_product_workflow_items item
+          JOIN new_product_workflow_stages stage ON stage.id = item.stage_id
+          LEFT JOIN new_product_workflow_operators operator ON operator.id = item.owner_operator_id
+          WHERE item.user_id = ${input.userId}::uuid
+          ${stageCondition}
+          ${searchCondition}
+          ORDER BY ${newProductSummaryOrderSql(sortBy, sortDirection)}
+          LIMIT ${limit}
+          OFFSET ${offset}
+      ) summary
+    )) AS summaries,
+    (
+        SELECT COUNT(*)::int
+        FROM new_product_workflow_items item
+        WHERE item.user_id = ${input.userId}::uuid
+        ${stageCondition}
+        ${searchCondition}
+    ) AS total
+  `)
+  const [row] = resultRows<{ summaries: NewProductSummary[]; total: number }>(result)
   return {
-    summaries: resultRows<NewProductSummary>(summaryResult).map((item) => ({
+    summaries: (row?.summaries ?? []).map((item) => ({
       ...item,
       stageTone: validTone(item.stageTone),
     })),
-    total: count,
+    total: row?.total ?? 0,
   }
 }
 

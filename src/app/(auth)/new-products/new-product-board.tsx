@@ -99,6 +99,7 @@ export function NewProductBoard({ initialItemId, initialStages, initialLayout, c
   const router = useRouter()
   const [selectedStageIds, setSelectedStageIds] = useState<string[]>([])
   const [query, setQuery] = useState('')
+  const lastListQuery = useRef('')
   const [summaries, setSummaries] = useState<NewProductSummary[]>([])
   const [total, setTotal] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(initialItemId ?? null)
@@ -148,7 +149,10 @@ export function NewProductBoard({ initialItemId, initialStages, initialLayout, c
 
   useEffect(() => {
     const controller = new AbortController()
+    const term = query.trim()
+    const delay = term && term !== lastListQuery.current ? 250 : 0
     const timer = window.setTimeout(async () => {
+      lastListQuery.current = term
       if (selectedStageIds.length === 0 && !query.trim()) {
         setSummaries([])
         setTotal(0)
@@ -189,7 +193,7 @@ export function NewProductBoard({ initialItemId, initialStages, initialLayout, c
       } finally {
         if (!controller.signal.aborted) setListLoading(false)
       }
-    }, 250)
+    }, delay)
     return () => {
       window.clearTimeout(timer)
       controller.abort()
@@ -399,7 +403,6 @@ export function NewProductBoard({ initialItemId, initialStages, initialLayout, c
           sortDirection={sortDirection}
           onSelect={selectProduct}
           onPrepare={prepareProduct}
-          onWarmImage={detailLoader.warm}
           onDeleted={handleDeleted}
           onStageChanged={handleSummaryStageChanged}
           onPageChange={setPage}
@@ -427,7 +430,6 @@ function ProductSummaryList({
   sortDirection,
   onSelect,
   onPrepare,
-  onWarmImage,
   onDeleted,
   onStageChanged,
   onPageChange,
@@ -446,27 +448,12 @@ function ProductSummaryList({
   sortDirection: NewProductSummarySortDirection
   onSelect: (id: string) => void
   onPrepare: (id: string) => void
-  onWarmImage: (url: string) => void
   onDeleted: () => void
   onStageChanged: (itemId: string, stageId: string) => void
   onPageChange: (page: number) => void
   onPageSizeChange: (pageSize: number) => void
   onSortChange: (sort: NewProductSummarySort) => void
 }) {
-  const tableRef = useRef<HTMLTableElement>(null)
-  useEffect(() => {
-    if (!tableRef.current || typeof IntersectionObserver === 'undefined') return
-    const observer = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue
-        const url = (entry.target as HTMLElement).dataset.productImage
-        if (url) onWarmImage(url)
-        observer.unobserve(entry.target)
-      }
-    }, { rootMargin: '100px' })
-    tableRef.current.querySelectorAll('[data-product-image]').forEach((row) => observer.observe(row))
-    return () => observer.disconnect()
-  }, [summaries, loading, onWarmImage])
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [changingStageIds, setChangingStageIds] = useState<string[]>([])
   const [pendingStageIds, setPendingStageIds] = useState<Record<string, string>>({})
@@ -547,7 +534,7 @@ function ProductSummaryList({
         <div className="flex min-h-48 items-center justify-center text-sm text-muted-foreground"><Loader2 className="mr-2 h-5 w-5 animate-spin" />상품 목록을 불러오는 중입니다.</div>
       ) : summaries.length > 0 ? (
         <div className="overflow-x-auto">
-          <table ref={tableRef} className="w-full min-w-[940px] table-fixed text-sm">
+          <table className="w-full min-w-[940px] table-fixed text-sm">
             <thead className="bg-muted/50 text-xs text-muted-foreground">
               <tr className="border-b">
                 {canEdit && <th className="w-12 px-3 py-2.5 text-center">
@@ -573,7 +560,6 @@ function ProductSummaryList({
                 return (
                   <tr
                     key={summary.id}
-                    data-product-image={summary.productImageId ? `/api/new-products/attachments/${summary.productImageId}` : undefined}
                     onPointerEnter={() => onPrepare(summary.id)}
                     onClick={(event) => {
                       if ((event.target as HTMLElement).closest('button, input, label, select')) return

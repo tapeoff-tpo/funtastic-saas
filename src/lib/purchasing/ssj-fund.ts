@@ -187,6 +187,12 @@ export async function getSsjFundData(userId: string, options: { useEcount?: bool
   const ecount = options.useEcount
     ? await (await import('./ssj-ecount-fund')).getSsjEcountPurchasing(userId, asOf, openingDay)
     : null
+  const pendingDetails = pending.map((row) => ({
+    key: rowKey(row), name: row.product_name, code: row.purchase_management_code,
+    bulk: row.bulk_payment_pending, due: row.bulk_payment_due_date, amountCents: purchaseAmount(row),
+  }))
+  const bulkPending = pendingDetails.filter((row) => row.bulk)
+  const bulkKeys = new Set(bulkPending.map((row) => row.key))
   return {
     openingAt: opening?.occurred_at ?? null,
     asOf,
@@ -195,10 +201,9 @@ export async function getSsjFundData(userId: string, options: { useEcount?: bool
       ? events.reduce((sum, event) => sum + Number(event.account_cents), 0) - (ecount?.debitCents ?? debitCents) : null,
     debtCents: opening ? outstandingAdvanceCents(events) : null,
     unknownDebits: options.useEcount ? (ecount?.unknownDebits ?? 0) : unknownDebits,
-    pending: options.useEcount ? (ecount?.pending ?? []) : pending.map((row) => ({
-      key: rowKey(row), name: row.product_name, code: row.purchase_management_code,
-      bulk: row.bulk_payment_pending, due: row.bulk_payment_due_date, amountCents: purchaseAmount(row),
-    })),
+    pending: options.useEcount
+      ? [...(ecount?.pending ?? []).filter((row) => !bulkKeys.has(row.key)), ...bulkPending]
+      : pendingDetails,
     monthlyFunding: [...fundingByMonth.values()].sort((a, b) => b.month.localeCompare(a.month)),
     events: [...events].reverse().slice(0, 100).map((event) => ({
       id: event.event_id, kind: event.kind, accountCents: Number(event.account_cents),

@@ -187,3 +187,32 @@ it('groups all transfers by Korean calendar month and includes the repaid portio
   expect(await voidSsjFundEvent({ userId: anotherWorkspace, actorId: anotherWorkspace, eventId: event('32') }))
     .toContain('SSJ 상환액')
 })
+
+it('adds registered bulk balances and due dates without double-counting the Ecount request', async () => {
+  const userId = event('91')
+  const id = event('92')
+  await memory.client.query(`INSERT INTO products VALUES ($1, 'A', '{"esa009m":{"신규원가(元)":"25"}}')`, [userId])
+  await memory.client.query(`INSERT INTO purchase_request_items VALUES
+    ($1,$2,'purchase_completed','A','대량 상품','bulk',120,120,true,'2026-12-10',200,null,null,'pending')`,
+  [id, userId])
+  await addSsjFundEvent({ ...actor, userId, eventId: event('93'), kind: 'opening', amount: 10_000,
+    openingAt: '2026-11-30T17:30:00+09:00' })
+  const raw = await import('./ssj-ecount-fund')
+  const rawData = vi.spyOn(raw, 'getSsjEcountPurchasing').mockResolvedValue({
+    debitCents: 50_000, unknownDebits: 0,
+    pending: [
+      { key: '["bulk","A"]', name: '원본 대량 상품', code: 'bulk', bulk: false, due: null, amountCents: 300_000 },
+      { key: '["regular","A"]', name: '일반 상품', code: 'regular', bulk: false, due: null, amountCents: 10_000 },
+    ],
+  })
+  try {
+    const data = await getSsjFundData(userId, { useEcount: true })
+    expect(data.balanceCents).toBe(950_000)
+    expect(data.pending).toEqual([
+      expect.objectContaining({ code: 'regular', bulk: false, amountCents: 10_000 }),
+      expect.objectContaining({ code: 'bulk', bulk: true, due: '2026-12-10', amountCents: 280_000 }),
+    ])
+  } finally {
+    rawData.mockRestore()
+  }
+})

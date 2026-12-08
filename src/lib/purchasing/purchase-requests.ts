@@ -2436,6 +2436,7 @@ export async function updatePurchaseRequestStatus(input: {
 export async function updatePurchaseRequestPlanFields(input: {
   userId: string
   id: string
+  memo?: string | null
   requestDate?: string | null
   requestedQuantity?: number
   actualPurchaseQuantity?: number | null
@@ -2485,6 +2486,7 @@ export async function updatePurchaseRequestPlanFields(input: {
   const values: Partial<typeof purchaseRequestItems.$inferInsert> = {
     updatedAt: now,
   }
+  if (input.memo !== undefined) values.memo = emptyToNull(input.memo)
   if (requestedQuantity !== undefined) values.requestedQuantity = requestedQuantity
   if (input.requestDate !== undefined) {
     values.requestDate = input.requestDate || null

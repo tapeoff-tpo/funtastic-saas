@@ -10,7 +10,7 @@ import { PURCHASE_DELAY_REASONS } from '@/lib/purchasing/purchase-delay'
 import { PURCHASE_PAYMENT_STATUSES } from '@/lib/purchasing/purchase-request-status'
 import { createClient } from '@/lib/auth/server'
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
-import { canDeletePurchaseRequests, canUseMenu } from '@/lib/auth/menu-permissions'
+import { canDeletePurchaseRequests, canEditMenu, canUseMenu } from '@/lib/auth/menu-permissions'
 import { PURCHASE_ARRIVAL_WAREHOUSES } from '@/lib/purchasing/purchase-arrival-warehouse'
 
 const price = z.number().min(0).max(999_999_999)
@@ -18,6 +18,7 @@ const price = z.number().min(0).max(999_999_999)
   .nullable().optional()
 
 export const purchaseRequestPlanFieldsBodySchema = z.object({
+  memo: z.string().trim().max(1_000).nullable().optional(),
   requestedQuantity: z.number().int().min(1).max(1_000_000).optional(),
   actualPurchaseQuantity: z.number().int().min(0).max(1_000_000).optional(),
   chinaReceivedQuantity: z.number().int().min(0).max(1_000_000).optional(),
@@ -58,10 +59,11 @@ export async function PATCH(
   if (!body.success) {
     return NextResponse.json({ error: '저장할 발주 정보가 올바르지 않습니다.' }, { status: 400 })
   }
-  if (body.data.purchasePriceComparison) {
-    const access = await getUserMenuAccess(user.id, user)
-    if (!access || !canUseMenu(access, '/purchasing/orders')) {
-      return NextResponse.json({ error: '구매가격을 수정할 권한이 없습니다.' }, { status: 403 })
+  if (body.data.purchasePriceComparison || body.data.memo !== undefined) {
+    const access = await getUserMenuAccess(user.id)
+    const canUpdate = body.data.memo !== undefined ? canEditMenu(access, '/purchasing/orders') : access && canUseMenu(access, '/purchasing/orders')
+    if (!canUpdate) {
+      return NextResponse.json({ error: body.data.memo !== undefined ? '발주 메모를 수정할 권한이 없습니다.' : '구매가격을 수정할 권한이 없습니다.' }, { status: 403 })
     }
   }
 
@@ -111,7 +113,7 @@ export async function DELETE(
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: '로그인이 필요합니다.' }, { status: 401 })
-  if (!canDeletePurchaseRequests(await getUserMenuAccess(user.id, user))) {
+  if (!canDeletePurchaseRequests(await getUserMenuAccess(user.id))) {
     return NextResponse.json({ error: '발주를 삭제할 권한이 없습니다.' }, { status: 403 })
   }
 

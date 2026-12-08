@@ -1,4 +1,5 @@
-import { HistoricalTradeLink, HistoricalTradeRounds } from '../historical-trade-rounds'
+import { CostDashboard } from './cost-dashboard'
+import { loadCostRounds } from './dashboard-data'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { getCurrentUser } from '@/lib/auth/current-user'
@@ -6,7 +7,7 @@ import { getUserMenuAccess } from '@/lib/auth/menu-access'
 import { canAccessPage, canUseMenu } from '@/lib/auth/menu-permissions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { listChinaOutboundShipments } from '@/lib/purchasing/saas-china-outbound'
-import { getConfirmedShipmentCost, listConfirmedShipmentCostIds, listShipmentCostHistory, listShipmentCostSellingPrices } from '@/lib/purchasing/shipment-cost-store'
+import { getConfirmedShipmentCost, listShipmentCostHistory, listShipmentCostSellingPrices } from '@/lib/purchasing/shipment-cost-store'
 import { getPurchasingItemTradeDataBySku, getPurchasingItemWorksCostsBySku } from '@/lib/purchasing/items'
 import { getPriceRegistrationFees } from '@/lib/analytics/price-registration-fees'
 import { getMallBasePrice, marketplaceFeeId, priceAmount, registrationPriceKey, registrationShippingKey } from '@/lib/analytics/price-registration-values'
@@ -26,20 +27,17 @@ export default async function ShipmentCostAnalysisPage({
   const access = await getUserMenuAccess(user.id, user)
   if (!access || !canAccessPage(access, path)) return null
   const [params, workspaceId] = await Promise.all([searchParams, getWorkspaceUserId(user.id)])
-  if (typeof params.history === 'string') return <HistoricalTradeRounds page="shipment-cost-analysis" userId={workspaceId} selection={params.history} />
-  const [shipments, confirmedIds] = await Promise.all([
-    listChinaOutboundShipments(workspaceId),
-    listConfirmedShipmentCostIds(workspaceId),
-  ])
-  const ids = new Set(confirmedIds)
-  const confirmedShipments = shipments.filter(({ id }) => ids.has(id))
-  const selectedId = Array.isArray(params.shipment) ? params.shipment[0] : params.shipment
-  const selected = confirmedShipments.find(({ id }) => id === selectedId)
-  const confirmed = selected ? await getConfirmedShipmentCost(workspaceId, selected.id) : null
-
+  const requested = params.shipment ?? params.history
+  const selectedId = typeof requested === 'string' && requested !== 'all'
+    ? params.shipment == null && !requested.startsWith('imported:') ? 'imported:' + requested : requested
+    : undefined
+  const rounds = await loadCostRounds(workspaceId)
+  const selected = selectedId && !selectedId.startsWith('imported:') ? (await listChinaOutboundShipments(workspaceId)).find(s=>s.id===selectedId) : undefined
+  const confirmed = selected ? await getConfirmedShipmentCost(workspaceId,selected.id) : null
   return <div className="min-w-0 space-y-4">
-    <div className="flex items-center justify-between"><h1 className="text-2xl font-semibold">원가분석</h1><HistoricalTradeLink page="shipment-cost-analysis" /></div>
-    {selected && confirmed ? <>
+    <div className="flex items-center justify-between"><h1 className="text-2xl font-semibold">원가분석</h1></div>
+    <CostDashboard rounds={rounds} selected={selectedId}/>
+    {selected && confirmed && <details><summary>판매채널별 예상 마진</summary>
       <Link href={path} className="text-sm underline">확정 회차 목록으로</Link>
       <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4">
         <div>
@@ -51,18 +49,7 @@ export default async function ShipmentCostAnalysisPage({
             className="rounded border bg-background px-3 py-1.5 text-sm">원가 수정하기</Link>}
       </div>
       <ConfirmedCostDetails workspaceId={workspaceId} shipmentId={selected.id} confirmed={confirmed} />
-    </> : <section className="overflow-hidden rounded-lg border bg-background" aria-label="확정 회차">
-      {selectedId && <p role="alert" className="p-4 text-sm">확정된 원가를 찾을 수 없습니다.</p>}
-      {confirmedShipments.length ? <ul className="divide-y">
-        {confirmedShipments.map((shipment) => <li key={shipment.id}>
-          <Link href={`${path}?shipment=${encodeURIComponent(shipment.id)}`}
-            className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 hover:bg-amber-50">
-            <span className="font-medium">{shipment.displayName || shipment.shipmentNo}</span>
-            <span className="text-sm text-muted-foreground">{[shipment.shipmentNo, shipment.plannedOutboundDate].filter(Boolean).join(' · ')}</span>
-          </Link>
-        </li>)}
-      </ul> : <p className="p-4 text-sm text-muted-foreground">확정된 원가 회차가 없습니다.</p>}
-    </section>}
+    </details>}
   </div>
 }
 

@@ -1,6 +1,6 @@
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
 import { canAccessPage } from '@/lib/auth/menu-permissions'
-import { HistoricalTradeLink, HistoricalTradeRounds } from '../historical-trade-rounds'
+import { HistoricalTradeRounds, listImportedTradeRounds, mergeTradeRoundList } from '../historical-trade-rounds'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
@@ -20,11 +20,12 @@ export default async function ShipmentCostsPage({
   const user = await getCurrentUser()
   if (!user) return null
   const [params, workspaceUserId] = await Promise.all([searchParams, getWorkspaceUserId(user.id)])
-  if (typeof params.history === 'string') {
+  if (typeof params.shipment === 'string' && params.shipment.startsWith('imported:') || typeof params.history === 'string' && params.history !== 'all') {
     const access = await getUserMenuAccess(user.id, user)
     if (!access || !canAccessPage(access, '/purchasing/shipment-costs')) return null
-    return <HistoricalTradeRounds page="shipment-costs" userId={workspaceUserId} selection={params.history} />
+    return <HistoricalTradeRounds page="shipment-costs" userId={workspaceUserId} selection={String(params.shipment ?? params.history)} />
   }
+  const imported = await listImportedTradeRounds(workspaceUserId, false)
   const shipments = await listChinaOutboundShipments(workspaceUserId)
   const selectedId = Array.isArray(params.shipment) ? params.shipment[0] : params.shipment
   const selected = shipments.find((shipment) => shipment.id === selectedId)
@@ -36,8 +37,21 @@ export default async function ShipmentCostsPage({
     redirect(`/purchasing/shipment-cost-analysis?shipment=${encodeURIComponent(selected.id)}`)
   }
 
+  const rounds = mergeTradeRoundList(shipments.map((shipment) => ({
+    id: shipment.id,
+    label: shipment.displayName || shipment.shipmentNo,
+    date: shipment.plannedOutboundDate ?? shipment.createdAt.toISOString().slice(0, 10),
+    confirmed: confirmedIds.has(shipment.id),
+    detail: [shipment.displayName ? shipment.shipmentNo : null, shipment.plannedOutboundDate,
+      shipment.destinationName, confirmedIds.has(shipment.id) ? '원가 확정' : null].filter(Boolean).join(' · '),
+  })), imported.map((round) => ({
+    ...round,
+    confirmed: false,
+    detail: `${round.date} · ${round.hasCost ? '재계산 원가' : '검토 필요'}`,
+  })))
+
   return <div className="min-w-0 space-y-4">
-    <div className="flex items-center justify-between"><h1 className="text-2xl font-semibold">원가계산</h1><HistoricalTradeLink page="shipment-costs" /></div>
+    <div className="flex items-center justify-between"><h1 className="text-2xl font-semibold">원가계산</h1><Link href="/purchasing/shipment-cost-analysis" className="rounded border bg-background px-3 py-1.5 text-sm">원가분석 대시보드</Link></div>
     {selected ? <>
       <Link href="/purchasing/shipment-costs" className="inline-flex text-sm underline">출고 목록으로</Link>
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-background p-4">
@@ -53,16 +67,13 @@ export default async function ShipmentCostsPage({
     </> : <>
       {selectedId && <p role="alert" className="text-sm text-red-700">출고작업을 찾을 수 없습니다.</p>}
       <section aria-label="출고 건 목록" className="overflow-hidden rounded-lg border bg-background">
-        {shipments.length === 0 ? <p className="p-5 text-sm text-muted-foreground">등록된 중국출고 요청이 없습니다.</p> :
+        {!rounds.length ? <p className="p-5 text-sm text-muted-foreground">등록된 중국출고 요청이 없습니다.</p> :
           <ul className="divide-y">
-            {shipments.map((shipment) => <li key={shipment.id}>
-              <Link href={`/purchasing/shipment-costs?shipment=${encodeURIComponent(shipment.id)}`}
-                className={`flex flex-wrap items-center justify-between gap-2 px-4 py-3 ${confirmedIds.has(shipment.id) ? 'bg-amber-50 hover:bg-amber-100' : 'hover:bg-muted'}`}>
-                <span className="font-medium">{shipment.displayName || shipment.shipmentNo}</span>
-                <span className="text-sm text-muted-foreground">{[
-                  shipment.displayName ? shipment.shipmentNo : null,
-                  shipment.plannedOutboundDate, shipment.destinationName, confirmedIds.has(shipment.id) ? '원가 확정' : null,
-                ].filter(Boolean).join(' · ')}</span>
+            {rounds.map((round) => <li key={round.id}>
+              <Link href={`/purchasing/shipment-costs?shipment=${encodeURIComponent(round.id)}`}
+                className={`flex flex-wrap items-center justify-between gap-2 px-4 py-3 ${round.confirmed ? 'bg-amber-50 hover:bg-amber-100' : 'hover:bg-muted'}`}>
+                <span className="font-medium">{round.label}</span>
+                <span className="text-sm text-muted-foreground">{round.detail}</span>
               </Link>
             </li>)}
           </ul>}

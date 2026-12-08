@@ -109,7 +109,7 @@ async function loadEvents(executor: Executor, userId: string) {
   `)
 }
 
-export async function getSsjFundData(userId: string) {
+export async function getSsjFundData(userId: string, options: { useEcount?: boolean } = {}) {
   const [events, purchases, debits, bulkPayments] = await db.transaction((tx) => Promise.all([
     loadEvents(tx, userId),
     loadPurchases(tx, userId),
@@ -183,14 +183,19 @@ export async function getSsjFundData(userId: string) {
     if (amount === null) unknownDebits++
     else debitCents += amount
   }
+  const asOf = dayInKorea(new Date().toISOString())
+  const ecount = options.useEcount
+    ? await (await import('./ssj-ecount-fund')).getSsjEcountPurchasing(userId, asOf, openingDay)
+    : null
   return {
     openingAt: opening?.occurred_at ?? null,
-    asOf: dayInKorea(new Date().toISOString()),
-    balanceCents: opening
-      ? events.reduce((sum, event) => sum + Number(event.account_cents), 0) - debitCents : null,
+    asOf,
+    calculationBasis: options.useEcount ? 'ecount' as const : 'ledger' as const,
+    balanceCents: opening && (!options.useEcount || ecount)
+      ? events.reduce((sum, event) => sum + Number(event.account_cents), 0) - (ecount?.debitCents ?? debitCents) : null,
     debtCents: opening ? outstandingAdvanceCents(events) : null,
-    unknownDebits,
-    pending: pending.map((row) => ({
+    unknownDebits: options.useEcount ? (ecount?.unknownDebits ?? 0) : unknownDebits,
+    pending: options.useEcount ? (ecount?.pending ?? []) : pending.map((row) => ({
       key: rowKey(row), name: row.product_name, code: row.purchase_management_code,
       bulk: row.bulk_payment_pending, due: row.bulk_payment_due_date, amountCents: purchaseAmount(row),
     })),

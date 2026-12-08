@@ -31,7 +31,7 @@ export default async function PurchasePaymentFlowPage() {
   })
   const [fundLedger, ssjFund, access] = await Promise.all([
     getPurchaseFundLedgerData(workspaceUserId, 100, exchangeRateReference.rate),
-    getSsjFundData(workspaceUserId),
+    getSsjFundData(workspaceUserId, { useEcount: true }),
     getUserMenuAccess(user.id, user),
   ])
 

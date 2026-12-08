@@ -176,7 +176,7 @@ function EventForm({ referenceRate, opening = false, unavailable = false, outsta
 }
 
 export function SsjFundPanel({ data, rate, canManage }: {
-  data: SsjFundData
+  data: Omit<SsjFundData, 'calculationBasis'> & Partial<Pick<SsjFundData, 'calculationBasis'>>
   rate: CnyKrwReferenceRate
   canManage: boolean
 }) {
@@ -199,8 +199,8 @@ export function SsjFundPanel({ data, rate, canManage }: {
     ? data.debtCents + Math.max(0, unpaid - data.balanceCents) : null
   const cards = [
     {
-      label: '현재 계정 잔액', value: data.balanceCents, detail: '1688 계정 기준',
-      canRecheck: data.unknownDebits > 0,
+      label: '현재 계정 잔액', value: data.balanceCents, detail: data.calculationBasis === 'ecount' ? 'Ecount 로우데이터 · SSJ 등록 거래' : '1688 계정 기준',
+      canRecheck: data.calculationBasis !== 'ecount' && data.unknownDebits > 0,
       provisional: data.unknownDebits > 0,
     },
     { label: '선충전금', value: data.debtCents, detail: 'SSJ 미상환금' },

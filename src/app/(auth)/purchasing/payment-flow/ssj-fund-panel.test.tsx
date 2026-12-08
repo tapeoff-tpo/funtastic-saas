@@ -2,6 +2,8 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { SsjFundPanel } from './ssj-fund-panel'
 
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }))
+
 vi.mock('./ssj-fund-actions', () => ({
   saveSsjFundEvent: vi.fn(),
   deleteSsjFundEvent: vi.fn(),

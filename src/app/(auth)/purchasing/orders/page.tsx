@@ -927,8 +927,8 @@ export async function PurchasingOrdersView({
                         {rowNumber.toLocaleString('ko-KR')}
                       </td>
                       <td data-purchase-column="status" className="px-2 py-2 text-center align-middle">
-                        {isMainOrders && item.status === 'purchased' && item.id ? (
-                          <PurchaseRequestMemo key={item.memo} id={item.id} label={displayStatusLabel} memo={item.memo} productName={item.productName} />
+                        {isMainOrders && item.status !== 'requested' && item.id ? (
+                          <PurchaseRequestMemo key={item.memo} id={item.id} label={displayStatusLabel} completed={item.status === 'completed'} memo={item.memo} productName={item.productName} />
                         ) : (
                           <Badge variant={item.status === 'completed' ? 'default' : 'secondary'}>{displayStatusLabel}</Badge>
                         )}

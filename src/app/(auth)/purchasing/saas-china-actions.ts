@@ -337,7 +337,6 @@ export async function saveChinaOutboundBoxesMeasurementsAction(input: unknown): 
     const actor = await getActor()
     await saveChinaOutboundBoxesMeasurements({ ...value, userId: actor.userId })
     revalidateSaasChinaPaths()
-    revalidatePath('/purchasing/import-documents')
   })
 }
 
@@ -563,6 +562,7 @@ async function getActor() {
 }
 
 function revalidateSaasChinaPaths() {
+  revalidatePath('/purchasing/import-documents')
   revalidatePath('/purchasing/saas-china-inventory')
   revalidatePath('/purchasing/china-shipments')
   // Shipment reservations, dispatches, and cancellations can move a linked

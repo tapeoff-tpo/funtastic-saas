@@ -27,7 +27,9 @@ export default async function ImportDocumentsPage({
     const post = typeof params.post === 'string' ? '?post=' + encodeURIComponent(params.post) : ''
     redirect('/purchasing/inbound-board' + post)
   }
-  const shipments = await listChinaOutboundShipments(workspaceUserId)
+  const shipments = (await listChinaOutboundShipments(workspaceUserId)).filter(
+    (shipment) => shipment.status === 'ready' || shipment.status === 'dispatched',
+  )
   const selectedId = Array.isArray(params.shipment) ? params.shipment[0] : params.shipment
   const selected = shipments.find((shipment) => shipment.id === selectedId)
 

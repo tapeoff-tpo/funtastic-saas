@@ -4057,7 +4057,16 @@ async function appendInspectionPackingInTransaction(
   pieces: InspectionPackingPiece[],
 ) {
   const boxes = await tx.select().from(chinaOutboundBoxes).where(and(eq(chinaOutboundBoxes.userId, input.userId), eq(chinaOutboundBoxes.shipmentId, input.shipmentId)))
-  const numbers = nextAvailableBoxNumbers(pieces.length, boxes.map((box) => box.boxNo))
+  const occupied = new Set(boxes.map((box) => box.boxNo))
+  const preferred = pieces.map((piece) => {
+    const number = piece.inspectionBoxNo
+    if (!number || occupied.has(number)) return undefined
+    occupied.add(number)
+    return number
+  })
+  const missingCount = preferred.filter((number) => number === undefined).length
+  const fallback = missingCount ? nextAvailableBoxNumbers(missingCount, occupied).values() : [][Symbol.iterator]()
+  const numbers = preferred.map((number) => number ?? fallback.next().value!)
   const item = await getChinaOutboundShipmentItem(tx, input.userId, input.shipmentId, input.shipmentItemId)
   const packedQuantity = item.packedQuantity + pieces.reduce((sum, piece) => sum + piece.quantity, 0)
   if (packedQuantity > item.reservedQuantity) throw new Error('자동 박스분할 수량이 실제 출고수량을 초과합니다.')

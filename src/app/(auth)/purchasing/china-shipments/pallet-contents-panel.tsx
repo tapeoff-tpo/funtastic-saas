@@ -14,9 +14,9 @@ import { useChinaWorkGuard } from './unsaved-china-work'
 import type { ChinaOutboundPalletSavedState } from '@/lib/purchasing/china-outbound-save-state'
 import type { ChinaShipmentDetailView, PalletSummary } from './china-shipments-board'
 
-export function PalletContentsPanel({ shipmentId, summaries: serverSummaries, boxItems, items, editable, dimensionsEditable = editable, isPending, assignmentEditor, unassignedBoxes = [], initiallyExpanded = false, onFinalConfirmed }: {
+export function PalletContentsPanel({ shipmentId, summaries: serverSummaries, boxItems, items, editable, dimensionsEditable = editable, isPending, assignmentEditor, unassignedBoxes = [], initiallyExpanded = false, finalized = false, onFinalConfirmed }: {
   shipmentId: string; summaries: PalletSummary[]; boxItems: ChinaShipmentDetailView['boxItems']; items: ChinaShipmentDetailView['items']
-  editable: boolean; dimensionsEditable?: boolean; isPending: boolean; assignmentEditor?: ReactNode; unassignedBoxes?: ChinaShipmentDetailView['boxes']; initiallyExpanded?: boolean; onFinalConfirmed?: () => void
+  editable: boolean; dimensionsEditable?: boolean; isPending: boolean; assignmentEditor?: ReactNode; unassignedBoxes?: ChinaShipmentDetailView['boxes']; initiallyExpanded?: boolean; finalized?: boolean; onFinalConfirmed?: () => Promise<boolean>
 }) {
   const [palletSaves, setPalletSaves] = useState<Record<string, { source: string; pallet: ChinaOutboundPalletSavedState }>>({})
   const summaries = serverSummaries.map((summary) => {
@@ -66,19 +66,27 @@ export function PalletContentsPanel({ shipmentId, summaries: serverSummaries, bo
   const looseSignature = JSON.stringify(unassignedBoxes)
   const looseConfirmed = savedLooseSignature === looseSignature || unassignedBoxes.every((box) => box.completionStatus === 'completed')
   const allPalletsConfirmed = summaries.every((summary) => confirmed[summary.pallet.id] ?? summary.pallet.completionStatus === 'completed')
-  const finalConfirmed = finalSnapshot === snapshot && allPalletsConfirmed && looseConfirmed && !guard.hasDraftKind('pallet') && !guard.hasDraftKind('box')
+  const [savingFinal, setSavingFinal] = useState(false)
+  const finalConfirmed = finalized || finalSnapshot === snapshot && allPalletsConfirmed && looseConfirmed && !guard.hasDraftKind('pallet') && !guard.hasDraftKind('box')
   async function confirmLoose() {
     if (looseTotals.cbm == null || looseTotals.weightKg == null) { toast.error('낱박스 CBM과 무게를 2단계에서 입력해주세요.'); return false }
     const result = await saveChinaOutboundBoxCompletionStatusesAction({ shipmentId, updates: unassignedBoxes.map((box) => ({ boxId: box.id, status: 'completed' })) })
     if (!result.ok) { toast.error(result.error); return false }
     setSavedLooseSignature(looseSignature); router.refresh(); return true
   }
-  function confirmFinal() {
+  async function confirmFinal() {
     if (guard.hasDraftKind('pallet') || guard.hasDraftKind('box')) { toast.error('변경한 규격을 먼저 저장해주세요.'); return }
     if (!allPalletsConfirmed || !looseConfirmed) { toast.error('파렛트와 낱박스를 먼저 확정해주세요.'); return }
     if (totals.cbm == null || totals.weightKg == null) { toast.error('CBM과 무게의 미입력 값을 확인해주세요.'); return }
-    setFinalSnapshot(snapshot)
-    onFinalConfirmed?.()
+    if (!onFinalConfirmed) { setFinalSnapshot(snapshot); return }
+    setSavingFinal(true)
+    try {
+      if (await onFinalConfirmed()) setFinalSnapshot(snapshot)
+    } catch {
+      toast.error('최종 적재 확정에 실패했습니다.')
+    } finally {
+      setSavingFinal(false)
+    }
   }
   return <section className="space-y-5" aria-label="사용 파렛트">
     <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">사용 파렛트</h3><div className="flex flex-wrap items-center gap-3 text-sm"><span>{totals.palletCount} PLT + {totals.looseBoxCount} BOX, {totals.palletCount + totals.looseBoxCount} CTN</span>{assignmentEditor && <button type="button" disabled={isPending || guard.busy} onClick={() => dialog.current?.showModal()} className="rounded-md border px-3 py-1">파렛트 배정 수정</button>}</div></div>
@@ -99,7 +107,7 @@ export function PalletContentsPanel({ shipmentId, summaries: serverSummaries, bo
       </div></div>{looseOpen && boxList(unassignedBoxes)}
     </article>}
     <div className={`space-y-3 rounded-lg border p-4 ${finalConfirmed ? 'border-amber-300 bg-amber-50' : 'bg-muted/30'}`}>
-      <div className="flex flex-wrap items-center justify-between gap-3"><p className="font-semibold">최종 출고 합계</p><button type="button" disabled={isPending || guard.busy || savingLoose || totals.totalBoxCount === 0} onClick={confirmFinal} className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-40">{finalConfirmed ? '확정됨 · 다시 확인' : '최종 적재 확정'}</button></div>
+      <div className="flex flex-wrap items-center justify-between gap-3"><p className="font-semibold">최종 출고 합계</p><button type="button" disabled={isPending || guard.busy || savingLoose || savingFinal || finalized || totals.totalBoxCount === 0} onClick={confirmFinal} className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-40">{finalConfirmed ? '확정됨 · 다시 확인' : '최종 적재 확정'}</button></div>
       {finalConfirmed && <><div className="flex flex-wrap gap-x-6 gap-y-2 text-sm tabular-nums"><span>{totals.palletCount} PLT + {totals.looseBoxCount} BOX, {totals.palletCount + totals.looseBoxCount} CTN</span><span>최종 CBM <strong>{formatChinaOutboundCbm(totals.cbm)}</strong></span><span>최종 무게 <strong>{totals.weightKg?.toLocaleString('ko-KR')} kg</strong></span></div><a href={`/api/purchasing/china-shipments/${encodeURIComponent(shipmentId)}/export`} className="inline-flex rounded-md border bg-white px-3 py-2 text-sm">최종 합계·적재리스트 엑셀 다운로드</a></>}
     </div>
     {assignmentEditor && <dialog ref={dialog} data-purchasing-translate aria-label="파렛트 배정 수정" onCancel={(event) => { if (isPending || guard.busy) event.preventDefault() }} className="m-auto max-h-[90dvh] w-[min(72rem,96vw)] overflow-auto rounded-xl border bg-background p-4 text-foreground backdrop:bg-black/40"><div className="mb-3 flex items-center justify-between"><h3 className="font-semibold">파렛트 배정 수정</h3><button type="button" disabled={isPending || guard.busy} onClick={() => dialog.current?.close()} className="rounded border px-3 py-1">닫기</button></div>{assignmentEditor}</dialog>}

@@ -40,8 +40,8 @@ export function ImportDocumentsWorkspace({ shipments, selectedShipmentId, invali
       </select>
       {pending && <span className="text-muted-foreground">불러오는 중…</span>}
     </label>
-    {invalidSelection && <p role="alert" className="text-sm text-red-700">출고작업을 찾을 수 없습니다.</p>}
-    {!shipments.length && <p className="rounded-lg border p-8 text-center text-sm text-muted-foreground">등록된 중국출고 요청이 없습니다.</p>}
+    {invalidSelection && <p role="alert" className="text-sm text-red-700">{mode === 'document' ? '최종 적재를 확정한 출고 건을 선택해 주세요.' : '출고작업을 찾을 수 없습니다.'}</p>}
+    {!shipments.length && <p className="rounded-lg border p-8 text-center text-sm text-muted-foreground">{mode === 'document' ? '최종 적재를 확정한 중국출고 회차가 없습니다.' : '등록된 중국출고 요청이 없습니다.'}</p>}
     {mode === 'document' && <div role="tablist" aria-label="무역서류 종류" className="flex gap-2 border-b">{[['invoice', '인보이스·패킹리스트'], ['korea', '한국 출고서류']].map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={document === key} onClick={() => { if (dirty && !window.confirm('저장하지 않은 내용을 닫고 이동할까요?')) return; setDirty(false); updateView({ document: key }) }} className={`px-4 py-2 text-sm ${document === key ? 'border-b-2 border-primary font-semibold' : 'text-muted-foreground'}`}>{label}</button>)}</div>}
     {selectedShipmentId && (mode === 'document' && document === 'korea' ? <KoreaShippingDocumentPanel shipmentId={selectedShipmentId} group={group} onPublished={(id) => router.push('/purchasing/inbound-board?post=' + encodeURIComponent(id))} onGroupChange={(value) => updateView({ group: value })} /> : <ImportDocumentEditor mode={mode} shipmentId={selectedShipmentId} onDirtyChange={setDirty} />)}
   </div>

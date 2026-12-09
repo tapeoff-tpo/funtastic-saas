@@ -4,6 +4,7 @@ import { dimensionNumber, estimateChinaOutboundBoxDimensions } from './china-out
 export type InspectionPackingPiece = {
   receiptBoxId: string; trackingNumber: string; receivedQuantity: number; quantity: number
   lengthCm: number; widthCm: number; heightCm: number; weightKg: number | null
+  inspectionBoxNo?: string
   outboundBoxId?: string
 }
 
@@ -158,10 +159,12 @@ export function planInspectionPacking(input: {
     if (consumed > box.quantity!) return []
     const quantity = Math.min(remaining, box.quantity! - consumed)
     if (quantity <= 0) continue
-    result.push({ receiptBoxId: box.id, trackingNumber: box.trackingNumber, receivedQuantity: box.quantity!, quantity,
+    const wholeBox = quantity === box.quantity && consumed === 0
+    const inspectionBoxNo = wholeBox ? inspection.boxNumbers?.[box.id]?.trim() : undefined
+    result.push({ ...(inspectionBoxNo ? { inspectionBoxNo } : {}), receiptBoxId: box.id, trackingNumber: box.trackingNumber, receivedQuantity: box.quantity!, quantity,
       lengthCm: box.lengthCm!, widthCm: box.widthCm!, heightCm: box.heightCm!,
       // A partial box has different contents/tare. Its weight must be measured again.
-      weightKg: quantity === box.quantity && consumed === 0 ? box.weightKg : null,
+      weightKg: wholeBox ? box.weightKg : null,
     })
     remaining -= quantity
     if (!remaining) break

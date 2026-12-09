@@ -561,9 +561,10 @@ describe('createChinaOutboundShipment', () => {
 
   it('creates initial boxes from the exact reserved receipt and leaves physical stock unchanged', async () => {
     inspectedLot()
+    Object.assign(purchaseItems[0]!.purchaseInspection as object, { boxNumbers: { 'receipt-a': '261207-006' } })
     await createChinaOutboundShipment({ userId: workspaceUserId, createdBy: 'admin', lines: [{ inventoryId: 'inventory-a', quantity: 10 }] })
     expect(boxItems.map((row) => row.quantity)).toEqual([6, 4])
-    expect(boxes.map((row) => [row.boxNo, row.lengthCm, row.grossWeightKg])).toEqual([['1', '50', '3'], ['2', '20', '2']])
+    expect(boxes.map((row) => [row.boxNo, row.lengthCm, row.grossWeightKg])).toEqual([['261207-006', '50', '3'], ['1', '20', '2']])
     expect(shipmentItems[0]).toMatchObject({ reservedQuantity: 10, packedQuantity: 10 })
     expect(allocations[0]).toMatchObject({ inspectionBoxes: [expect.objectContaining({ trackingNumber: 'SF001', quantity: 6 }), expect.objectContaining({ trackingNumber: 'YT002', quantity: 4 })] })
     expect(inventories[0]!.onHandQuantity).toBe(10)

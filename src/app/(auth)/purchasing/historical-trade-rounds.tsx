@@ -44,8 +44,10 @@ function importedRoundLabel(date: string, folder: string) {
 export async function listImportedTradeRounds(userId: string, analysis = false) {
   const [table] = await client<{ available: boolean }[]>`SELECT to_regclass('historical_trade_rounds') IS NOT NULL AS available`
   if (!table?.available) return []
-  const rounds = await client<{ id: string; label: string; date: string; hasCost: boolean; bl: string | null }[]>`
+  const rounds = await client<{ id: string; label: string; date: string; hasCost: boolean; week: string | null; rate: number | null; bl: string | null }[]>`
     SELECT 'imported:' || source_key AS id, record->>'folder' AS label, shipment_date::text AS date,
+      record->'weeklyCalculation'->>'week' AS week,
+      (record->'weeklyCalculation'->>'rate')::float8 AS rate,
       COALESCE(record->'documentData'->'forwarding'->>'bl', record->'forwarder'->0->>'bl') AS bl,
       jsonb_path_exists(COALESCE(record->'weeklyCalculation',record->'recalculation'), '$.rows[*] ? (@.unitKrw.type() == "number")') AS "hasCost"
     FROM historical_trade_rounds WHERE user_id = ${userId}

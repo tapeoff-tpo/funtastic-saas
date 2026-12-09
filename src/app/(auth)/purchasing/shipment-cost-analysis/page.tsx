@@ -5,7 +5,7 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
-import { canAccessPage, canUseMenu } from '@/lib/auth/menu-permissions'
+import { canAccessPage, canEditMenu, canUseMenu } from '@/lib/auth/menu-permissions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { listChinaOutboundShipments } from '@/lib/purchasing/saas-china-outbound'
 import { getConfirmedShipmentCost, listShipmentCostHistory, listShipmentCostSellingPrices } from '@/lib/purchasing/shipment-cost-store'
@@ -34,7 +34,10 @@ export default async function ShipmentCostAnalysisPage({
     : undefined
   const rounds = await loadCostRounds(workspaceId)
   const pricedSkus = [...new Set(rounds.flatMap(round => round.rows.filter(row => row.unitKrw != null).map(row => row.sku)))]
-  const sellingPrices = await listShipmentCostSellingPrices(workspaceId, pricedSkus)
+  const [sellingPrices, worksCosts] = await Promise.all([
+    listShipmentCostSellingPrices(workspaceId, pricedSkus),
+    getPurchasingItemWorksCostsBySku(workspaceId, pricedSkus),
+  ])
   const registeredPriceSkus = [...sellingPrices].filter(([, entry]) => {
     const registration = entry.registration ?? {}
     return [getCommonPrice(registration), priceAmount(registration['B2B 판매가']), priceAmount(registration['B2C 판매가'])]
@@ -44,7 +47,7 @@ export default async function ShipmentCostAnalysisPage({
   const confirmed = selected ? await getConfirmedShipmentCost(workspaceId,selected.id) : null
   return <div className="min-w-0 space-y-4">
     <div className="flex items-center justify-between"><h1 className="text-2xl font-semibold">원가분석</h1></div>
-    <CostDashboard rounds={rounds} selected={selectedId} registeredPriceSkus={registeredPriceSkus}/>
+    <CostDashboard rounds={rounds} selected={selectedId} registeredPriceSkus={registeredPriceSkus} worksCosts={Object.fromEntries(worksCosts)} canUpdateWorks={canEditMenu(access, path) && canEditMenu(access, '/costs')}/>
     {selected && confirmed && <details><summary>판매채널별 예상 마진</summary>
       <Link href={path} className="text-sm underline">확정 회차 목록으로</Link>
       <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4">

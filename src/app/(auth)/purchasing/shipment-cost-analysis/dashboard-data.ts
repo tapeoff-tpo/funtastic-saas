@@ -1,6 +1,6 @@
 import { client } from '@/lib/db'
 
-export type CostPoint = { sku: string; name: string; option?: string; unitKrw: number | null; works?: number | null; freight: number; qty: number }
+export type CostPoint = { sku: string; name: string; option?: string; unitKrw: number | null; works?: number | null; freight: number; qty: number; unitCny?: number | null; cbm?: number | null }
 export type CostRound = { id: string; date: string; label: string; rows: CostPoint[]; issues: string[] }
 
 export async function loadCostRounds(owner: string): Promise<CostRound[]> {
@@ -9,7 +9,8 @@ export async function loadCostRounds(owner: string): Promise<CostRound[]> {
     select 'imported:' || source_key as id, shipment_date::text as date, record->>'folder' as label,
       coalesce(calc->'issues','[]') as issues,
       coalesce((select jsonb_agg(jsonb_build_object('sku',r->'sku','name',r->'name','option',r->'option',
-        'unitKrw',r->'unitKrw','works',r->'works','qty',r->'qty','freight',r->'freight'))
+        'unitKrw',r->'unitKrw','works',r->'works','qty',r->'qty','freight',r->'freight','unitCny',r->'unitCny',
+        'cbm',(r->>'base')::numeric+(r->>'extra')::numeric))
         from jsonb_array_elements(calc->'rows') r),'[]') as rows
     from historical_trade_rounds cross join lateral (select coalesce(record->'weeklyCalculation', record->'recalculation') as calc) c
     where user_id=${owner}` : []

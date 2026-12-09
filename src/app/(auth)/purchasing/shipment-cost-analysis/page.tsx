@@ -1,3 +1,4 @@
+import { Suspense } from 'react'
 import { CostDashboard } from './cost-dashboard'
 import { loadCostRounds } from './dashboard-data'
 import type { Metadata } from 'next'
@@ -10,7 +11,7 @@ import { listChinaOutboundShipments } from '@/lib/purchasing/saas-china-outbound
 import { getConfirmedShipmentCost, listShipmentCostHistory, listShipmentCostSellingPrices } from '@/lib/purchasing/shipment-cost-store'
 import { getPurchasingItemTradeDataBySku, getPurchasingItemWorksCostsBySku } from '@/lib/purchasing/items'
 import { getPriceRegistrationFees } from '@/lib/analytics/price-registration-fees'
-import { getMallBasePrice, marketplaceFeeId, priceAmount, registrationPriceKey, registrationShippingKey } from '@/lib/analytics/price-registration-values'
+import { getCommonPrice, getMallBasePrice, marketplaceFeeId, priceAmount, registrationPriceKey, registrationShippingKey } from '@/lib/analytics/price-registration-values'
 import { findMarketplaceProductIds, getManualRegistrationTargets } from '../../analytics/price-table/price-table-columns'
 import { ShipmentCostAnalysis } from './shipment-cost-analysis'
 
@@ -32,11 +33,18 @@ export default async function ShipmentCostAnalysisPage({
     ? params.shipment == null && !requested.startsWith('imported:') ? 'imported:' + requested : requested
     : undefined
   const rounds = await loadCostRounds(workspaceId)
+  const pricedSkus = [...new Set(rounds.flatMap(round => round.rows.filter(row => row.unitKrw != null).map(row => row.sku)))]
+  const sellingPrices = await listShipmentCostSellingPrices(workspaceId, pricedSkus)
+  const registeredPriceSkus = [...sellingPrices].filter(([, entry]) => {
+    const registration = entry.registration ?? {}
+    return [getCommonPrice(registration), priceAmount(registration['B2B 판매가']), priceAmount(registration['B2C 판매가'])]
+      .some(price => price != null && price > 0)
+  }).map(([sku]) => sku)
   const selected = selectedId && !selectedId.startsWith('imported:') ? (await listChinaOutboundShipments(workspaceId)).find(s=>s.id===selectedId) : undefined
   const confirmed = selected ? await getConfirmedShipmentCost(workspaceId,selected.id) : null
   return <div className="min-w-0 space-y-4">
     <div className="flex items-center justify-between"><h1 className="text-2xl font-semibold">원가분석</h1></div>
-    <CostDashboard rounds={rounds} selected={selectedId}/>
+    <CostDashboard rounds={rounds} selected={selectedId} registeredPriceSkus={registeredPriceSkus}/>
     {selected && confirmed && <details><summary>판매채널별 예상 마진</summary>
       <Link href={path} className="text-sm underline">확정 회차 목록으로</Link>
       <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4">
@@ -48,7 +56,9 @@ export default async function ShipmentCostAnalysisPage({
           <Link href={`/purchasing/shipment-costs?shipment=${encodeURIComponent(selected.id)}&view=edit`}
             className="rounded border bg-background px-3 py-1.5 text-sm">원가 수정하기</Link>}
       </div>
-      <ConfirmedCostDetails workspaceId={workspaceId} shipmentId={selected.id} confirmed={confirmed} />
+      <Suspense fallback={<p role="status" className="py-3 text-sm text-muted-foreground">판매채널별 예상 마진을 불러오는 중</p>}>
+        <ConfirmedCostDetails workspaceId={workspaceId} shipmentId={selected.id} confirmed={confirmed} />
+      </Suspense>
     </details>}
   </div>
 }

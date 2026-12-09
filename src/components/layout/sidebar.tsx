@@ -1,6 +1,6 @@
 'use client'
 
-import Link from 'next/link'
+import { MenuLink } from './menu-link'
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { usePathname } from 'next/navigation'
 import {
@@ -436,10 +436,9 @@ export function Sidebar({ onCollapse, onNavigate, mobile = false }: SidebarProps
           active ? 'bg-gray-800 text-white' : 'text-gray-400 hover:bg-gray-800 hover:text-white'
         } ${opts.position && dropTarget === item.href ? 'ring-1 ring-inset ring-sky-400' : ''}`}
       >
-        <Link
+        <MenuLink
           href={item.href}
           draggable={false}
-          prefetch={false}
           onClick={() => onNavigate?.()}
           className={`flex min-w-0 flex-1 items-center font-medium ${
             mobile
@@ -449,7 +448,7 @@ export function Sidebar({ onCollapse, onNavigate, mobile = false }: SidebarProps
         >
           <Icon className={mobile ? 'h-4 w-4 shrink-0' : 'h-3.5 w-3.5 shrink-0'} />
           <span className="min-w-0 whitespace-normal break-keep [overflow-wrap:anywhere]">{item.label}</span>
-        </Link>
+        </MenuLink>
         {opts.position && opts.siblings && renderDragHandle(item.label, opts.position, opts.siblings)}
         {opts.showStar && (
           <button

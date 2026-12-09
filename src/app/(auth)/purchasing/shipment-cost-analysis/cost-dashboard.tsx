@@ -2,54 +2,152 @@
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useMemo, useState } from 'react'
-import type { CostRound } from './dashboard-data'
+import { useEffect, useMemo, useState } from 'react'
+import type { CostPoint, CostRound } from './dashboard-data'
 
+const PRICE_STORAGE_KEY = 'funtastic-cost-analysis-sale-prices'
 const won = (value: number) => Math.round(value).toLocaleString('ko-KR') + '원'
-export function CostDashboard({ rounds, selected }: { rounds: CostRound[]; selected?: string }) {
+export function CostDashboard({ rounds, selected, registeredPriceSkus }: { rounds: CostRound[]; selected?: string; registeredPriceSkus: string[] }) {
   const [query,setQuery] = useState('')
   const [sku,setSku] = useState('')
+  const [countFilter, setCountFilter] = useState('')
+  const [direction, setDirection] = useState('')
+  const [sort, setSort] = useState('gap')
+  const [prices, setPrices] = useState<Record<string, number>>({})
+  const [notice, setNotice] = useState('')
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(PRICE_STORAGE_KEY)
+      if (saved) setPrices(JSON.parse(saved) ?? {})
+    } catch {}
+  }, [])
   const router = useRouter()
   const focus = selected ?? ''
   const scoped = useMemo(()=>rounds.filter(r=>!focus || r.id===focus),[rounds,focus])
+  const comparisonRounds = useMemo(() => {
+    const index = rounds.findIndex(round => round.id === focus)
+    return index < 0 ? rounds : rounds.slice(0, index + 1)
+  }, [rounds, focus])
   const products = useMemo(()=>{
-    const items = new Map<string,{sku:string;name:string;option?:string;count:number;gap:number|null}>()
-    for(const round of scoped) for(const row of round.rows) {
-      if(row.unitKrw == null) continue
-      items.set(row.sku,{...row,count:(items.get(row.sku)?.count ?? 0)+1,gap:row.works == null ? null : row.unitKrw-row.works})
+    const items = new Map<string, CostPoint & { count: number; gap: number | null; change: number | null }>()
+    const inScope = new Set(scoped.flatMap(round => round.rows.filter(row => row.unitKrw != null).map(row => row.sku)))
+    for (const round of comparisonRounds) {
+      const seen = new Set<string>()
+      for (const row of round.rows) {
+        if (row.unitKrw == null || seen.has(row.sku) || !inScope.has(row.sku)) continue
+        seen.add(row.sku)
+        const previous = items.get(row.sku)
+        items.set(row.sku, {
+          ...row,
+          count: (previous?.count ?? 0) + 1,
+          gap: row.works == null ? null : row.unitKrw - row.works,
+          change: previous?.unitKrw == null ? null : row.unitKrw - previous.unitKrw,
+        })
+      }
     }
-    return [...items.values()].sort((a,b)=>(b.gap ?? -Infinity)-(a.gap ?? -Infinity) || b.count-a.count || a.sku.localeCompare(b.sku))
-  },[scoped])
-  const filtered = products.filter(p=>[p.sku,p.name,p.option].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+    return [...items.values()]
+  }, [comparisonRounds, scoped])
+  const registeredPrices = useMemo(() => new Set(registeredPriceSkus), [registeredPriceSkus])
+  const isNew = (product: { sku: string; count: number }) => product.count === 1 && !registeredPrices.has(product.sku)
+  const filtered = products.filter(product =>
+    [product.sku, product.name, product.option].join(' ').toLowerCase().includes(query.trim().toLowerCase()) &&
+    (countFilter !== 'new' || isNew(product)) &&
+    (countFilter !== 'single' || product.count === 1) &&
+    (countFilter !== 'repeat' || product.count > 1) &&
+    (direction !== 'up' || (product.gap ?? 0) >= 1) &&
+    (direction !== 'down' || (product.gap ?? 0) <= -1) &&
+    (direction !== 'rising' || (product.change ?? 0) >= 1)
+  ).sort((a, b) => {
+    if (sort === 'count') return b.count - a.count
+    if (sort === 'fall') return (a.gap ?? Infinity) - (b.gap ?? Infinity)
+    if (sort === 'recent') return (b.change ?? -Infinity) - (a.change ?? -Infinity)
+    return (b.gap ?? -Infinity) - (a.gap ?? -Infinity)
+  })
   const picked = filtered.find(p=>p.sku===sku) ?? filtered[0]
-  const history = useMemo(()=>rounds.flatMap(r=>{
+  const history = useMemo(()=>comparisonRounds.flatMap(r=>{
     const row=r.rows.find(p=>p.sku===picked?.sku)
     return row && row.unitKrw!=null ? [{...row,cost:row.unitKrw,date:r.date,id:r.id,label:r.label}] : []
-  }),[rounds,picked?.sku])
+  }),[comparisonRounds,picked?.sku])
   const last = history.at(-1)
-  const computed = scoped.filter(r=>r.rows.some(p=>p.unitKrw!=null))
+  const prior = history.at(-2)
+  const freightPerUnit = (row: CostPoint) => row.qty > 0 ? row.freight / row.qty : 0
+  const volumePerUnit = (row: CostPoint) => row.cbm != null && row.qty > 0 ? row.cbm / row.qty : null
+  const beforeVolume = prior ? volumePerUnit(prior) : null
+  const afterVolume = last ? volumePerUnit(last) : null
   const incomplete = scoped.filter(r=>!r.rows.length || r.rows.some(p=>p.unitKrw==null))
   const ceiling = Math.max(1,...history.flatMap(p=>[p.cost,p.works ?? 0]))
   return <div className="space-y-4">
-    <select aria-label="분석 회차" className="rounded border bg-background p-2 text-sm" value={focus} onChange={e=>router.push('/purchasing/shipment-cost-analysis'+(e.target.value ? '?shipment='+encodeURIComponent(e.target.value) : ''))}>
-      <option value="">전체 회차</option>{rounds.slice().reverse().map(r=><option key={r.id} value={r.id}>{r.label}</option>)}
-    </select>
-    <div className="grid grid-cols-3 gap-3">{[['분석 대상 회차',scoped.length],['원가 산출 회차',computed.length],['원가 산출 품목',products.length]].map(([label,value])=><div key={label} className="rounded-lg border bg-background p-4"><div className="text-sm text-muted-foreground">{label}</div><strong className="text-2xl">{value.toLocaleString()}</strong></div>)}</div>
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <select aria-label="분석 회차" className="rounded border bg-background p-2 text-sm" value={focus} onChange={e=>router.push('/purchasing/shipment-cost-analysis'+(e.target.value ? '?shipment='+encodeURIComponent(e.target.value) : ''))}>
+        <option value="">전체 회차</option>{rounds.slice().reverse().map(r=><option key={r.id} value={r.id}>{r.label}</option>)}
+      </select>
+      <button onClick={() => setDirection('up')} className="rounded border bg-amber-50 px-3 py-2">상향 검토 {products.filter(p => (p.gap ?? 0) >= 1).length}품목</button>
+      <button onClick={() => setDirection('down')} className="rounded border bg-teal-50 px-3 py-2">하향 검토 {products.filter(p => (p.gap ?? 0) <= -1).length}품목</button>
+    </div>
     <div className="grid gap-4 lg:grid-cols-[minmax(240px,1fr)_2fr]">
       <section className="rounded-lg border bg-background p-4"><h2 className="font-semibold">상품별 원가</h2>
         <input aria-label="상품 검색" placeholder="상품명·옵션·품목코드 검색" value={query} onChange={e=>setQuery(e.target.value)} className="my-3 w-full rounded border p-2 text-sm"/>
-        <p className="mb-2 text-xs text-muted-foreground">최근 원가가 WORKS 기준보다 많이 오른 순</p>
-        <div className="max-h-96 overflow-y-auto">{filtered.map(p=><button key={p.sku} onClick={()=>setSku(p.sku)} aria-pressed={p.sku===picked?.sku} className="block w-full border-b p-2 text-left text-sm aria-pressed:bg-teal-50">{p.name} {p.option}<small className="block text-muted-foreground">{p.sku} · {p.count}회차</small></button>)}</div>
+        <div className="mb-3 flex flex-wrap gap-2 text-xs">
+          <select aria-label="회차 수" className="rounded border bg-background p-1" value={countFilter} onChange={e => setCountFilter(e.target.value)}>
+            <option value="">전체 회차 수</option><option value="new">신상품 (1회 · 판매가 없음)</option><option value="single">1회 산출</option><option value="repeat">2회 이상 산출</option>
+          </select>
+          <select aria-label="가격 검토 구분" className="rounded border bg-background p-1" value={direction} onChange={e => setDirection(e.target.value)}>
+            <option value="">모든 상품</option><option value="up">WORKS 대비 상향 검토</option><option value="down">WORKS 대비 하향 검토</option><option value="rising">직전 회차 대비 상승</option>
+          </select>
+          <select aria-label="상품 정렬" className="rounded border bg-background p-1" value={sort} onChange={e => setSort(e.target.value)}>
+            <option value="gap">WORKS 대비 높은 순</option><option value="fall">WORKS 대비 낮은 순</option><option value="count">회차 많은 순</option><option value="recent">직전 회차 대비 상승순</option>
+          </select>
+        </div>
+        <div className="max-h-96 overflow-y-auto">{filtered.map(p=><button key={p.sku} onClick={()=>setSku(p.sku)} aria-pressed={p.sku===picked?.sku} className="block w-full border-b p-2 text-left text-sm aria-pressed:bg-teal-50">{p.name} {p.option}<small className="block text-muted-foreground">{p.sku} · {p.count}회차{isNew(p) && " · 신상품"}{p.gap != null && <> · WORKS 대비 {p.gap > 0 ? "+" : ""}{won(p.gap)}</>}</small></button>)}</div>
       </section>
       <section className="min-w-0 rounded-lg border bg-background p-4">{last && picked ? <>
         <h2 className="font-semibold">{picked.name} {picked.option}</h2><p className="text-sm text-muted-foreground">{picked.sku} · 전체 회차 원가 추이</p>
         <div className="my-4 flex flex-wrap gap-5 text-sm"><span>최근 개당 원가 <b>{won(last.cost)}</b></span><span>WORKS 기준 <b>{last.works==null?'미등록':won(last.works)}</b></span>{history.length>1 && <span>직전 회차 대비 <b>{won(last.cost-history[history.length-2].cost)}</b></span>}</div>
+        <p className="mb-3 text-xs text-muted-foreground">회차별 반영 판매가는 이 브라우저에 저장됩니다.</p>
+        <p role="status" className="text-sm">{notice}</p>
+        {prior && <div className="mb-4 rounded border bg-muted/30 p-3 text-sm">
+          <h3 className="font-medium">직전 회차와 달라진 항목</h3>
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+            <span>매입단가 {prior.unitCny != null && last.unitCny != null ? `${prior.unitCny.toFixed(2)} → ${last.unitCny.toFixed(2)}위안` : '비교 자료 부족'}</span>
+            <span>개당 부피 {beforeVolume != null && afterVolume != null ? `${beforeVolume.toFixed(5)} → ${afterVolume.toFixed(5)} CBM` : '비교 자료 부족'}</span>
+            <span>개당 배분 운임 {won(freightPerUnit(prior))} → {won(freightPerUnit(last))}</span>
+          </div>
+          {beforeVolume != null && beforeVolume > 0 && afterVolume != null && afterVolume >= beforeVolume * 1.2 && <p className="mt-2 text-amber-800">개당 부피가 20% 이상 증가했습니다. 포장 규격과 입력값을 확인해 주세요.</p>}
+        </div>}
         <p className="mb-2 text-xs text-muted-foreground">청록은 수수료·중국 배송비 포함 매입액, 주황은 배분 운임, 검은 선은 WORKS 기준원가입니다.</p>
         <div className="max-h-96 space-y-3 overflow-y-auto">{history.slice().reverse().map(p=>{
           const freight=p.qty>0?p.freight/p.qty:0
-          return <div key={p.id} className="text-sm"><div className="flex justify-between"><span>{p.label}</span><strong>{won(p.cost)}</strong></div>
+          const priceKey = JSON.stringify([p.sku, p.id])
+          return <div key={priceKey} className="text-sm"><div className="flex justify-between"><span>{p.label}</span><strong>{won(p.cost)}</strong></div>
             <div className="relative my-1 flex h-4 rounded bg-slate-100"><span className="bg-teal-600" style={{width:Math.max(0,p.cost-freight)/ceiling*100+'%'}}/><span className="bg-amber-400" style={{width:freight/ceiling*100+'%'}}/>{p.works!=null && <span className="absolute h-full border-l-2 border-slate-900" style={{left:p.works/ceiling*100+'%'}}/>}</div>
-            <small>매입 {won(p.cost-freight)} · 운임 {won(freight)}</small></div>
+            <small>매입 {won(p.cost-freight)} · 운임 {won(freight)}</small>
+            <form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={event => {
+              event.preventDefault()
+              const value = String(new FormData(event.currentTarget).get('price') ?? '').trim()
+              const amount = Number(value)
+              if (value && (!Number.isSafeInteger(amount) || amount < 1)) {
+                setNotice('반영 판매가는 1원 이상 정수로 입력해 주세요.')
+                return
+              }
+              const next = { ...prices }
+              if (value) next[priceKey] = amount
+              else delete next[priceKey]
+              try {
+                localStorage.setItem(PRICE_STORAGE_KEY, JSON.stringify(next))
+                setPrices(next)
+                setNotice(value ? `${p.label} 반영 판매가 ${won(amount)} 저장됨` : `${p.label} 반영 판매가 기록 삭제됨`)
+              } catch {
+                setNotice('브라우저에 저장하지 못했습니다.')
+              }
+            }}>
+              <label className="flex items-center gap-2 text-xs">
+                반영 판매가 (원)
+                <input aria-label={`${p.label} 반영 판매가 (원)`} name="price" type="number" min="1" step="1"
+                  defaultValue={prices[priceKey] ?? ''} className="w-28 rounded border bg-background px-2 py-1 text-right" />
+              </label>
+              <button className="rounded border px-2 py-1 text-xs">저장</button>
+              {prices[priceKey] != null && <span className="text-xs text-teal-700">반영가 {won(prices[priceKey])}</span>}
+            </form></div>
         })}</div></>:<p>선택한 조건에 산출된 상품 원가가 없습니다.</p>}</section>
     </div>
     <details className="rounded-lg border bg-background p-4"><summary className="cursor-pointer font-medium">미산출 품목이 있는 회차 {incomplete.length}건</summary>{incomplete.map(r=><div key={r.id} className="border-b py-2 text-sm"><Link className="underline" href={'/purchasing/shipment-costs?shipment='+encodeURIComponent(r.id)}>{r.label}</Link> · {r.rows.length ? `미산출 ${r.rows.filter(p=>p.unitKrw==null).length}품목` : '원가 미산출'}<p className="text-muted-foreground">{r.issues.join(' · ') || '매입 단가·수량·배송비 확인 필요'}</p></div>)}</details>

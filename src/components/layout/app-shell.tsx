@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { ArrowUp, ChevronsRight, Menu, X } from 'lucide-react'
 import { Sidebar } from './sidebar'
@@ -23,6 +23,7 @@ export function AppShell({ children, menuAccess = UNRESTRICTED_MENU_ACCESS }: Ap
   const readOnly = activeMenu && isMenuReadOnly(menuAccess, activeMenu)
   const is1688TrackingPopup = pathname === '/purchasing/orders/1688-tracking-run'
   const mainRef = useRef<HTMLElement>(null)
+  const scrollPositions = useRef(new Map<string, number>())
   const [showScrollTop, setShowScrollTop] = useState(false)
   const [mobileMenuPath, setMobileMenuPath] = useState<string | null>(null)
   const mobileMenuOpen = mobileMenuPath === pathname
@@ -33,6 +34,14 @@ export function AppShell({ children, menuAccess = UNRESTRICTED_MENU_ACCESS }: Ap
       return false
     }
   })
+
+  useLayoutEffect(() => {
+    if (mainRef.current) {
+      const position = scrollPositions.current.get(pathname) ?? 0
+      mainRef.current.scrollTop = position
+      setShowScrollTop(position > 300)
+    }
+  }, [pathname])
 
   function toggleCollapsed() {
     setCollapsed((prev) => {
@@ -105,7 +114,11 @@ export function AppShell({ children, menuAccess = UNRESTRICTED_MENU_ACCESS }: Ap
           </div>
           <main
             ref={mainRef}
-            onScroll={(event) => setShowScrollTop(event.currentTarget.scrollTop > 300)}
+            onScroll={(event) => {
+              const position = event.currentTarget.scrollTop
+              scrollPositions.current.set(pathname, position)
+              setShowScrollTop(position > 300)
+            }}
             className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-gray-50 p-3 pb-[calc(5rem+env(safe-area-inset-bottom))] sm:p-4 sm:pb-[calc(5rem+env(safe-area-inset-bottom))] md:p-6 md:pb-24"
           >
             <PurchasingLanguageSwitcher />

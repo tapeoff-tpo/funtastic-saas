@@ -1,6 +1,6 @@
 'use client'
 
-import Link from 'next/link'
+import { MenuLink } from './menu-link'
 import { usePathname } from 'next/navigation'
 import { Home, X } from 'lucide-react'
 import { getRouteLabel, tabPathname, useNavState } from './nav-state'
@@ -18,9 +18,8 @@ export function TabBar() {
   return (
     <div className="flex h-9 items-stretch gap-px overflow-x-auto border-b border-gray-200 bg-gray-100 px-1">
       {/* Home / Dashboard tab — always present, not closable */}
-      <Link
+      <MenuLink
         href={home}
-        prefetch={false}
         className={`flex items-center gap-1.5 px-3 text-xs font-medium transition-colors ${
           isHome
             ? 'border-t-2 border-blue-500 bg-white text-gray-900'
@@ -29,7 +28,7 @@ export function TabBar() {
         title={getRouteLabel(home)}
       >
         <Home className="h-3.5 w-3.5" />
-      </Link>
+      </MenuLink>
 
       {tabs.filter((tab) => canAccessPage(access, tab.href)).map((tab) => {
         // tab.href may include query string (e.g. "/orders?from=...") so compare by pathname.
@@ -45,14 +44,13 @@ export function TabBar() {
                 : 'text-gray-600 hover:bg-gray-200 hover:text-gray-900'
             }`}
           >
-            <Link
+            <MenuLink
               href={tab.href}
-              prefetch={false}
               className="flex items-center px-3 py-1 text-xs font-medium"
               title={label}
             >
               <span className="max-w-[140px] truncate">{label}</span>
-            </Link>
+            </MenuLink>
             <button
               type="button"
               onClick={(e) => {

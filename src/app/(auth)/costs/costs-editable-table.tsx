@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useMemo, useState, useTransition } from 'react'
 import { ChevronLeft, ChevronRight, ClipboardList, ExternalLink, Pencil, Plus, Save, Tag, WandSparkles, X } from 'lucide-react'
-import { useRouter } from 'next/navigation'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { purchaseMasterPriceKeys } from '@/lib/purchasing/purchase-price-comparison'
@@ -15,6 +15,7 @@ import {
 import type { ShipmentCostHistoryRow } from '@/lib/purchasing/shipment-cost-store'
 
 export type CostEditableRow = {
+  hasCustomsDutyHistory?: boolean
   id: string
   data: Record<string, string | null>
   purchaseUrlVerificationStatus?: 'confirm_required' | null
@@ -67,6 +68,24 @@ export function CostsEditableTable({
   onSelectionChange?: (rows: CostEditableRow[]) => void
 }) {
   const router = useRouter()
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
+  const activeSort = searchParams.get('sort')
+  const descending = searchParams.get('direction') === 'desc'
+
+  function sortHeader(key: string, label: string) {
+    return <button type="button" className="inline-flex items-center gap-1 whitespace-nowrap hover:underline" onClick={() => {
+      const params = new URLSearchParams(searchParams.toString())
+      params.set('sort', key)
+      params.set('direction', activeSort === key && !descending ? 'desc' : 'asc')
+      params.delete('page')
+      router.push(`${pathname}?${params}`, { scroll: false })
+    }}>{label}<span aria-hidden="true">{activeSort === key ? descending ? '↓' : '↑' : '↕'}</span></button>
+  }
+
+  function sortState(key: string) {
+    return activeSort === key ? descending ? 'descending' as const : 'ascending' as const : undefined
+  }
   const [editingRow, setEditingRow] = useState<CostEditableRow | null>(null)
   const [isCreating, setIsCreating] = useState(false)
   const [draft, setDraft] = useState<Record<string, string>>({})
@@ -222,19 +241,25 @@ export function CostsEditableTable({
   function renderHeader(header: string) {
     if (header === WAREHOUSE_GROUP.start) {
       return (
-        <HeaderToggle label={header} expanded={openGroups.warehouse} onToggle={() => toggleGroup('warehouse')} />
+        <HeaderToggle label={header} titleControl={sortHeader(header, itemFieldLabel(header))} expanded={openGroups.warehouse} onToggle={() => toggleGroup('warehouse')} />
       )
     }
     if (header === EXTRA_GROUP.start) {
       return (
-        <HeaderToggle label={header} expanded={openGroups.extra} onToggle={() => toggleGroup('extra')} />
+        <HeaderToggle label={header} titleControl={sortHeader(header, itemFieldLabel(header))} expanded={openGroups.extra} onToggle={() => toggleGroup('extra')} />
       )
     }
-    return itemFieldLabel(header)
+    return sortHeader(header, itemFieldLabel(header))
   }
 
   function renderCell(row: CostEditableRow, header: string) {
     const value = row.data[header]
+    if (header === '검역대상 여부' && row.hasCustomsDutyHistory) {
+      return <span className="inline-flex flex-wrap items-center gap-1">
+        {value && <span>{value}</span>}
+        <span className="rounded border border-amber-200 bg-amber-50 px-1.5 text-xs text-amber-900">관세 이력 있음</span>
+      </span>
+    }
     if (header !== PURCHASE_URL_HEADER) {
       if (!value) return '-'
       const isProductIdentity = header === codeHeader || header === nameHeader || header === '중국어 상품명' || header === '규격정보' || header === '옵션명'
@@ -317,16 +342,16 @@ export function CostsEditableTable({
                   )
                 }
                 if (column.type === 'updatedAt') {
-                  return <th key="updated-at" className="whitespace-nowrap px-3 py-2.5 text-left font-medium">{UPDATED_AT_HEADER}</th>
+                  return <th key="updated-at" aria-sort={sortState('updatedAt')} className="whitespace-nowrap px-3 py-2.5 text-left font-medium">{sortHeader('updatedAt', UPDATED_AT_HEADER)}</th>
                 }
                 if (column.type === 'purchasingStatus') {
-                  return <th key="purchasing-status" className="w-[150px] px-3 py-2.5 text-left font-medium">발주 상태</th>
+                  return <th key="purchasing-status" aria-sort={sortState('purchasingStatus')} className="w-[150px] px-3 py-2.5 text-left font-medium">{sortHeader('purchasingStatus', '발주 상태')}</th>
                 }
                 if (column.type === 'purchaseUrl') {
-                  return <th key="purchase-url" className="w-[240px] px-3 py-2.5 text-left font-medium">{PURCHASE_URL_HEADER}</th>
+                  return <th key="purchase-url" aria-sort={sortState(PURCHASE_URL_HEADER)} className="w-[240px] px-3 py-2.5 text-left font-medium">{sortHeader(PURCHASE_URL_HEADER, PURCHASE_URL_HEADER)}</th>
                 }
                 return (
-                  <th key={column.header} className={headerClassName(column.header)}>
+                  <th key={column.header} aria-sort={sortState(column.header)} className={headerClassName(column.header)}>
                     {renderHeader(column.header)}
                   </th>
                 )
@@ -510,10 +535,12 @@ export function CostsEditableTable({
 
 function HeaderToggle({
   label,
+  titleControl,
   expanded,
   onToggle,
 }: {
   label: string
+  titleControl: React.ReactNode
   expanded: boolean
   onToggle: () => void
 }) {
@@ -527,7 +554,7 @@ function HeaderToggle({
       >
         {expanded ? <ChevronLeft className="size-3.5" /> : <ChevronRight className="size-3.5" />}
       </button>
-      {label}
+      {titleControl}
     </span>
   )
 }

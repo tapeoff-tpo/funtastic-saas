@@ -175,7 +175,7 @@ export async function getPurchasingItems(input: {
   search?: string
   exactSku?: string
   filters?: Partial<Record<Esa009mHeader, string>>
-  sort?: Esa009mHeader | 'createdAt' | 'updatedAt'
+  sort?: Esa009mHeader | 'createdAt' | 'updatedAt' | 'purchasingStatus'
   direction?: PurchasingItemSortDirection
   includeOutgoingMetrics?: boolean
 }) {
@@ -205,6 +205,7 @@ export async function getPurchasingItems(input: {
     items: rows.map((row) => ({
       id: row.id,
       data: ensurePurchasingItemIdentity(purchasingItemData(row.metadata), row),
+      hasCustomsDutyHistory: row.metadata?.customsDutyHistory != null,
       purchaseUrlVerificationStatus: purchaseUrlVerificationStatus(row.metadata),
       purchaseUrlVerification: purchaseUrlVerification(row.metadata),
       purchasingStatus: row.purchasingStatus,
@@ -1179,10 +1180,11 @@ function purchasingItemConditions(
 }
 
 function purchasingItemOrderBy(
-  sort: Esa009mHeader | 'createdAt' | 'updatedAt' = '품목코드',
+  sort: Esa009mHeader | 'createdAt' | 'updatedAt' | 'purchasingStatus' = '품목코드',
   direction: PurchasingItemSortDirection = 'asc',
 ) {
   if (sort === 'createdAt') return direction === 'desc' ? desc(products.createdAt) : asc(products.createdAt)
+  if (sort === 'purchasingStatus') return direction === 'desc' ? desc(products.purchasingStatus) : asc(products.purchasingStatus)
   const field = sort === 'updatedAt'
     ? products.updatedAt
     : sort === '품목코드'

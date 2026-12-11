@@ -4,7 +4,7 @@ import { canUseMenu } from '@/lib/auth/menu-permissions'
 import type { Metadata } from 'next'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCurrentUser } from '@/lib/auth/current-user'
-import { ESA009M_HEADERS, getPurchasingItems } from '@/lib/purchasing/items'
+import { ESA009M_HEADERS, getPurchasingItems, type Esa009mHeader } from '@/lib/purchasing/items'
 import { listShipmentCostHistory, type ShipmentCostHistoryRow } from '@/lib/purchasing/shipment-cost-store'
 import { CostsPageClient } from './costs-page-client'
 
@@ -20,6 +20,10 @@ export default async function CostsPage({
   const page = Math.max(1, Number(single(params.page)) || 1)
   const pageSize = 50
   const search = single(params.search)?.trim() || undefined
+  const requestedSort = single(params.sort)
+  const sort = requestedSort === 'updatedAt' || requestedSort === 'purchasingStatus'
+    ? requestedSort
+    : ESA009M_HEADERS.includes(requestedSort as Esa009mHeader) ? requestedSort as Esa009mHeader : 'createdAt'
   const user = await getCurrentUser()
   if (!user) return null
 
@@ -32,8 +36,8 @@ export default async function CostsPage({
     pageSize,
     search,
     exactSku,
-    sort: 'createdAt',
-    direction: 'desc',
+    sort,
+    direction: sort === 'createdAt' || single(params.direction) === 'desc' ? 'desc' : 'asc',
   })
   const skus = items.map((item) => item.data['품목코드']?.trim()).filter((sku): sku is string => Boolean(sku))
   const historyBySku = new Map<string, ShipmentCostHistoryRow[]>()
@@ -52,6 +56,7 @@ export default async function CostsPage({
         rows={items.map((item) => ({
           id: item.id,
           data: item.data,
+          hasCustomsDutyHistory: item.hasCustomsDutyHistory,
           shipmentCostHistory: historyBySku.get(item.data['품목코드']?.trim() ?? ''),
           purchaseUrlVerificationStatus: item.purchaseUrlVerificationStatus,
           purchasingStatus: item.purchasingStatus,

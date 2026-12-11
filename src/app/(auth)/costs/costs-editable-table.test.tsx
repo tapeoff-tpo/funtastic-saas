@@ -2,8 +2,32 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CostsEditableTable } from './costs-editable-table'
 
-const refresh = vi.hoisted(() => vi.fn())
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh, push: vi.fn() }) }))
+const { refresh, push, searchParams } = vi.hoisted(() => ({
+  refresh: vi.fn(),
+  push: vi.fn(),
+  searchParams: new URLSearchParams(),
+}))
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh, push }),
+  usePathname: () => '/costs',
+  useSearchParams: () => searchParams,
+}))
+
+it('toggles quarantine sorting and preserves search', () => {
+  searchParams.set('search', 'SKU-A')
+  searchParams.set('sort', '검역대상 여부')
+  searchParams.set('direction', 'asc')
+  searchParams.set('page', '4')
+  try {
+    render(<CostsEditableTable headers={[...headers, '검역대상 여부']} rows={[row]} />)
+    expect(screen.getByRole('columnheader', { name: '검역대상 여부' })).toHaveAttribute('aria-sort', 'ascending')
+    fireEvent.click(screen.getByRole('button', { name: '검역대상 여부' }))
+    const target = new URL(push.mock.calls[0][0], 'https://example.com')
+    expect(Object.fromEntries(target.searchParams)).toEqual({ search: 'SKU-A', sort: '검역대상 여부', direction: 'desc' })
+  } finally {
+    for (const key of ['search', 'sort', 'direction', 'page']) searchParams.delete(key)
+  }
+})
 const fetchMock = vi.fn()
 const headers = ['품목코드', '품목명', '중국어 상품명', '규격정보', '한국창고기준 위치']
 const row = { id: 'item-a', data: { '품목코드': 'SKU-A', '품목명': '옷걸이', '중국어 상품명': '多孔衣架', '규격정보': '블랙', '한국창고기준 위치': 'A-01' }, updatedAt: '2026-10-30T00:00:00Z' }

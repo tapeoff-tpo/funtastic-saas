@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import dynamic from 'next/dynamic'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { useState, useTransition } from 'react'
 import { ClipboardList, WandSparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -36,6 +36,7 @@ export function CostsPageClient({
   search?: string
 }) {
   const router = useRouter()
+  const sortParams = useSearchParams()
   const [selectedRows, setSelectedRows] = useState<CostEditableRow[]>([])
   const [purchaseOpen, setPurchaseOpen] = useState(false)
   const [quantities, setQuantities] = useState<Record<string, string>>({})
@@ -213,8 +214,8 @@ export function CostsPageClient({
       <div className="flex items-center justify-between text-sm">
         <span className="text-muted-foreground">{page} / {pageCount} 페이지</span>
         <div className="flex gap-2">
-          <PageLink disabled={page <= 1} href={pageHref(page - 1, search)}>이전</PageLink>
-          <PageLink disabled={page >= pageCount} href={pageHref(page + 1, search)}>다음</PageLink>
+          <PageLink disabled={page <= 1} href={pageHref(page - 1, search, sortParams)}>이전</PageLink>
+          <PageLink disabled={page >= pageCount} href={pageHref(page + 1, search, sortParams)}>다음</PageLink>
         </div>
       </div>
     </>
@@ -226,8 +227,12 @@ function PageLink({ href, disabled, children }: { href: string; disabled: boolea
   return <Link href={href} className="rounded-md border px-3 py-1.5 hover:bg-muted">{children}</Link>
 }
 
-function pageHref(page: number, search?: string) {
+function pageHref(page: number, search: string | undefined, sortParams: Pick<URLSearchParams, 'get'>) {
   const params = new URLSearchParams({ page: String(page) })
   if (search) params.set('search', search)
+  for (const key of ['sort', 'direction']) {
+    const value = sortParams.get(key)
+    if (value) params.set(key, value)
+  }
   return `/costs?${params}`
 }

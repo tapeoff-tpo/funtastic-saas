@@ -1,4 +1,4 @@
-import { readBoardNotices, writeBoardNotice, type NoticeCategory } from '@/lib/purchasing/board-notices'
+import { deleteSoldOutNotice, readBoardNotices, writeBoardNotice, type NoticeCategory } from '@/lib/purchasing/board-notices'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getCurrentUser } from '@/lib/auth/current-user'
@@ -26,7 +26,7 @@ async function authorize(mode: 'read' | 'write' | 'publish' = 'read') {
   const permitted = access && (mode === 'read' ? canAccessInboundBoard(access) : mode === 'write'
     ? canEditInboundBoard(access) : canEditMenu(access, '/purchasing/import-documents'))
   if (!access || !permitted) return { response: NextResponse.json({ error: '게시판 권한이 필요합니다.' }, { status: 403 }) }
-  return { userId: await getWorkspaceUserId(user.id), actorId: user.id, isAdmin: access.superAdmin }
+  return { userId: await getWorkspaceUserId(user.id), actorId: user.id, isAdmin: access.superAdmin, canWrite: canEditInboundBoard(access) }
 }
 export async function GET(request: Request) {
   try {
@@ -38,7 +38,13 @@ export async function GET(request: Request) {
       const attachmentId = params.get('attachment')
       if (attachmentId && !z.string().uuid().safeParse(attachmentId).success) return new NextResponse(null, { status: 404 })
       const result = await readBoardNotices(auth.userId, category.data, (params.get('q') ?? '').slice(0, 200), attachmentId)
-      if (!attachmentId) return NextResponse.json({ posts: result.posts }, { headers })
+      if (!attachmentId) {
+        const posts = result.posts.map(({ actorId, ...post }) => ({
+          ...post,
+          canDelete: category.data === 'sold-out' && auth.canWrite && (auth.isAdmin || actorId === auth.actorId),
+        }))
+        return NextResponse.json({ posts }, { headers })
+      }
       if (!result.attachment) return new NextResponse(null, { status: 404 })
       return new NextResponse(new Uint8Array(Buffer.from(result.attachment.attachment, 'base64')), {
         headers: { ...headers, 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff',
@@ -125,13 +131,21 @@ export async function DELETE(request: Request) {
   try {
     const auth = await authorize('write')
     if (auth.response) return auth.response
-    const parsed = z.object({ id: z.string().uuid(), revision: z.number().int().positive() }).safeParse(await request.json().catch(() => null))
+    const body = await request.json().catch(() => null)
+    if (body?.action === 'delete-sold-out') {
+      const parsed = z.string().uuid().safeParse(body.id)
+      if (!parsed.success) return NextResponse.json({ error: '삭제할 게시글을 확인해주세요.' }, { status: 400 })
+      const deleted = await deleteSoldOutNotice({ ...auth, id: parsed.data })
+      if (!deleted) return NextResponse.json({ error: '게시글이 없거나 삭제 권한이 없습니다.' }, { status: 404 })
+      return new NextResponse(null, { status: 204, headers })
+    }
+    const parsed = z.object({ id: z.string().uuid(), revision: z.number().int().positive() }).safeParse(body)
     if (!parsed.success) return NextResponse.json({ error: '삭제할 메모를 확인해주세요.' }, { status: 400 })
     const post = await deleteInboundMemo({ ...auth, ...parsed.data })
     if (!post) return NextResponse.json({ error: '삭제 권한이 없거나 메모가 변경되었습니다.' }, { status: 409 })
     return NextResponse.json({ post }, { headers })
   } catch (error) {
-    console.error('Inbound board memo delete:', error)
-    return NextResponse.json({ error: '메모를 삭제하지 못했습니다.' }, { status: 500 })
+    console.error('Inbound board delete:', error)
+    return NextResponse.json({ error: '삭제하지 못했습니다.' }, { status: 500 })
   }
 }

@@ -9,6 +9,7 @@ export type BoardNotice = {
   body: string
   filename: string | null
   date: string
+  canDelete?: boolean
 }
 
 export async function readBoardNotices(owner: string, category: NoticeCategory, query: string, attachmentId: string | null) {
@@ -20,8 +21,8 @@ export async function readBoardNotices(owner: string, category: NoticeCategory, 
       WHERE user_id=${owner} AND category=${category} AND id=${attachmentId} AND attachment IS NOT NULL`)
     return { posts: [], attachment }
   }
-  const posts = await db.execute<BoardNotice>(sql`
-    SELECT id, title, body, filename, to_char(created_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD') AS date
+  const posts = await db.execute<BoardNotice & { actorId: string }>(sql`
+    SELECT id, actor_id AS "actorId", title, body, filename, to_char(created_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD') AS date
     FROM purchasing_board_notices WHERE user_id=${owner} AND category=${category}
       AND position(lower(${query}) in lower(title || ' ' || body || ' ' || coalesce(filename,''))) > 0
     ORDER BY created_at DESC LIMIT 100`)
@@ -64,4 +65,13 @@ export async function writeBoardNotice(input: {
       VALUES (${id},${input.owner},${input.actor},${input.category},${input.title},${input.body},${input.filename},${input.attachment?.toString('base64') ?? null})`)
     return id
   })
+}
+
+export async function deleteSoldOutNotice(input: { userId: string; actorId: string; isAdmin: boolean; id: string }) {
+  const [notice] = await db.execute<{ id: string }>(sql`
+    DELETE FROM purchasing_board_notices
+    WHERE user_id = ${input.userId} AND category = 'sold-out' AND id = ${input.id}
+      AND (actor_id = ${input.actorId} OR ${input.isAdmin})
+    RETURNING id`)
+  return Boolean(notice)
 }

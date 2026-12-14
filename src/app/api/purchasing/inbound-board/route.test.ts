@@ -9,9 +9,9 @@ vi.mock('@/lib/purchasing/saas-china-outbound',()=>({getChinaOutboundShipmentDet
 vi.mock('@/lib/purchasing/items',()=>({getPurchasingItemLocationsBySku:m.locations}))
 vi.mock('@/lib/purchasing/korea-shipping-document',()=>({exportKoreaShippingDocument:m.excel}))
 vi.mock('@/lib/purchasing/china-import-preview',()=>({renderChinaImportPreview:m.preview}))
-const notices = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn() }))
-vi.mock('@/lib/purchasing/board-notices', () => ({ readBoardNotices: notices.read, writeBoardNotice: notices.write }))
-import { GET, POST, PATCH } from './route'
+const notices = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn(), remove: vi.fn() }))
+vi.mock('@/lib/purchasing/board-notices', () => ({ readBoardNotices: notices.read, writeBoardNotice: notices.write, deleteSoldOutNotice: notices.remove }))
+import { GET, POST, PATCH, DELETE } from './route'
 const id='11111111-1111-4111-8111-111111111111'
 const req=(body:unknown,method='POST')=>new Request('http://localhost/api/purchasing/inbound-board',{method,body:JSON.stringify(body)})
 beforeEach(()=>{vi.clearAllMocks();m.user.mockResolvedValue({id:'staff'});m.access.mockResolvedValue({allowedMenus:['/purchasing/import-documents'],superAdmin:false});m.owner.mockResolvedValue('owner');m.list.mockResolvedValue([])})
@@ -62,4 +62,18 @@ it('publishes a stockout attachment in the shared workspace and serves it as a d
   expect(notices.read).toHaveBeenCalledWith('owner', 'sold-out', '', id)
   expect(response.headers.get('content-disposition')).toContain('attachment;')
   expect(await response.text()).toBe('SKU,상태')
+})
+
+it('shows stockout deletion only to the author or super admin and uses the shared workspace', async () => {
+  m.access.mockResolvedValue({ allowedMenus: ['/purchasing/inbound-board'], superAdmin: false })
+  notices.read.mockResolvedValue({ posts: [{ id, actorId: 'staff' }, { id: 'another', actorId: 'other' }] })
+  const url = 'http://localhost?category=sold-out'
+  expect((await (await GET(new Request(url))).json()).posts).toEqual([
+    { id, canDelete: true }, { id: 'another', canDelete: false },
+  ])
+  notices.remove.mockResolvedValue(true)
+  expect((await DELETE(req({ id, action: 'delete-sold-out' }, 'DELETE'))).status).toBe(204)
+  expect(notices.remove).toHaveBeenCalledWith(expect.objectContaining({ id, userId: 'owner', actorId: 'staff', isAdmin: false }))
+  m.access.mockResolvedValue({ allowedMenus: [], superAdmin: true })
+  expect((await (await GET(new Request(url))).json()).posts[1].canDelete).toBe(true)
 })

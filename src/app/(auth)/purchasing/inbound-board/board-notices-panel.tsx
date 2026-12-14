@@ -12,6 +12,7 @@ export function BoardNoticesPanel({ category, compact, composing, onComposingCha
   const setWriting = onComposingChange ?? setLocalWriting
   const search = filter ?? query
   const [busy, setBusy] = useState(false)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const url = '/api/purchasing/inbound-board?category=' + category
@@ -29,6 +30,26 @@ export function BoardNoticesPanel({ category, compact, composing, onComposingCha
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
   }, [search, revision, url])
+
+  async function deletePost(post: BoardNotice) {
+    if (deletingId || !post.canDelete || !window.confirm('이 품절리스트와 첨부파일을 삭제할까요?')) return
+    setDeletingId(post.id)
+    setError('')
+    try {
+      const response = await fetch('/api/purchasing/inbound-board', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'delete-sold-out', id: post.id }),
+      })
+      if (!response.ok) throw new Error((await response.json()).error)
+      setPosts((current) => current.filter(({ id }) => id !== post.id))
+      setRevision((current) => current + 1)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '게시글을 삭제하지 못했습니다.')
+    } finally {
+      setDeletingId(null)
+    }
+  }
 
   return <section className="space-y-4">
     {!compact && <div className="flex flex-wrap gap-2">
@@ -75,6 +96,12 @@ export function BoardNoticesPanel({ category, compact, composing, onComposingCha
           <summary className="cursor-pointer text-sm font-medium">{post.title} <span className="ml-2 text-xs font-normal text-muted-foreground">{post.date}</span></summary>
           {post.body && <p className="mt-3 whitespace-pre-wrap break-words text-sm">{post.body}</p>}
           {post.filename && <a className="mt-3 inline-block text-sm text-teal-700 underline" href={url + '&attachment=' + encodeURIComponent(post.id)} download>{post.filename}</a>}
+          {post.canDelete && <div className="mt-3 flex justify-end">
+            <button type="button" disabled={deletingId !== null} onClick={() => void deletePost(post)}
+              className="rounded border border-red-200 px-3 py-1 text-sm text-red-700 disabled:opacity-50">
+              {deletingId === post.id ? '삭제 중…' : '게시글 삭제'}
+            </button>
+          </div>}
         </details>
       ))}
     </div>

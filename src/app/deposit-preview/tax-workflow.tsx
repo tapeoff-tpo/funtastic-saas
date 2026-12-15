@@ -90,9 +90,16 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
   const [message, setMessage] = useState('')
   const [customerSearch, setCustomerSearch] = useState<{ depositId: string; query: string } | null>(null)
   const [page, setPage] = useState(0)
+  const [depositQuery, setDepositQuery] = useState('')
+  const [appliedQuery, setAppliedQuery] = useState('')
   const orderedDeposits = useMemo(() => [...state.deposits].sort((a, b) => b.day.localeCompare(a.day)), [state.deposits])
   const month = selectedMonth || orderedDeposits[0]?.day.slice(0, 7) || '2026-12'
-  const visibleDeposits = orderedDeposits.slice(page * 25, (page + 1) * 25)
+  const amountQuery = appliedQuery.replace(/[^0-9]/g, '')
+  const searchedDeposits = appliedQuery ? orderedDeposits.filter((deposit) =>
+    deposit.payer.toLocaleLowerCase().includes(appliedQuery) ||
+    (/^[\d,\s₩원]+$/.test(appliedQuery) && amountQuery !== '' && String(deposit.amount) === amountQuery),
+  ) : orderedDeposits
+  const visibleDeposits = searchedDeposits.slice(page * 25, (page + 1) * 25)
   const customerQuery = customerSearch?.query.trim().toLocaleLowerCase() ?? ''
   const businessQuery = /^[\d\s-]+$/.test(customerQuery) ? customerQuery.replace(/\D/g, '') : ''
   const pinMatches = /^\d{5}$/.test(customerQuery)
@@ -138,6 +145,20 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
       setMessage('입금 내역을 조회하지 못했습니다.')
     } finally {
       setRefreshing(false)
+    }
+  }
+
+  function searchDeposits() {
+    if (refreshDepositsAction && !isDepositPeriod(period)) {
+      setMessage('시작일과 종료일을 확인해 주세요.')
+      return
+    }
+    setAppliedQuery(depositQuery.trim().toLocaleLowerCase())
+    setPage(0)
+    setCustomerSearch(null)
+    if (refreshDepositsAction &&
+        (period.from !== depositSnapshot?.period.from || period.to !== depositSnapshot.period.to)) {
+      void refreshDeposits()
     }
   }
 
@@ -271,6 +292,13 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
                 {refreshing ? '조회 중…' : '입금 내역 새로고침'}
               </button>
             )}
+            <form className="flex items-end gap-2" onSubmit={(event) => { event.preventDefault(); searchDeposits() }}>
+              <label className="grid gap-1 text-sm">입금 검색
+                <input type="search" className={control} value={depositQuery} placeholder="입금자명 또는 입금액"
+                  onChange={(event) => setDepositQuery(event.target.value)} />
+              </label>
+              <button type="submit" className={action} disabled={refreshing}>검색</button>
+            </form>
             <button type="button" className={control} disabled={refreshing || !state.deposits.length} onClick={autoMatch}>자동 매칭</button>
             {!source && !snapshot && <button className={control} onClick={receive}>같은 입금자로 예시 입금 추가</button>}
           </div>
@@ -288,8 +316,8 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
           <div className="overflow-x-auto rounded-lg border">
             <table className="w-full whitespace-nowrap text-left text-sm [&_td]:p-3 [&_th]:p-3">
               <thead className="bg-muted/50"><tr><th scope="col" aria-sort="descending">입금일시 (최신순)</th><th>입금자</th><th>입금액</th><th>거래처 매칭</th><th>매출 확인</th></tr></thead>
-              <tbody>{source?.status === 'ready' && !visibleDeposits.length && (
-                <tr><td colSpan={5} className="text-center text-muted-foreground">조회 기간에 입금 내역이 없습니다.</td></tr>
+              <tbody>{(source?.status === 'ready' || appliedQuery) && !visibleDeposits.length && (
+                <tr><td colSpan={5} className="text-center text-muted-foreground">{appliedQuery ? '검색 조건에 맞는 입금 내역이 없습니다.' : '조회 기간에 입금 내역이 없습니다.'}</td></tr>
               )}{visibleDeposits.map((deposit) => {
                 const match = state.matches[deposit.id]
                 return (
@@ -349,7 +377,7 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
               })}</tbody>
             </table>
           </div>
-          {state.deposits.length > 25 && <nav aria-label="입금 목록 페이지" className="flex items-center gap-2 text-sm"><button className={control} disabled={page === 0} onClick={() => setPage(page - 1)}>이전</button><span>{page + 1} / {Math.ceil(state.deposits.length / 25)}</span><button className={control} disabled={(page + 1) * 25 >= state.deposits.length} onClick={() => setPage(page + 1)}>다음</button></nav>}
+          {searchedDeposits.length > 25 && <nav aria-label="입금 목록 페이지" className="flex items-center gap-2 text-sm"><button className={control} disabled={page === 0} onClick={() => setPage(page - 1)}>이전</button><span>{page + 1} / {Math.ceil(searchedDeposits.length / 25)}</span><button className={control} disabled={(page + 1) * 25 >= searchedDeposits.length} onClick={() => setPage(page + 1)}>다음</button></nav>}
         </>
       ) : (
         <>

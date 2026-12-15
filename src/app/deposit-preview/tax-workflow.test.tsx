@@ -123,3 +123,36 @@ it('requests a selected historical date range and shows that range independently
     sessionStorage.removeItem(cacheKey)
   }
 })
+
+it('searches a historical period and filters fetched deposits locally by payer or amount', async () => {
+  const refresh = vi.fn().mockResolvedValue({
+    status: 'ready',
+    deposits: [
+      { id: 'a', day: '2026-11-24 09:12:00', payer: '가온 입금', amount: 10000 },
+      { id: 'b', day: '2026-11-24 08:12:00', payer: '새봄 입금', amount: 20000 },
+    ],
+  })
+  const cacheKey = 'funtastic-tax-workflow-preview-v1:b2b:deposit-search-test:deposits:preview'
+  try {
+    render(<TaxWorkflow customers={[]} workspaceId="deposit-search-test" refreshDepositsAction={refresh} />)
+    fireEvent.change(screen.getByLabelText('시작일'), { target: { value: '2026-11-20' } })
+    fireEvent.change(screen.getByLabelText('종료일'), { target: { value: '2026-11-30' } })
+    const input = screen.getByRole('searchbox', { name: '입금 검색' })
+    fireEvent.change(input, { target: { value: '가온' } })
+    fireEvent.click(screen.getByRole('button', { name: '검색', exact: true }))
+    expect(await screen.findByText('가온 입금')).toBeVisible()
+    expect(screen.queryByText('새봄 입금')).not.toBeInTheDocument()
+    expect(refresh).toHaveBeenCalledWith({ from: '2026-11-20', to: '2026-11-30' })
+    fireEvent.change(input, { target: { value: '20,000원' } })
+    fireEvent.click(screen.getByRole('button', { name: '검색', exact: true }))
+    expect(screen.getByText('새봄 입금')).toBeVisible()
+    expect(screen.queryByText('가온 입금')).not.toBeInTheDocument()
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: '검색', exact: true }))
+    expect(screen.getByText('가온 입금')).toBeVisible()
+    expect(screen.getByText('새봄 입금')).toBeVisible()
+    expect(refresh).toHaveBeenCalledTimes(1)
+  } finally {
+    sessionStorage.removeItem(cacheKey)
+  }
+})

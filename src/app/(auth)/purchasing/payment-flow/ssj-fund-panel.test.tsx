@@ -35,6 +35,7 @@ it('previews the fee and net yuan credited from a won deposit', () => {
     rate={{ rate: 200, source: 'fallback', date: null }}
     canManage
   />)
+  screen.getByText('거래 내용 입력').closest('details')?.setAttribute('open', '')
   fireEvent.change(screen.getByLabelText('거래 유형'), { target: { value: 'remittance' } })
   fireEvent.change(screen.getByLabelText('우리 회사 입금액 (원)'), { target: { value: '2100000' } })
   expect(screen.getByRole('button', { name: '거래 등록' })).toBeDisabled()
@@ -55,7 +56,9 @@ it('keeps the regular transaction sections visible before the opening balance is
     canManage
   />)
 
-  expect(screen.getByRole('heading', { name: 'SSJ 선충전·송금 기록' })).toBeVisible()
+  const entry = screen.getByText('거래 내용 입력').closest('details')
+  expect(entry).not.toHaveAttribute('open')
+  entry?.setAttribute('open', '')
   expect(screen.getByRole('heading', { name: '거래내역' })).toBeVisible()
   expect(screen.getByRole('button', { name: /발주 미결제 잔액/ })).not.toHaveTextContent('대량결제대기 포함')
   expect(screen.getByRole('button', { name: '거래 등록' })).toBeDisabled()

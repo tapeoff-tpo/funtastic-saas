@@ -175,10 +175,11 @@ function EventForm({ referenceRate, opening = false, unavailable = false, outsta
   )
 }
 
-export function SsjFundPanel({ data, rate, canManage }: {
-  data: Omit<SsjFundData, 'calculationBasis'> & Partial<Pick<SsjFundData, 'calculationBasis'>>
+export function SsjFundPanel({ data, rate, canManage, preview = false }: {
+  data: Omit<SsjFundData, 'calculationBasis' | 'monthlyPayments'> & Partial<Pick<SsjFundData, 'calculationBasis' | 'monthlyPayments'>>
   rate: CnyKrwReferenceRate
   canManage: boolean
+  preview?: boolean
 }) {
   const [recheckResult, recheckAction, isRechecking] = useActionState(recheckSsjFundDebits, {})
   const [selectedMonth, setSelectedMonth] = useState('')
@@ -237,14 +238,7 @@ export function SsjFundPanel({ data, rate, canManage }: {
         금액을 확인할 수 없는 구매 차감 {data.unknownDebits}건은 잔액과 송금 필요 금액 계산에서 제외했어요.
       </p>}
       <PurchaseExchangeRate reference={rate} />
-      <div className="grid gap-4 lg:grid-cols-2">
-        <section className="space-y-3 rounded-lg border p-4">
-          <h2 className="text-base font-medium">SSJ 선충전·송금 기록</h2>
-          <EventForm referenceRate={rate.rate} unavailable={!data.openingAt} outstandingAdvanceCents={data.debtCents ?? 0} />
-          {!data.openingAt && <p className="text-xs text-muted-foreground">
-            마감 잔액 설정을 마치면 거래를 등록할 수 있어요.
-          </p>}
-        </section>
+      <div className="grid items-start gap-4 lg:grid-cols-2">
         <section className="space-y-3 rounded-lg border p-4">
           <h2 className="text-base font-medium">월별 송금·SSJ 입금·선충전</h2>
           <label className="block text-sm">조회 월
@@ -281,54 +275,91 @@ export function SsjFundPanel({ data, rate, canManage }: {
             <p className="text-xs text-muted-foreground">원화 원본이 없는 기존 송금 {monthlyFunding?.unknownRemittanceKrw}건은 합계에서 제외했어요.</p>
           )}
         </section>
+        <section className="space-y-3 min-w-0 rounded-lg border p-4">
+          <h2 className="text-base font-medium">거래내역</h2>
+          {deleteResult.saved && !deleteTarget && <p role="status" className="text-sm text-muted-foreground">거래를 삭제했어요.</p>}
+          <div className="max-h-72 overflow-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="text-muted-foreground"><tr><th>거래일</th><th>유형</th><th>계정 반영액</th><th>선충전금 변동</th><th>메모</th>{canManage && <th>관리</th>}</tr></thead>
+              <tbody>
+                {data.events.length === 0 && <tr><td colSpan={canManage ? 6 : 5} className="py-2">등록된 거래가 없어요.</td></tr>}
+                {data.events.map((event) => (
+                  <tr className="border-t" key={event.id}>
+                    <td className="py-2">{dateTime.format(new Date(event.occurredAt))}</td>
+                    <td>{event.remittanceConversion
+                      ? 'currency' in event.remittanceConversion ? 'SSJ 정상입금' : '우리 회사 입금'
+                      : ({ opening: '기초 정산', advance: 'SSJ 선충전', remittance: '우리 회사 송금' })[event.kind]}</td>
+                    <td>
+                      {yuan(event.accountCents)}
+                      {event.remittanceConversion && <span className="block text-xs text-muted-foreground">
+                        {'currency' in event.remittanceConversion ? yuan(event.remittanceConversion.grossCents)
+                          : `${event.remittanceConversion.amountKrw.toLocaleString('ko-KR')}원`} · 수수료 {event.remittanceConversion.feePercent}% ({yuan(event.remittanceConversion.feeCents)})
+                      </span>}
+                    </td>
+                    <td>{yuan(event.kind === 'remittance' && event.debtCents > 0 ? -event.debtCents : event.debtCents)}</td>
+                    <td>{event.memo ?? '—'}</td>
+                    {canManage && <td className="py-2">
+                      {event.kind !== 'opening' && (deleteTarget === event.id ? (
+                        <form action={deleteAction} className="space-y-1">
+                          <input type="hidden" name="eventId" value={event.id} />
+                          <p>이 거래를 삭제할까요?</p>
+                          <div className="flex gap-2">
+                            <button className="text-destructive disabled:opacity-50" disabled={isDeleting}>삭제 확인</button>
+                            <button type="button" disabled={isDeleting} onClick={() => setDeleteTarget(null)}>취소</button>
+                          </div>
+                          {deleteResult.eventId === event.id && deleteResult.error && (
+                            <p role="alert" className="text-destructive">{deleteResult.error}</p>
+                          )}
+                        </form>
+                      ) : (
+                        <button type="button" className="text-destructive disabled:opacity-50" disabled={isDeleting}
+                          onClick={() => setDeleteTarget(event.id)}>삭제</button>
+                      ))}
+                    </td>}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
       </div>
-      <section className="space-y-3 rounded-lg border p-4">
-        <h2 className="text-base font-medium">거래내역</h2>
-        {deleteResult.saved && !deleteTarget && <p role="status" className="text-sm text-muted-foreground">거래를 삭제했어요.</p>}
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="text-muted-foreground"><tr><th>거래일</th><th>유형</th><th>계정 반영액</th><th>선충전금 변동</th><th>메모</th>{canManage && <th>관리</th>}</tr></thead>
-            <tbody>
-              {data.events.length === 0 && <tr><td colSpan={canManage ? 6 : 5} className="py-2">등록된 거래가 없어요.</td></tr>}
-              {data.events.map((event) => (
-                <tr className="border-t" key={event.id}>
-                  <td className="py-2">{dateTime.format(new Date(event.occurredAt))}</td>
-                  <td>{event.remittanceConversion
-                    ? 'currency' in event.remittanceConversion ? 'SSJ 정상입금' : '우리 회사 입금'
-                    : ({ opening: '기초 정산', advance: 'SSJ 선충전', remittance: '우리 회사 송금' })[event.kind]}</td>
-                  <td>
-                    {yuan(event.accountCents)}
-                    {event.remittanceConversion && <span className="block text-xs text-muted-foreground">
-                      {'currency' in event.remittanceConversion ? yuan(event.remittanceConversion.grossCents)
-                        : `${event.remittanceConversion.amountKrw.toLocaleString('ko-KR')}원`} · 수수료 {event.remittanceConversion.feePercent}% ({yuan(event.remittanceConversion.feeCents)})
-                    </span>}
-                  </td>
-                  <td>{yuan(event.kind === 'remittance' && event.debtCents > 0 ? -event.debtCents : event.debtCents)}</td>
-                  <td>{event.memo ?? '—'}</td>
-                  {canManage && <td className="py-2">
-                    {event.kind !== 'opening' && (deleteTarget === event.id ? (
-                      <form action={deleteAction} className="space-y-1">
-                        <input type="hidden" name="eventId" value={event.id} />
-                        <p>이 거래를 삭제할까요?</p>
-                        <div className="flex gap-2">
-                          <button className="text-destructive disabled:opacity-50" disabled={isDeleting}>삭제 확인</button>
-                          <button type="button" disabled={isDeleting} onClick={() => setDeleteTarget(null)}>취소</button>
-                        </div>
-                        {deleteResult.eventId === event.id && deleteResult.error && (
-                          <p role="alert" className="text-destructive">{deleteResult.error}</p>
-                        )}
-                      </form>
-                    ) : (
-                      <button type="button" className="text-destructive disabled:opacity-50" disabled={isDeleting}
-                        onClick={() => setDeleteTarget(event.id)}>삭제</button>
-                    ))}
-                  </td>}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      <div className="grid items-start gap-4 lg:grid-cols-2">
+        <details className="rounded-md border px-3 py-2">
+          <summary className="cursor-pointer text-sm font-medium">거래 내용 입력</summary>
+          <div className="mt-3">
+            <EventForm referenceRate={rate.rate} unavailable={preview || !data.openingAt} outstandingAdvanceCents={data.debtCents ?? 0} />
+            {!data.openingAt && <p className="mt-2 text-xs text-muted-foreground">
+              마감 잔액 설정을 마치면 거래를 등록할 수 있어요.
+            </p>}
+          </div>
+        </details>
+        {data.calculationBasis === 'ecount' && (
+          <section className="min-w-0 space-y-2 rounded-lg border p-3">
+            <h2 className="text-sm font-medium">월별 결제 금액</h2>
+            <div className="max-h-64 overflow-auto">
+              <table className="w-full whitespace-nowrap text-sm">
+                <thead className="sticky top-0 bg-background text-muted-foreground">
+                  <tr>
+                    <th scope="col" className="py-2 text-left">결제 월</th>
+                    <th scope="col" className="px-2 text-right">차감 건수</th>
+                    <th scope="col" className="text-right">계정 차감액</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.monthlyPayments?.length ? data.monthlyPayments.map((payment) => (
+                    <tr key={payment.month} className="border-t tabular-nums">
+                      <th scope="row" className="py-2 text-left font-normal">{payment.month}</th>
+                      <td className="px-2 text-right">{payment.count - payment.unknown}건{payment.unknown > 0 && ' · 확인 필요 ' + payment.unknown + '건'}</td>
+                      <td className="text-right">{yuan(payment.amountCents)}</td>
+                    </tr>
+                  )) : <tr><td colSpan={3} className="border-t py-2 text-muted-foreground">집계된 결제 내역이 없어요.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <p className="text-xs text-muted-foreground">이카운트는 구매일, 등록한 대량결제는 결제완료일 기준</p>
+          </section>
+        )}
+      </div>
       {!data.openingAt && canManage && (
         <details className="rounded-lg border p-4">
           <summary className="cursor-pointer text-sm font-medium">마감 잔액 설정</summary>

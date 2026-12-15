@@ -4,11 +4,13 @@ import { calculatePurchaseCosts } from './purchase-costs'
 import { getStoredEcountRawFiles } from './ecount-raw-files'
 import { parseEcountPurchasingSnapshot } from './ecount-purchasing-sync'
 
+type Payment = { day: string; amount: number | null }
+
 export async function getSsjEcountPurchasing(
   userId: string,
   asOf: string,
   openingDay: string | null,
-  paidBulk: ReadonlyMap<string, number | null> = new Map(),
+  paidBulk: ReadonlyMap<string, Payment> = new Map(),
 ) {
   const files = await getStoredEcountRawFiles(userId)
   if (!files.some((file) => file.kind === 'purchaseRequest')) return null
@@ -48,7 +50,7 @@ export async function getSsjEcountPurchasing(
     }]
   }))
 
-  const completed = new Map<string, number | null>()
+  const completed = new Map<string, Payment>()
   if (openingDay) {
     const openingDateKey = openingDay.replaceAll('-', '')
     for (const row of [...snapshot.purchaseCompleted, ...(snapshot.confirmedChinaArrivals ?? [])]) {
@@ -60,19 +62,29 @@ export async function getSsjEcountPurchasing(
         : row.supplierOrderNumber
           ? JSON.stringify(['supplier', row.supplierOrderNumber, row.sku])
           : JSON.stringify(['source', row.source, row.sourceRowNumber])
-      if (!completed.has(key)) completed.set(key, costCents(row.sku, row.quantity))
+      if (!completed.has(key)) completed.set(key, { day: row.purchaseDate, amount: costCents(row.sku, row.quantity) })
     }
   }
   // Confirmed bulk payments use the recorded amount instead of an estimated
   // purchase cost for the same management code and SKU.
-  for (const [key, amount] of paidBulk) {
+  for (const [key, payment] of paidBulk) {
     pending.delete(key)
-    if (amount !== null || !completed.has(key)) completed.set(key, amount)
+    if (payment.amount !== null || !completed.has(key)) completed.set(key, payment)
   }
   const amounts = [...completed.values()]
+  const monthly = new Map<string, { month: string; amountCents: number; count: number; unknown: number }>()
+  for (const { day, amount } of amounts) {
+    const month = day.slice(0, 7)
+    const total = monthly.get(month) ?? { month, amountCents: 0, count: 0, unknown: 0 }
+    total.amountCents += amount ?? 0
+    total.count++
+    if (amount === null) total.unknown++
+    monthly.set(month, total)
+  }
   return {
     pending: [...pending.values()],
-    debitCents: amounts.reduce<number>((sum, amount) => sum + (amount ?? 0), 0),
-    unknownDebits: amounts.filter((amount) => amount === null).length,
+    debitCents: amounts.reduce((sum, { amount }) => sum + (amount ?? 0), 0),
+    unknownDebits: amounts.filter(({ amount }) => amount === null).length,
+    monthlyPayments: [...monthly.values()].sort((a, b) => b.month.localeCompare(a.month)),
   }
 }

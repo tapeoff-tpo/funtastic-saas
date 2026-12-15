@@ -199,7 +199,7 @@ it('adds registered bulk balances and due dates without double-counting the Ecou
     openingAt: '2026-11-30T17:30:00+09:00' })
   const raw = await import('./ssj-ecount-fund')
   const rawData = vi.spyOn(raw, 'getSsjEcountPurchasing').mockResolvedValue({
-    debitCents: 50_000, unknownDebits: 0,
+    debitCents: 50_000, unknownDebits: 0, monthlyPayments: [],
     pending: [
       { key: '["bulk","A"]', name: '원본 대량 상품', code: 'bulk', bulk: false, due: null, amountCents: 300_000 },
       { key: '["regular","A"]', name: '일반 상품', code: 'regular', bulk: false, due: null, amountCents: 10_000 },
@@ -242,6 +242,12 @@ it('subtracts confirmed bulk payments in Ecount mode and replaces same-order est
       const data = await getSsjFundData(userId, { useEcount: true })
       expect(data.balanceCents).toBe(purchaseManagementCode.startsWith('202611') ? 920_000 : 917_500)
       expect(data.pending).toEqual([])
+      expect(data.monthlyPayments).toEqual([{
+        month: '2026-12',
+        amountCents: purchaseManagementCode.startsWith('202611') ? 3_080_000 : 3_082_500,
+        count: purchaseManagementCode.startsWith('202611') ? 1 : 2,
+        unknown: 0,
+      }])
     }
 
     await memory.client.query('UPDATE ssj_fund_bulk_payments SET purchase_key = $2 WHERE workspace_id = $1',

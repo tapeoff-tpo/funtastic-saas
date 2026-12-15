@@ -133,7 +133,9 @@ export async function getSsjFundData(userId: string, options: { useEcount?: bool
     && cutoff !== null && new Date(row.payment_paid_at).getTime() > cutoff)
     .map((row) => [rowKey(row), row]))
   const paidBulk = new Map(bulkPayments.filter((row) => cutoff !== null && new Date(row.paid_at).getTime() > cutoff)
-    .map((row) => [row.purchase_key, row.amount_cents === null ? null : Number(row.amount_cents)]))
+    .map((row) => [row.purchase_key, {
+      day: dayInKorea(row.paid_at), amount: row.amount_cents === null ? null : Number(row.amount_cents),
+    }]))
   const fundingByMonth = new Map<string, {
     month: string; remittanceKrw: number; unknownRemittanceKrw: number; advanceCents: number
     directGrossCents?: number; directFeeCents?: number
@@ -173,7 +175,7 @@ export async function getSsjFundData(userId: string, options: { useEcount?: bool
       else debitCents += amount
     }
   }
-  for (const amount of paidBulk.values()) {
+  for (const { amount } of paidBulk.values()) {
     if (amount === null) unknownDebits++
     else debitCents += amount
   }
@@ -204,6 +206,7 @@ export async function getSsjFundData(userId: string, options: { useEcount?: bool
     pending: options.useEcount
       ? [...(ecount?.pending ?? []).filter((row) => !bulkKeys.has(row.key)), ...bulkPending]
       : pendingDetails,
+    monthlyPayments: ecount?.monthlyPayments ?? [],
     monthlyFunding: [...fundingByMonth.values()].sort((a, b) => b.month.localeCompare(a.month)),
     events: [...events].reverse().slice(0, 100).map((event) => ({
       id: event.event_id, kind: event.kind, accountCents: Number(event.account_cents),

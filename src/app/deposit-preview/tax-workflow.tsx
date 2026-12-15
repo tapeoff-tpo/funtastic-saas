@@ -66,12 +66,16 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
   const [tab, setTab] = useState<'match' | 'monthly'>('match')
   const [month, setMonth] = useState('2026-12')
   const [message, setMessage] = useState('')
-  const [customerSearch, setCustomerSearch] = useState('')
+  const [customerSearch, setCustomerSearch] = useState<{ depositId: string; query: string } | null>(null)
   const [page, setPage] = useState(0)
   const orderedDeposits = useMemo(() => [...state.deposits].sort((a, b) => b.day.localeCompare(a.day)), [state.deposits])
   const visibleDeposits = orderedDeposits.slice(page * 25, (page + 1) * 25)
-  const customerQuery = customerSearch.trim().toLowerCase()
-  const choices = activeCustomers.filter((customer) => !customerQuery || [customer.name, customer.contact, customer.businessNo].some((value) => value?.toLowerCase().includes(customerQuery))).slice(0, 30)
+  const customerQuery = customerSearch?.query.trim().toLocaleLowerCase() ?? ''
+  const businessQuery = /^[\d\s-]+$/.test(customerQuery) ? customerQuery.replace(/\D/g, '') : ''
+  const choices = customerQuery ? activeCustomers.filter((customer) =>
+    [customer.name, customer.contact, customer.businessNo].some((value) => value?.toLocaleLowerCase().includes(customerQuery)) ||
+    (businessQuery && customer.businessNo.replace(/\D/g, '').includes(businessQuery)),
+  ).slice(0, 10) : []
   const [selected, setSelected] = useState<Record<string, string>>({})
 
   async function refreshDeposits() {
@@ -84,6 +88,7 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
         setSource(next)
         setLastRefresh(new Date())
         setPage(0)
+        setCustomerSearch(null)
         if (source?.status === 'idle' && next.deposits[0]) setMonth(next.deposits[0].day.slice(0, 7))
         setMessage('입금 내역 ' + next.deposits.length + '건을 불러왔습니다.')
       } else if (source?.status === 'ready') {
@@ -111,6 +116,7 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
     }
     setSnapshot({ deposits, rules: {}, matches: {} })
     setSelected({})
+    setCustomerSearch(null)
     setPage(0)
     setMonth(deposits[0].day.slice(0, 7))
     setPaste('')
@@ -125,6 +131,8 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
       rules: deposit.payer ? { ...state.rules, [payerKey(deposit.payer)]: customer } : state.rules,
       matches: { ...state.matches, [deposit.id]: { customer, mode: '수동', reviewed: false } },
     })
+    setSelected((current) => ({ ...current, [deposit.id]: '' }))
+    setCustomerSearch(null)
     setMessage(deposit.payer + '의 매칭 규칙을 저장했습니다.')
   }
 
@@ -225,7 +233,6 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
             </label>
             <button className={action + ' mt-2'} disabled={!paste.trim()} onClick={importSnapshot}>현재 탭에 가져오기</button>
           </details>}
-          <label className="grid max-w-sm gap-1 text-sm">활성 거래처 검색<input className={control} type="search" value={customerSearch} onChange={(event) => setCustomerSearch(event.target.value)} placeholder="거래처명, 담당자, 사업자번호" /></label>
           <div className="overflow-x-auto rounded-lg border">
             <table className="w-full whitespace-nowrap text-left text-sm [&_td]:p-3 [&_th]:p-3">
               <thead className="bg-muted/50"><tr><th scope="col" aria-sort="descending">입금일시 (최신순)</th><th>입금자</th><th>입금액</th><th>거래처 매칭</th><th>매출 확인</th></tr></thead>
@@ -236,12 +243,46 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
                     <td>{deposit.day}</td><td>{deposit.payer || "미기재"}</td><td>{money.format(deposit.amount)}</td>
                     <td>
                       {match && <div className="mb-1 font-medium">{customerNames.get(match.customer) ?? '거래처 확인 필요'} · {match.mode}</div>}
-                      <div className="flex gap-2">
-                        <select aria-label={'거래처 선택 ' + deposit.id} className={control} value={selected[deposit.id] ?? ''} onChange={(e) => setSelected({ ...selected, [deposit.id]: e.target.value })}>
-                          <option value="">등록 거래처 선택</option>
-                          {choices.map((customer) => <option key={customer.id} value={customer.id}>{customer.name}{customer.contact ? ' · ' + customer.contact : ''}{customer.businessNo ? ' · ' + customer.businessNo : ''}</option>)}
-                        </select>
-                        <button className={control + ' disabled:opacity-50'} disabled={!selected[deposit.id]} onClick={() => assign(deposit)}>매칭·규칙 저장</button>
+                      <div className="flex flex-wrap items-start gap-2">
+                        <div className="min-w-56">
+                          <input
+                            className={control + ' w-full'}
+                            type="search"
+                            aria-label={'거래처 검색 ' + deposit.id}
+                            placeholder="거래처명, 담당자, 사업자번호"
+                            value={customerSearch?.depositId === deposit.id ? customerSearch.query : customerNames.get(selected[deposit.id]) ?? ''}
+                            onChange={(event) => {
+                              setCustomerSearch({ depositId: deposit.id, query: event.target.value })
+                              setSelected((current) => ({ ...current, [deposit.id]: '' }))
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Escape') setCustomerSearch(null)
+                            }}
+                          />
+                          {customerSearch?.depositId === deposit.id && customerQuery && (
+                            choices.length ? (
+                              <ul aria-label="거래처 검색 결과" className="mt-1 max-h-48 overflow-y-auto whitespace-normal rounded-md border bg-background">
+                                {choices.map((customer) => (
+                                  <li key={customer.id}>
+                                    <button type="button" className="block w-full px-3 py-2 text-left text-sm hover:bg-muted focus-visible:bg-muted"
+                                      onClick={() => {
+                                        setSelected((current) => ({ ...current, [deposit.id]: customer.id }))
+                                        setCustomerSearch(null)
+                                      }}>
+                                      {customer.name}
+                                      {[customer.contact, customer.businessNo].filter(Boolean).length > 0 && (
+                                        <span className="block text-xs text-muted-foreground">
+                                          {[customer.contact, customer.businessNo].filter(Boolean).join(' · ')}
+                                        </span>
+                                      )}
+                                    </button>
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : <p className="mt-1 text-xs text-muted-foreground">일치하는 활성 거래처가 없습니다.</p>
+                          )}
+                        </div>
+                        <button type="button" className={control + ' disabled:opacity-50'} disabled={!selected[deposit.id]} onClick={() => assign(deposit)}>매칭·규칙 저장</button>
                       </div>
                     </td>
                     <td>{deposit.salesMonth ? <label className="flex items-center gap-2">

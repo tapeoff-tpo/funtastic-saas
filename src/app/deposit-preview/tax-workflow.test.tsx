@@ -35,3 +35,29 @@ it('lists newest deposits on refresh and applies saved rules only after automati
     localStorage.removeItem(storageKey)
   }
 })
+
+it('searches within the deposit row and saves only the chosen active customer', async () => {
+  const workspaceId = 'search-test'
+  const key = 'funtastic-tax-workflow-preview-v1:b2b:' + workspaceId
+  const refreshDepositsAction = vi.fn().mockResolvedValue({
+    status: 'ready',
+    deposits: [{ id: 'search-row', day: '2026-12-15 11:42:00', payer: '가온김대표', amount: 20000 }],
+  })
+  try {
+    render(<TaxWorkflow workspaceId={workspaceId} refreshDepositsAction={refreshDepositsAction} customers={[
+      { id: 'active', name: '가온유통', businessNo: '123-45-67890' },
+      { id: 'dormant', name: '가온상사', businessNo: '123-45-67890', dormant: true },
+    ]} />)
+    fireEvent.click(screen.getByRole('button', { name: '입금 내역 새로고침' }))
+    const search = await screen.findByRole('searchbox', { name: '거래처 검색 search-row' })
+    fireEvent.change(search, { target: { value: '1234567890' } })
+    expect(screen.queryByRole('button', { name: /가온상사/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /가온유통/ }))
+    expect(localStorage.getItem(key)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '매칭·규칙 저장' }))
+    expect(await screen.findByText('가온유통 · 수동')).toBeVisible()
+    expect(JSON.parse(localStorage.getItem(key) ?? '{}').matches['search-row'].customer).toBe('active')
+  } finally {
+    localStorage.removeItem(key)
+  }
+})

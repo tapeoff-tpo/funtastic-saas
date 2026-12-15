@@ -1,16 +1,14 @@
 import { redirect } from 'next/navigation'
 import { TaxWorkflow } from '@/app/deposit-preview/tax-workflow'
-import { DepositTable } from '@/components/deposit-table'
+import { refreshB2bDeposits } from './actions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { assertMenuAccess } from '@/lib/auth/menu-access'
 import { listQuoteClients } from '@/lib/quotes/store'
 
-export const metadata = { title: '입금' }
+export const metadata = { title: '입금·세금계산서' }
 
 export default async function DepositsPage() {
-  if (process.env.NODE_ENV !== 'development') return <DepositTable deposits={[]} />
-
   const user = await getCurrentUser()
   if (!user) redirect('/login')
 
@@ -25,5 +23,5 @@ export default async function DepositsPage() {
     businessNo: client.businessRegistrationNumber,
   }))
 
-  return <TaxWorkflow customers={customers} workspaceId={workspaceId} />
+  return <TaxWorkflow customers={customers} workspaceId={workspaceId} refreshDepositsAction={refreshB2bDeposits} />
 }

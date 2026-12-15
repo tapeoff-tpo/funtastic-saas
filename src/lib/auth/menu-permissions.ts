@@ -16,7 +16,7 @@ export const MENU_PERMISSION_GROUPS = [
     ['/products/categories', '카테고리'], ['/products/marketplace-categories', '카테고리 매핑'],
   ] },
   { title: '발주·입고', items: [
-    ['/purchasing/purchases', '발주검토'], ['/purchasing/orders', '발주'], ['/purchasing/payment-flow', '발주금액'], ['/purchasing/deposits', '입금'],
+    ['/purchasing/purchases', '발주검토'], ['/purchasing/orders', '발주'], ['/purchasing/payment-flow', '발주금액'],
     ['/purchasing/raw-data', '발주 로우데이터'], ['/purchasing/overdue', '구매/입고지연'],
   ] },
   { title: '중국재고·출고', items: [
@@ -40,7 +40,7 @@ export const MENU_PERMISSION_GROUPS = [
     ['/analytics/sabangnet-review', '사방넷 검수'],
   ] },
   { title: '운영', items: [
-    ['/purchasing/inbound-board', '게시판'], ['/outbound-reflection', '출고반영'],
+    ['/purchasing/inbound-board', '게시판'], ['/outbound-reflection', '출고반영'], ['/purchasing/deposits', '입금·세금계산서'],
     ['/operations/ai-accounts', 'AI 계정공유'], ['/purchasing/quotes', '견적서'], ['/operations/clients', '거래처 정보'], ['/operations/flow', '운영 흐름'], ['/admin/dev-log', '개발 작업 일지'],
   ] },
   { title: '설정', items: [

@@ -27,6 +27,8 @@ const control = 'rounded-md border bg-background px-3 py-2 text-sm'
 const action = 'rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50'
 const payerKey = (payer: string) => 'IBK:' + payer.trim().normalize('NFC')
 
+type Source = { status: 'idle' | 'unconfigured' | 'unavailable' | 'ready'; deposits: Deposit[]; truncated?: boolean }
+
 function subscribe(callback: () => void) {
   window.addEventListener(localEvent, callback)
   window.addEventListener('storage', callback)
@@ -45,21 +47,73 @@ function save(key: string, state: State) {
   window.dispatchEvent(new Event(localEvent))
 }
 
-export function TaxWorkflow({ customers, workspaceId }: { customers: TaxCustomer[]; workspaceId?: string }) {
-  const key = workspaceId ? storageKey + ':' + workspaceId : storageKey
-  const saveWorkflow = (next: State) => save(key, next)
-  const state = readState(useSyncExternalStore(subscribe, () => localStorage.getItem(key) ?? '', () => ''))
+export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: { customers: TaxCustomer[]; workspaceId?: string; refreshDepositsAction?: () => Promise<Source> }) {
+  const [source, setSource] = useState<Source | undefined>(() => refreshDepositsAction ? { status: 'idle', deposits: [] } : undefined)
+  const [refreshing, setRefreshing] = useState(false)
+  const key = workspaceId ? storageKey + (source ? ':b2b:' : ':') + workspaceId : storageKey
+  const [snapshot, setSnapshot] = useState<State | null>(null)
+  const [paste, setPaste] = useState('')
+  const saveWorkflow = (next: State) => snapshot ? setSnapshot(next) : save(key, source ? { ...next, deposits: [] } : next)
+  const saved = readState(useSyncExternalStore(subscribe, () => localStorage.getItem(key) ?? '', () => ''))
+  const savedMatches = { ...saved.matches }
+  for (const deposit of source?.deposits ?? []) {
+    const customer = saved.rules[payerKey(deposit.payer)]
+    if (deposit.payer && !savedMatches[deposit.id] && customers.some((entry) => entry.id === customer)) {
+      savedMatches[deposit.id] = { customer, mode: '자동', reviewed: false }
+    }
+  }
+  const state = snapshot ?? (source ? { ...saved, deposits: source.deposits, matches: savedMatches } : saved)
   const [tab, setTab] = useState<'match' | 'monthly'>('match')
   const [month, setMonth] = useState('2026-12')
   const [message, setMessage] = useState('')
   const [selected, setSelected] = useState<Record<string, string>>({})
+
+  async function refreshDeposits() {
+    if (!refreshDepositsAction || refreshing) return
+    setRefreshing(true)
+    setMessage('')
+    try {
+      const next = await refreshDepositsAction()
+      if (next.status === 'ready') {
+        setSource(next)
+        if (source?.status === 'idle' && next.deposits[0]) setMonth(next.deposits[0].day.slice(0, 7))
+        setMessage('입금 내역 ' + next.deposits.length + '건을 확인했습니다.')
+      } else if (source?.status === 'ready') {
+        setMessage('새 입금 내역을 조회하지 못했습니다. 이전 조회 결과를 표시합니다.')
+      } else {
+        setSource(next)
+      }
+    } catch {
+      setMessage('입금 내역을 조회하지 못했습니다.')
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  function importSnapshot() {
+    const deposits = paste.trim().split(/\r?\n/).map((line, index) => {
+      const [day = '', payer = '', raw = ''] = line.split('\t')
+      const amount = Number(raw.trim().replace(/,/g, '').replace(/원$/, ''))
+      return { id: 'B2B-' + (index + 1), day: day.trim(), payer: payer.trim(), amount }
+    })
+    if (deposits.some((row) => !/^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$/.test(row.day) ||
+      !row.payer || !Number.isSafeInteger(row.amount) || row.amount <= 0)) {
+      setMessage('입금일시, 입금자명, 양수 입금액을 탭으로 구분해 입력해 주세요.')
+      return
+    }
+    setSnapshot({ deposits, rules: {}, matches: {} })
+    setSelected({})
+    setMonth(deposits[0].day.slice(0, 7))
+    setPaste('')
+    setMessage('실제 입금 ' + deposits.length + '건을 현재 탭에 불러왔습니다.')
+  }
 
   function assign(deposit: Deposit) {
     const customer = selected[deposit.id]
     if (!customer) return
     saveWorkflow({
       ...state,
-      rules: { ...state.rules, [payerKey(deposit.payer)]: customer },
+      rules: deposit.payer ? { ...state.rules, [payerKey(deposit.payer)]: customer } : state.rules,
       matches: { ...state.matches, [deposit.id]: { customer, mode: '수동', reviewed: false } },
     })
     setMessage(deposit.payer + '의 매칭 규칙을 저장했습니다.')
@@ -114,21 +168,38 @@ export function TaxWorkflow({ customers, workspaceId }: { customers: TaxCustomer
     <section className="space-y-4">
       <header>
         <h1 className="text-2xl font-semibold">입금 · 세금계산서</h1>
-        <p className="mt-1 text-sm text-muted-foreground">로컬 시안 · 예시 입금 사용 · 저장 내용은 이 브라우저에 보관</p>
+        <p className="mt-1 text-sm text-muted-foreground">{source ? 'B2B RTPay 입금 내역' : snapshot ? 'B2B 실제 입금 스냅샷 · 현재 탭에서만 사용' : '로컬 시안 · 예시 입금 사용 · 저장 내용은 이 브라우저에 보관'}</p>
       </header>
       <p className="text-sm text-muted-foreground">매칭 대상은 <Link href="/operations/clients" className="font-medium text-foreground underline underline-offset-2">설정 → 거래처 정보</Link>의 등록 거래처입니다. {workspaceId ? null : "로그인 없는 미리보기에는 예시 거래처를 표시합니다."}</p>
       <nav className="flex gap-2 border-b pb-2" aria-label="세금계산서 작업">
         <button aria-pressed={tab === 'match'} className={tab === 'match' ? action : control} onClick={() => setTab('match')}>입금 조회·매칭</button>
         <button aria-pressed={tab === 'monthly'} className={tab === 'monthly' ? action : control} onClick={() => setTab('monthly')}>월별 세금계산서</button>
       </nav>
+      {refreshDepositsAction && (
+        <button type="button" className={action} disabled={refreshing} onClick={refreshDeposits}>
+          {refreshing ? '조회 중…' : '입금 내역 새로고침'}
+        </button>
+      )}
+      {source?.status === 'idle' && <p className="text-sm text-muted-foreground">버튼을 누르면 B2B 입금 내역을 한 번 조회합니다.</p>}
+      {source?.status === 'unconfigured' && <p className="text-sm text-muted-foreground">B2B 입금 연동 설정이 필요합니다.</p>}
+      {source?.status === 'unavailable' && <p role="alert" className="text-sm">B2B 입금 내역을 불러오지 못했습니다. 잠시 후 입금 내역 새로고침을 다시 눌러 주세요.</p>}
+      {source?.truncated && <p className="text-sm text-muted-foreground">최근 500건을 표시합니다. 월별 입금 합계도 이 범위를 기준으로 표시됩니다.</p>}
       {message && <p role="status" className="text-sm">{message}</p>}
       {tab === 'match' ? (
         <>
           {!customers.length && <p className="text-sm text-muted-foreground">등록된 거래처가 없습니다.</p>}
           <div className="flex flex-wrap gap-2">
             <button className={action} onClick={() => autoMatch()}>미매칭 자동 매칭</button>
-            <button className={control} onClick={receive}>같은 입금자로 예시 입금 추가</button>
+            {!source && !snapshot && <button className={control} onClick={receive}>같은 입금자로 예시 입금 추가</button>}
           </div>
+          {!source && <details className="rounded-md border p-3">
+            <summary className="cursor-pointer text-sm">실제 입금 임시 가져오기</summary>
+            <label className="mt-2 grid gap-1 text-sm">
+              입금일시, 입금자명, 입금액 (탭으로 구분)
+              <textarea rows={4} className={control} value={paste} onChange={(e) => setPaste(e.target.value)} />
+            </label>
+            <button className={action + ' mt-2'} disabled={!paste.trim()} onClick={importSnapshot}>현재 탭에 가져오기</button>
+          </details>}
           <div className="overflow-x-auto rounded-lg border">
             <table className="w-full whitespace-nowrap text-left text-sm [&_td]:p-3 [&_th]:p-3">
               <thead className="bg-muted/50"><tr><th>입금일</th><th>입금자</th><th>입금액</th><th>거래처 매칭</th><th>매출 확인</th></tr></thead>
@@ -136,7 +207,7 @@ export function TaxWorkflow({ customers, workspaceId }: { customers: TaxCustomer
                 const match = state.matches[deposit.id]
                 return (
                   <tr key={deposit.id} className="border-t">
-                    <td>{deposit.day}</td><td>{deposit.payer}</td><td>{money.format(deposit.amount)}</td>
+                    <td>{deposit.day}</td><td>{deposit.payer || "미기재"}</td><td>{money.format(deposit.amount)}</td>
                     <td>
                       {match && <div className="mb-1 font-medium">{customers.find((c) => c.id === match.customer)?.name} · {match.mode}</div>}
                       <div className="flex gap-2">

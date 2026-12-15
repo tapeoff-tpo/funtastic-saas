@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useSyncExternalStore, useState } from 'react'
+import { useMemo, useSyncExternalStore, useState } from 'react'
 
 export type TaxCustomer = { id: string; name: string; businessNo: string; contact?: string; dormant?: boolean }
 
@@ -25,6 +25,9 @@ const localEvent = 'funtastic-tax-preview-change'
 const money = new Intl.NumberFormat('ko-KR', { style: 'currency', currency: 'KRW' })
 const control = 'rounded-md border bg-background px-3 py-2 text-sm'
 const action = 'rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50'
+const koreaTime = new Intl.DateTimeFormat('ko-KR', {
+  dateStyle: 'short', timeStyle: 'medium', timeZone: 'Asia/Seoul',
+})
 const payerKey = (payer: string) => 'IBK:' + payer.trim().normalize('NFC')
 
 type Source = { status: 'idle' | 'unconfigured' | 'unavailable' | 'ready'; deposits: Deposit[]; truncated?: boolean }
@@ -50,28 +53,25 @@ function save(key: string, state: State) {
 export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: { customers: TaxCustomer[]; workspaceId?: string; refreshDepositsAction?: () => Promise<Source> }) {
   const [source, setSource] = useState<Source | undefined>(() => refreshDepositsAction ? { status: 'idle', deposits: [] } : undefined)
   const [refreshing, setRefreshing] = useState(false)
-  const key = workspaceId ? storageKey + (source ? ':b2b:' : ':') + workspaceId : storageKey
+  const key = source ? storageKey + ':b2b:' + (workspaceId ?? 'preview') : workspaceId ? storageKey + ':' + workspaceId : storageKey
   const [snapshot, setSnapshot] = useState<State | null>(null)
   const [paste, setPaste] = useState('')
   const saveWorkflow = (next: State) => snapshot ? setSnapshot(next) : save(key, source ? { ...next, deposits: [] } : next)
   const saved = readState(useSyncExternalStore(subscribe, () => localStorage.getItem(key) ?? '', () => ''))
-  const savedMatches = { ...saved.matches }
-  for (const deposit of source?.deposits ?? []) {
-    const customer = saved.rules[payerKey(deposit.payer)]
-    if (deposit.payer && !savedMatches[deposit.id] && customers.some((entry) => entry.id === customer && !entry.dormant)) {
-      savedMatches[deposit.id] = { customer, mode: '자동', reviewed: false }
-    }
-  }
-  const state = snapshot ?? (source ? { ...saved, deposits: source.deposits, matches: savedMatches } : saved)
+  const state = snapshot ?? (source ? { ...saved, deposits: source.deposits } : saved)
+  const activeCustomers = useMemo(() => customers.filter((customer) => !customer.dormant), [customers])
+  const activeIds = useMemo(() => new Set(activeCustomers.map((customer) => customer.id)), [activeCustomers])
+  const customerNames = useMemo(() => new Map(customers.map((customer) => [customer.id, customer.name])), [customers])
+  const [lastRefresh, setLastRefresh] = useState<Date | null>(null)
   const [tab, setTab] = useState<'match' | 'monthly'>('match')
   const [month, setMonth] = useState('2026-12')
   const [message, setMessage] = useState('')
   const [customerSearch, setCustomerSearch] = useState('')
   const [page, setPage] = useState(0)
-  const visibleDeposits = state.deposits.slice(page * 25, (page + 1) * 25)
+  const orderedDeposits = useMemo(() => [...state.deposits].sort((a, b) => b.day.localeCompare(a.day)), [state.deposits])
+  const visibleDeposits = orderedDeposits.slice(page * 25, (page + 1) * 25)
   const customerQuery = customerSearch.trim().toLowerCase()
-  const choices = customers.filter((customer) => !customer.dormant &&
-    (!customerQuery || [customer.name, customer.contact, customer.businessNo].some((value) => value?.toLowerCase().includes(customerQuery)))).slice(0, 30)
+  const choices = activeCustomers.filter((customer) => !customerQuery || [customer.name, customer.contact, customer.businessNo].some((value) => value?.toLowerCase().includes(customerQuery))).slice(0, 30)
   const [selected, setSelected] = useState<Record<string, string>>({})
 
   async function refreshDeposits() {
@@ -82,9 +82,10 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
       const next = await refreshDepositsAction()
       if (next.status === 'ready') {
         setSource(next)
+        setLastRefresh(new Date())
         setPage(0)
         if (source?.status === 'idle' && next.deposits[0]) setMonth(next.deposits[0].day.slice(0, 7))
-        setMessage('입금 내역 ' + next.deposits.length + '건을 확인했습니다.')
+        setMessage('입금 내역 ' + next.deposits.length + '건을 불러왔습니다.')
       } else if (source?.status === 'ready') {
         setMessage('새 입금 내역을 조회하지 못했습니다. 이전 조회 결과를 표시합니다.')
       } else {
@@ -118,7 +119,7 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
 
   function assign(deposit: Deposit) {
     const customer = selected[deposit.id]
-    if (!customer) return
+    if (!activeIds.has(customer)) return
     saveWorkflow({
       ...state,
       rules: deposit.payer ? { ...state.rules, [payerKey(deposit.payer)]: customer } : state.rules,
@@ -127,35 +128,50 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
     setMessage(deposit.payer + '의 매칭 규칙을 저장했습니다.')
   }
 
-  function autoMatch(deposits = state.deposits) {
+  function autoMatch() {
     const matches = { ...state.matches }
     let count = 0
-    for (const deposit of deposits) {
+    for (const deposit of state.deposits) {
       const customer = state.rules[payerKey(deposit.payer)]
-      if (matches[deposit.id] || !customers.some((entry) => entry.id === customer && !entry.dormant)) continue
+      if (!deposit.payer || matches[deposit.id] || !activeIds.has(customer)) continue
       matches[deposit.id] = { customer, mode: '자동', reviewed: false }
       count++
     }
-    saveWorkflow({ ...state, deposits, matches })
+    if (count) saveWorkflow({ ...state, matches })
     setMessage('자동 매칭 ' + count + '건을 반영했습니다.')
   }
 
   function receive() {
     const deposit = {
       id: 'D-' + crypto.randomUUID().slice(0, 8),
-      day: '2026-12-14', payer: '가온김대표', amount: 165000, salesMonth: '2026-12',
+      day: '2026-12-14 15:30:00', payer: '가온김대표', amount: 165000, salesMonth: '2026-12',
     }
-    autoMatch([deposit, ...state.deposits])
+    saveWorkflow({ ...state, deposits: [deposit, ...state.deposits] })
+    setMessage('예시 입금을 추가했습니다.')
   }
 
-  const summary = customers.map((customer) => {
-    const matches = state.deposits.filter((row) => state.matches[row.id]?.customer === customer.id)
-    const received = matches.filter((row) => row.day.startsWith(month))
-    const eligible = matches.filter((row) => row.salesMonth === month && state.matches[row.id].reviewed)
-    const gross = eligible.reduce((sum, row) => sum + row.amount, 0)
-    const supply = Math.round(gross / 1.1)
-    return { ...customer, count: received.length, received: received.reduce((sum, row) => sum + row.amount, 0), gross, supply, vat: gross - supply }
-  })
+  const monthlyTotals = new Map<string, { count: number; received: number; gross: number }>()
+  if (tab === 'monthly') {
+    for (const deposit of state.deposits) {
+      const match = state.matches[deposit.id]
+      const received = deposit.day.startsWith(month)
+      const eligible = deposit.salesMonth === month && match?.reviewed
+      if (!match || (!received && !eligible)) continue
+      const total = monthlyTotals.get(match.customer) ?? { count: 0, received: 0, gross: 0 }
+      if (received) {
+        total.count++
+        total.received += deposit.amount
+      }
+      if (eligible) total.gross += deposit.amount
+      monthlyTotals.set(match.customer, total)
+    }
+  }
+  const summary = tab === 'monthly' ? customers.flatMap((customer) => {
+    const total = monthlyTotals.get(customer.id)
+    if (!total) return []
+    const supply = Math.round(total.gross / 1.1)
+    return [{ ...customer, ...total, supply, vat: total.gross - supply }]
+  }) : []
 
   function exportDraft() {
     const rows = summary.filter((row) => row.gross > 0)
@@ -176,18 +192,13 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
     <section className="space-y-4">
       <header>
         <h1 className="text-2xl font-semibold">입금 · 세금계산서</h1>
-        <p className="mt-1 text-sm text-muted-foreground">{source ? 'B2B RTPay 입금 내역' : snapshot ? 'B2B 실제 입금 스냅샷 · 현재 탭에서만 사용' : '로컬 시안 · 예시 입금 사용 · 저장 내용은 이 브라우저에 보관'}</p>
+        <p className="mt-1 text-sm text-muted-foreground">{source ? (workspaceId ? 'B2B RTPay 입금 내역' : '로컬 시안 · 예시 입금') : snapshot ? 'B2B 실제 입금 스냅샷 · 현재 탭에서만 사용' : '로컬 시안 · 예시 입금 사용 · 저장 내용은 이 브라우저에 보관'}</p>
       </header>
       <p className="text-sm text-muted-foreground">매칭 대상은 <Link href="/operations/clients" className="font-medium text-foreground underline underline-offset-2">설정 → 거래처 정보</Link>의 등록 거래처입니다. {workspaceId ? null : "로그인 없는 미리보기에는 예시 거래처를 표시합니다."}</p>
       <nav className="flex gap-2 border-b pb-2" aria-label="세금계산서 작업">
         <button aria-pressed={tab === 'match'} className={tab === 'match' ? action : control} onClick={() => setTab('match')}>입금 조회·매칭</button>
         <button aria-pressed={tab === 'monthly'} className={tab === 'monthly' ? action : control} onClick={() => setTab('monthly')}>월별 세금계산서</button>
       </nav>
-      {refreshDepositsAction && (
-        <button type="button" className={action} disabled={refreshing} onClick={refreshDeposits}>
-          {refreshing ? '조회 중…' : '입금 내역 새로고침'}
-        </button>
-      )}
       {source?.status === 'idle' && <p className="text-sm text-muted-foreground">버튼을 누르면 B2B 입금 내역을 한 번 조회합니다.</p>}
       {source?.status === 'unconfigured' && <p className="text-sm text-muted-foreground">B2B 입금 연동 설정이 필요합니다.</p>}
       {source?.status === 'unavailable' && <p role="alert" className="text-sm">B2B 입금 내역을 불러오지 못했습니다. 잠시 후 입금 내역 새로고침을 다시 눌러 주세요.</p>}
@@ -197,9 +208,15 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
         <>
           {!customers.length && <p className="text-sm text-muted-foreground">등록된 거래처가 없습니다.</p>}
           <div className="flex flex-wrap gap-2">
-            <button className={action} onClick={() => autoMatch()}>미매칭 자동 매칭</button>
+            {refreshDepositsAction && (
+              <button type="button" className={action} disabled={refreshing} onClick={refreshDeposits}>
+                {refreshing ? '조회 중…' : '입금 내역 새로고침'}
+              </button>
+            )}
+            <button type="button" className={control} disabled={refreshing || !state.deposits.length} onClick={autoMatch}>자동 매칭</button>
             {!source && !snapshot && <button className={control} onClick={receive}>같은 입금자로 예시 입금 추가</button>}
           </div>
+          {lastRefresh && <p className="text-xs text-muted-foreground">마지막 조회 · {koreaTime.format(lastRefresh)} (한국시간)</p>}
           {!source && <details className="rounded-md border p-3">
             <summary className="cursor-pointer text-sm">실제 입금 임시 가져오기</summary>
             <label className="mt-2 grid gap-1 text-sm">
@@ -211,14 +228,14 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
           <label className="grid max-w-sm gap-1 text-sm">활성 거래처 검색<input className={control} type="search" value={customerSearch} onChange={(event) => setCustomerSearch(event.target.value)} placeholder="거래처명, 담당자, 사업자번호" /></label>
           <div className="overflow-x-auto rounded-lg border">
             <table className="w-full whitespace-nowrap text-left text-sm [&_td]:p-3 [&_th]:p-3">
-              <thead className="bg-muted/50"><tr><th>입금일</th><th>입금자</th><th>입금액</th><th>거래처 매칭</th><th>매출 확인</th></tr></thead>
+              <thead className="bg-muted/50"><tr><th scope="col" aria-sort="descending">입금일시 (최신순)</th><th>입금자</th><th>입금액</th><th>거래처 매칭</th><th>매출 확인</th></tr></thead>
               <tbody>{visibleDeposits.map((deposit) => {
                 const match = state.matches[deposit.id]
                 return (
                   <tr key={deposit.id} className="border-t">
                     <td>{deposit.day}</td><td>{deposit.payer || "미기재"}</td><td>{money.format(deposit.amount)}</td>
                     <td>
-                      {match && <div className="mb-1 font-medium">{customers.find((c) => c.id === match.customer)?.name} · {match.mode}</div>}
+                      {match && <div className="mb-1 font-medium">{customerNames.get(match.customer) ?? '거래처 확인 필요'} · {match.mode}</div>}
                       <div className="flex gap-2">
                         <select aria-label={'거래처 선택 ' + deposit.id} className={control} value={selected[deposit.id] ?? ''} onChange={(e) => setSelected({ ...selected, [deposit.id]: e.target.value })}>
                           <option value="">등록 거래처 선택</option>

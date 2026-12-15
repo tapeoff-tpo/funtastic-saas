@@ -30,6 +30,8 @@ const koreaTime = new Intl.DateTimeFormat('ko-KR', {
 })
 const payerKey = (payer: string) => 'IBK:' + payer.trim().normalize('NFC')
 
+type DepositSnapshot = { deposits: Deposit[]; checkedAt: string; truncated?: boolean }
+
 type Source = { status: 'idle' | 'unconfigured' | 'unavailable' | 'ready'; deposits: Deposit[]; truncated?: boolean }
 
 function subscribe(callback: () => void) {
@@ -45,15 +47,29 @@ function readState(raw: string): State {
   try { return raw ? JSON.parse(raw) : initial } catch { return initial }
 }
 
+function readDepositSnapshot(raw: string): DepositSnapshot | null {
+  try { return raw ? JSON.parse(raw) : null } catch { return null }
+}
+
 function save(key: string, state: State) {
   localStorage.setItem(key, JSON.stringify(state))
   window.dispatchEvent(new Event(localEvent))
 }
 
-export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: { customers: TaxCustomer[]; workspaceId?: string; refreshDepositsAction?: () => Promise<Source> }) {
-  const [source, setSource] = useState<Source | undefined>(() => refreshDepositsAction ? { status: 'idle', deposits: [] } : undefined)
+export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDepositsAction }: { customers: TaxCustomer[]; workspaceId?: string; snapshotOwnerId?: string; refreshDepositsAction?: () => Promise<Source> }) {
+  const [requestSource, setSource] = useState<Source | undefined>(() => refreshDepositsAction ? { status: 'idle', deposits: [] } : undefined)
   const [refreshing, setRefreshing] = useState(false)
-  const key = source ? storageKey + ':b2b:' + (workspaceId ?? 'preview') : workspaceId ? storageKey + ':' + workspaceId : storageKey
+  const key = refreshDepositsAction ? storageKey + ':b2b:' + (workspaceId ?? 'preview') : workspaceId ? storageKey + ':' + workspaceId : storageKey
+  const snapshotKey = refreshDepositsAction ? key + ':deposits:' + (snapshotOwnerId ?? 'preview') : null
+  const savedSnapshotRaw = useSyncExternalStore(subscribe, () => {
+    try { return snapshotKey ? sessionStorage.getItem(snapshotKey) ?? '' : '' } catch { return '' }
+  }, () => '')
+  const storedSnapshot = useMemo(() => readDepositSnapshot(savedSnapshotRaw), [savedSnapshotRaw])
+  const [currentSnapshot, setCurrentSnapshot] = useState<DepositSnapshot | null>(null)
+  const depositSnapshot = currentSnapshot ?? storedSnapshot
+  const source: Source | undefined = depositSnapshot && refreshDepositsAction
+    ? { status: 'ready', deposits: depositSnapshot.deposits, truncated: depositSnapshot.truncated }
+    : requestSource
   const [snapshot, setSnapshot] = useState<State | null>(null)
   const [paste, setPaste] = useState('')
   const saveWorkflow = (next: State) => snapshot ? setSnapshot(next) : save(key, source ? { ...next, deposits: [] } : next)
@@ -62,13 +78,14 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
   const activeCustomers = useMemo(() => customers.filter((customer) => !customer.dormant), [customers])
   const activeIds = useMemo(() => new Set(activeCustomers.map((customer) => customer.id)), [activeCustomers])
   const customerNames = useMemo(() => new Map(customers.map((customer) => [customer.id, customer.name])), [customers])
-  const [lastRefresh, setLastRefresh] = useState<Date | null>(null)
+  const lastRefresh = depositSnapshot ? new Date(depositSnapshot.checkedAt) : null
   const [tab, setTab] = useState<'match' | 'monthly'>('match')
-  const [month, setMonth] = useState('2026-12')
+  const [selectedMonth, setMonth] = useState('')
   const [message, setMessage] = useState('')
   const [customerSearch, setCustomerSearch] = useState<{ depositId: string; query: string } | null>(null)
   const [page, setPage] = useState(0)
   const orderedDeposits = useMemo(() => [...state.deposits].sort((a, b) => b.day.localeCompare(a.day)), [state.deposits])
+  const month = selectedMonth || orderedDeposits[0]?.day.slice(0, 7) || '2026-12'
   const visibleDeposits = orderedDeposits.slice(page * 25, (page + 1) * 25)
   const customerQuery = customerSearch?.query.trim().toLocaleLowerCase() ?? ''
   const businessQuery = /^[\d\s-]+$/.test(customerQuery) ? customerQuery.replace(/\D/g, '') : ''
@@ -85,11 +102,18 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
     try {
       const next = await refreshDepositsAction()
       if (next.status === 'ready') {
+        const merged = new Map((depositSnapshot?.deposits ?? []).map((deposit) => [deposit.id, deposit]))
+        for (const deposit of next.deposits) merged.set(deposit.id, deposit)
+        const refreshed = { deposits: [...merged.values()], checkedAt: new Date().toISOString(), truncated: next.truncated }
         setSource(next)
-        setLastRefresh(new Date())
+        setCurrentSnapshot(refreshed)
+        try {
+          if (snapshotKey) sessionStorage.setItem(snapshotKey, JSON.stringify(refreshed))
+        } catch {
+          // Keep the list available in the mounted page if browser storage is unavailable.
+        }
         setPage(0)
         setCustomerSearch(null)
-        if (source?.status === 'idle' && next.deposits[0]) setMonth(next.deposits[0].day.slice(0, 7))
         setMessage('입금 내역 ' + next.deposits.length + '건을 불러왔습니다.')
       } else if (source?.status === 'ready') {
         setMessage('새 입금 내역을 조회하지 못했습니다. 이전 조회 결과를 표시합니다.')
@@ -210,7 +234,7 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
       {source?.status === 'idle' && <p className="text-sm text-muted-foreground">버튼을 누르면 B2B 입금 내역을 한 번 조회합니다.</p>}
       {source?.status === 'unconfigured' && <p className="text-sm text-muted-foreground">B2B 입금 연동 설정이 필요합니다.</p>}
       {source?.status === 'unavailable' && <p role="alert" className="text-sm">B2B 입금 내역을 불러오지 못했습니다. 잠시 후 입금 내역 새로고침을 다시 눌러 주세요.</p>}
-      {source?.truncated && <p className="text-sm text-muted-foreground">최근 500건을 표시합니다. 월별 입금 합계도 이 범위를 기준으로 표시됩니다.</p>}
+      {source?.truncated && <p className="text-sm text-muted-foreground">한 번에 최근 500건을 조회합니다. 월별 입금 합계는 불러온 내역 기준입니다.</p>}
       {message && <p role="status" className="text-sm">{message}</p>}
       {tab === 'match' ? (
         <>

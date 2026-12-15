@@ -24,5 +24,5 @@ export default async function DepositsPage() {
     businessNo: client.businessRegistrationNumber,
   }))
 
-  return <TaxWorkflow customers={customers} workspaceId={workspaceId} refreshDepositsAction={refreshB2bDeposits} />
+  return <TaxWorkflow customers={customers} workspaceId={workspaceId} snapshotOwnerId={user.id} refreshDepositsAction={refreshB2bDeposits} />
 }

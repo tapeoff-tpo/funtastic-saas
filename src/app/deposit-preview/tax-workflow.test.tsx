@@ -61,3 +61,37 @@ it('searches within the deposit row and saves only the chosen active customer', 
     localStorage.removeItem(key)
   }
 })
+
+it('retains the last list on browser reload, merges refreshed transactions, and keeps rows on failure', async () => {
+  const workspaceId = 'retention-test'
+  const snapshotOwnerId = 'operator'
+  const cacheKey = 'funtastic-tax-workflow-preview-v1:b2b:' + workspaceId + ':deposits:' + snapshotOwnerId
+  const old = { id: 'old', day: '2026-12-15 09:12:00', payer: '이전 입금', amount: 10000 }
+  const latest = { id: 'latest', day: '2026-12-15 11:42:00', payer: '최근 입금', amount: 20000 }
+  const refreshDepositsAction = vi.fn()
+    .mockResolvedValueOnce({ status: 'ready', deposits: [old] })
+    .mockResolvedValueOnce({ status: 'ready', deposits: [latest, latest] })
+    .mockResolvedValueOnce({ status: 'unavailable', deposits: [] })
+  const view = () => <TaxWorkflow workspaceId={workspaceId} snapshotOwnerId={snapshotOwnerId} customers={[]} refreshDepositsAction={refreshDepositsAction} />
+  try {
+    const page = render(view())
+    fireEvent.click(screen.getByRole('button', { name: '입금 내역 새로고침' }))
+    expect(await screen.findByText('이전 입금')).toBeVisible()
+    page.unmount()
+
+    render(view())
+    expect(screen.getByText('이전 입금')).toBeVisible()
+    expect(screen.getByText(/마지막 조회/)).toBeVisible()
+    expect(refreshDepositsAction).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: '입금 내역 새로고침' }))
+    expect(await screen.findByText('최근 입금')).toBeVisible()
+    expect(screen.getAllByText('최근 입금')).toHaveLength(1)
+    expect(screen.getByText('이전 입금')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '입금 내역 새로고침' }))
+    expect(await screen.findByText(/이전 조회 결과를 표시합니다/)).toBeVisible()
+    expect(screen.getByText('이전 입금')).toBeVisible()
+    expect(screen.getByText('최근 입금')).toBeVisible()
+  } finally {
+    sessionStorage.removeItem(cacheKey)
+  }
+})

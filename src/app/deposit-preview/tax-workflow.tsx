@@ -30,6 +30,7 @@ const koreaTime = new Intl.DateTimeFormat('ko-KR', {
   dateStyle: 'short', timeStyle: 'medium', timeZone: 'Asia/Seoul',
 })
 const payerKey = (payer: string) => 'IBK:' + payer.trim().normalize('NFC')
+const companyNameKey = (name: string) => name.normalize('NFC').replace(/\s+/g, '').toLocaleLowerCase()
 
 type DepositSnapshot = { deposits: Deposit[]; checkedAt: string; period: DepositPeriod }
 
@@ -88,6 +89,7 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
   const [tab, setTab] = useState<'match' | 'monthly'>('match')
   const [selectedMonth, setMonth] = useState('')
   const [message, setMessage] = useState('')
+  const [matchMessage, setMatchMessage] = useState('')
   const [customerSearch, setCustomerSearch] = useState<{ depositId: string; query: string } | null>(null)
   const [page, setPage] = useState(0)
   const [depositQuery, setDepositQuery] = useState('')
@@ -118,6 +120,7 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
     }
     setRefreshing(true)
     setMessage('')
+    setMatchMessage('')
     try {
       const next = await refreshDepositsAction(period)
       if (next.status === 'ready') {
@@ -192,20 +195,67 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
     })
     setSelected((current) => ({ ...current, [deposit.id]: '' }))
     setCustomerSearch(null)
+    setMatchMessage('')
     setMessage(deposit.payer + '의 매칭 규칙을 저장했습니다.')
   }
 
   function autoMatch() {
+    if (!state.deposits.length) {
+      setMatchMessage('입금 내역을 먼저 불러와 주세요.')
+      return
+    }
+    const unmatched = state.deposits.filter((deposit) => !state.matches[deposit.id])
+    if (!unmatched.length) {
+      setMatchMessage('조회한 입금이 모두 매칭되어 있습니다.')
+      return
+    }
+    const customersByName = new Map<string, Set<string>>()
+    const customersByPin = new Map<string, Set<string>>()
+    for (const customer of activeCustomers) {
+      const name = companyNameKey(customer.name)
+      if (name) {
+        const ids = customersByName.get(name) ?? new Set<string>()
+        ids.add(customer.id)
+        customersByName.set(name, ids)
+      }
+      if (customer.b2bPin && /^\d{5}$/.test(customer.b2bPin)) {
+        const ids = customersByPin.get(customer.b2bPin) ?? new Set<string>()
+        ids.add(customer.id)
+        customersByPin.set(customer.b2bPin, ids)
+      }
+    }
+
     const matches = { ...state.matches }
     let count = 0
-    for (const deposit of state.deposits) {
-      const customer = state.rules[payerKey(deposit.payer)]
-      if (!deposit.payer || matches[deposit.id] || !activeIds.has(customer)) continue
+    let ambiguous = 0
+    for (const deposit of unmatched) {
+      if (!deposit.payer) continue
+      const options = new Set(customersByName.get(companyNameKey(deposit.payer)))
+      const savedCustomer = state.rules[payerKey(deposit.payer)]
+      if (activeIds.has(savedCustomer)) options.add(savedCustomer)
+      const payerName = deposit.payer.replace(/[0-9]+/g, (digits) => {
+        const pinCustomers = customersByPin.get(digits)
+        if (!pinCustomers) return digits
+        for (const id of pinCustomers) options.add(id)
+        return ''
+      }).trim().replace(/[()[\]·:_-]+$/, '')
+      if (payerName !== deposit.payer) {
+        for (const id of customersByName.get(companyNameKey(payerName)) ?? []) options.add(id)
+      }
+      if (options.size > 1) {
+        ambiguous++
+        continue
+      }
+      const [customer] = options
+      if (!customer) continue
       matches[deposit.id] = { customer, mode: '자동', reviewed: false }
       count++
     }
     if (count) saveWorkflow({ ...state, matches })
-    setMessage('자동 매칭 ' + count + '건을 반영했습니다.')
+    setMatchMessage((count
+      ? '자동 매칭 ' + count + '건을 반영했습니다.'
+      : '입금자명이나 PIN이 일치하는 거래처를 확정하지 못했습니다.')
+      + (ambiguous ? ' 후보가 겹치는 ' + ambiguous + '건은 미매칭으로 남겼습니다.' : ''))
   }
 
   function receive() {
@@ -299,9 +349,10 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
               </label>
               <button type="submit" className={action} disabled={refreshing}>검색</button>
             </form>
-            <button type="button" className={control} disabled={refreshing || !state.deposits.length} onClick={autoMatch}>자동 매칭</button>
+            <button type="button" className={control} disabled={refreshing} onClick={autoMatch}>자동 매칭</button>
             {!source && !snapshot && <button className={control} onClick={receive}>같은 입금자로 예시 입금 추가</button>}
           </div>
+          {matchMessage && <p role="status" className="text-sm">{matchMessage}</p>}
           {lastRefresh && depositSnapshot && <p className="text-xs text-muted-foreground">
             표시 기간 {depositSnapshot.period.from} ~ {depositSnapshot.period.to} · 마지막 조회 {koreaTime.format(lastRefresh)} (한국시간)
           </p>}

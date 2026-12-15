@@ -156,3 +156,59 @@ it('searches a historical period and filters fetched deposits locally by payer o
     sessionStorage.removeItem(cacheKey)
   }
 })
+
+it('explains why automatic matching did not change any deposits', async () => {
+  const refreshDepositsAction = vi.fn().mockResolvedValue({
+    status: 'ready',
+    deposits: [{ id: 'unmatched', day: '2026-12-15 11:42:00', payer: '테스트 입금자', amount: 20000 }],
+  })
+  const workspaceId = 'auto-feedback'
+  const cacheKey = 'funtastic-tax-workflow-preview-v1:b2b:' + workspaceId + ':deposits:preview'
+  try {
+    render(<TaxWorkflow workspaceId={workspaceId} customers={[]} refreshDepositsAction={refreshDepositsAction} />)
+    const auto = screen.getByRole('button', { name: '자동 매칭' })
+    fireEvent.click(auto)
+    expect(screen.getByText('입금 내역을 먼저 불러와 주세요.')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '입금 내역 새로고침' }))
+    await screen.findByText('테스트 입금자')
+    fireEvent.click(auto)
+    expect(screen.getByText(/입금자명이나 PIN이 일치하는 거래처를 확정하지 못했습니다/)).toBeVisible()
+  } finally {
+    sessionStorage.removeItem(cacheKey)
+  }
+})
+
+it('matches exact active names or PINs without stored rules and holds conflicting candidates', async () => {
+  const workspaceId = 'direct-auto-match'
+  const key = 'funtastic-tax-workflow-preview-v1:b2b:' + workspaceId
+  const refreshDepositsAction = vi.fn().mockResolvedValue({
+    status: 'ready',
+    deposits: [
+      { id: 'name', payer: '새봄 상사' },
+      { id: 'pin', payer: '정산01234' },
+      { id: 'conflict', payer: '새봄상사(01234)' },
+      { id: 'long', payer: '901234' },
+      { id: 'dormant', payer: '12345' },
+    ].map((row) => ({ ...row, day: '2026-12-15 11:42:00', amount: 20000 })),
+  })
+  try {
+    render(<TaxWorkflow workspaceId={workspaceId} refreshDepositsAction={refreshDepositsAction} customers={[
+      { id: 'A', name: '가온유통', businessNo: '', b2bPin: '01234' },
+      { id: 'B', name: '새봄상사', businessNo: '', b2bPin: '56789' },
+      { id: 'C', name: '휴면 거래처', businessNo: '', b2bPin: '12345', dormant: true },
+    ]} />)
+    fireEvent.click(screen.getByRole('button', { name: '입금 내역 새로고침' }))
+    await screen.findByText('입금 내역 5건을 불러왔습니다.')
+    expect(localStorage.getItem(key)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '자동 매칭' }))
+    expect(await screen.findByText(/자동 매칭 2건.*1건은 미매칭/)).toBeVisible()
+    const { matches, rules } = JSON.parse(localStorage.getItem(key) ?? '{}')
+    expect(Object.keys(matches)).toEqual(['name', 'pin'])
+    expect(matches.name.customer).toBe('B')
+    expect(matches.pin.customer).toBe('A')
+    expect(rules).toEqual({})
+  } finally {
+    localStorage.removeItem(key)
+    sessionStorage.removeItem(key + ':deposits:preview')
+  }
+})

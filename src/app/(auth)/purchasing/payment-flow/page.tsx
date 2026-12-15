@@ -1,3 +1,4 @@
+import { Suspense } from 'react'
 import Link from 'next/link'
 import type { Metadata } from 'next'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
@@ -17,23 +18,14 @@ export const metadata: Metadata = {
   title: '발주금액',
 }
 
-export default async function PurchasePaymentFlowPage() {
+export default async function PurchasePaymentFlowPage({ searchParams }: {
+  searchParams: Promise<{ view?: string | string[] }>
+}) {
   const user = await getCurrentUser()
   if (!user) return null
 
-  const [workspaceUserId, exchangeRateReference] = await Promise.all([
-    getWorkspaceUserId(user.id),
-    getLatestCnyKrwReferenceRate({ fresh: true }),
-  ])
-  await ensurePurchaseFundDebitBackfill({
-    userId: workspaceUserId,
-    fallbackExchangeRateKrw: exchangeRateReference.rate,
-  })
-  const [fundLedger, ssjFund, access] = await Promise.all([
-    getPurchaseFundLedgerData(workspaceUserId, 100, exchangeRateReference.rate),
-    getSsjFundData(workspaceUserId, { useEcount: true }),
-    getUserMenuAccess(user.id, user),
-  ])
+  const { view } = await searchParams
+  const legacy = view === 'legacy'
 
   return (
     <div className="space-y-5">
@@ -50,14 +42,32 @@ export default async function PurchasePaymentFlowPage() {
         </Link>
       </header>
 
-      <SsjFundPanel data={ssjFund} rate={exchangeRateReference} canManage={Boolean(access?.superAdmin)} />
-      <details className="space-y-3 rounded-lg border p-4">
-        <summary className="cursor-pointer text-sm font-medium">기존 발주 차감·입금 장부</summary>
-        <PurchaseFundLedgerPanel data={fundLedger} canCancelUnpurchased={Boolean(access?.superAdmin)} />
-      </details>
+      <Suspense fallback={<p role="status" className="rounded-lg border p-4 text-sm text-muted-foreground">발주금액을 불러오는 중…</p>}>
+        <PaymentFlowData user={user} legacy={legacy} />
+      </Suspense>
+      <Link href={legacy ? '/purchasing/payment-flow' : '/purchasing/payment-flow?view=legacy'} prefetch={false}
+        className="inline-flex rounded-lg border px-4 py-3 text-sm font-medium hover:bg-muted">
+        {legacy ? 'SSJ 선충전 장부로 돌아가기' : '기존 발주 차감·입금 장부'}
+      </Link>
     </div>
   )
 }
 
+async function PaymentFlowData({ user, legacy }: {
+  user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>
+  legacy: boolean
+}) {
+  const workspace = getWorkspaceUserId(user.id)
+  const [workspaceUserId, rate, access, ssjFund] = await Promise.all([
+    workspace,
+    getLatestCnyKrwReferenceRate(),
+    getUserMenuAccess(user.id, user),
+    legacy ? null : workspace.then((id) => getSsjFundData(id, { useEcount: true })),
+  ])
+  const canManage = Boolean(access?.superAdmin)
+  if (ssjFund) return <SsjFundPanel data={ssjFund} rate={rate} canManage={canManage} />
 
-
+  await ensurePurchaseFundDebitBackfill({ userId: workspaceUserId, fallbackExchangeRateKrw: rate.rate })
+  const fundLedger = await getPurchaseFundLedgerData(workspaceUserId, 100, rate.rate)
+  return <PurchaseFundLedgerPanel data={fundLedger} canCancelUnpurchased={canManage} />
+}

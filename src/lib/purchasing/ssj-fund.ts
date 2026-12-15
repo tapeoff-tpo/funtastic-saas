@@ -113,7 +113,7 @@ export async function getSsjFundData(userId: string, options: { useEcount?: bool
   const [events, purchases, debits, bulkPayments] = await db.transaction((tx) => Promise.all([
     loadEvents(tx, userId),
     loadPurchases(tx, userId),
-    tx.execute<DebitRow>(sql`
+    options.useEcount ? [] : tx.execute<DebitRow>(sql`
       SELECT occurred_on, created_at, details FROM purchase_fund_entries
       WHERE user_id = ${userId}::uuid AND entry_type = 'purchase_debit' AND voided_at IS NULL
       ORDER BY created_at, id

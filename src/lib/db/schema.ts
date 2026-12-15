@@ -1691,6 +1691,7 @@ export const sidebarMenuSettings = pgTable(
 export const quoteClients = pgTable(
   'quote_clients',
   {
+    b2bPin: varchar('b2b_pin', { length: 5 }),
     dormant: boolean('dormant').notNull().default(false),
     id: uuid('id').defaultRandom().primaryKey(),
     userId: uuid('user_id').notNull(),

@@ -109,6 +109,7 @@ export type QuoteCatalogItem = {
 }
 
 export type QuoteWorkspaceClient = {
+  b2bPin?: string | null
   dormant?: boolean
   id: string
   clientName: string
@@ -342,6 +343,7 @@ function normalizedQuoteClient(input: Partial<QuoteWorkspaceClient>) {
 }
 
 function quoteClientMetadata(row: {
+  b2bPin?: string | null
   dormant?: boolean
   id: string
   clientName: string
@@ -362,6 +364,7 @@ function quoteClientMetadata(row: {
   return {
     id: row.id,
     dormant: row.dormant,
+    b2bPin: row.b2bPin,
     clientName: row.clientName,
     clientGroup: row.clientGroup ?? '',
     funtasticId: row.funtasticId ?? '',
@@ -380,6 +383,7 @@ function quoteClientMetadata(row: {
 }
 
 const quoteClientColumns = {
+  b2bPin: quoteClients.b2bPin,
   dormant: quoteClients.dormant,
   id: quoteClients.id,
   clientName: quoteClients.clientName,
@@ -408,7 +412,7 @@ export async function listQuoteClients(userId: string): Promise<QuoteWorkspaceCl
 function quoteClientFilter(userId: string, options: ClientPagination) {
   return and(
     eq(quoteClients.userId, userId),
-    options.search ? sql`concat_ws(' ', ${quoteClients.clientName}, ${quoteClients.representativeName}, ${quoteClients.contactName}, ${quoteClients.contactPhone}, ${quoteClients.businessRegistrationNumber}, ${quoteClients.taxInvoiceEmail}, ${quoteClients.address}, ${quoteClients.memo}, ${quoteClients.clientGroup}, ${quoteClients.funtasticId}) ilike ${`%${escapeClientSearch(options.search)}%`}` : undefined,
+    options.search ? sql`concat_ws(' ', ${quoteClients.clientName}, ${quoteClients.representativeName}, ${quoteClients.contactName}, ${quoteClients.contactPhone}, ${quoteClients.businessRegistrationNumber}, ${quoteClients.taxInvoiceEmail}, ${quoteClients.address}, ${quoteClients.memo}, ${quoteClients.clientGroup}, ${quoteClients.funtasticId}, ${quoteClients.b2bPin}) ilike ${`%${escapeClientSearch(options.search)}%`}` : undefined,
     options.status === undefined || options.status === 'all' ? undefined : eq(quoteClients.dormant, options.status === 'dormant'),
     options.group === undefined ? undefined : eq(quoteClients.clientGroup, options.group),
   )

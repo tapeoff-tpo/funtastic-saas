@@ -20,11 +20,39 @@ function pendingTotal(rows: SsjFundData['pending']) {
     ? null : rows.reduce((total, row) => total + (row.amountCents ?? 0), 0)
 }
 
+function PendingPurchaseTable({ rows, showDueDate = false }: {
+  rows: SsjFundData['pending']; showDueDate?: boolean
+}) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-left text-sm">
+        <thead className="text-muted-foreground"><tr>
+          <th scope="col" className="whitespace-nowrap py-2 pr-3">구입관리코드</th>
+          <th scope="col" className="pr-3">상품</th>
+          <th scope="col" className="whitespace-nowrap pr-3 text-right">미결제금액</th>
+          {showDueDate && <th scope="col" className="whitespace-nowrap">결제 예정일</th>}
+        </tr></thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.key} className="border-t">
+              <td className="whitespace-nowrap py-2 pr-3">{row.code ?? '—'}</td>
+              <td className="min-w-32 pr-3">{row.name}</td>
+              <td className="whitespace-nowrap pr-3 text-right tabular-nums">{row.amountCents === null ? '원가 확인' : yuan(row.amountCents)}</td>
+              {showDueDate && <td className="whitespace-nowrap">{row.due ?? '미정'}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 function UnpaidBalance({ pending, unpaid }: {
   pending: SsjFundData['pending']; unpaid: number | null
 }) {
   const bulk = pending.filter((row) => row.bulk)
-  const regularCents = pendingTotal(pending.filter((row) => !row.bulk))
+  const regular = pending.filter((row) => !row.bulk)
+  const regularCents = pendingTotal(regular)
   const bulkCents = pendingTotal(bulk)
   const bulkAmount = bulkCents === null ? '원가 확인 필요' : yuan(bulkCents)
   return (
@@ -46,40 +74,39 @@ function UnpaidBalance({ pending, unpaid }: {
             <Dialog.Title className="text-lg font-semibold">발주 미결제 잔액 상세</Dialog.Title>
             <Dialog.Close className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted">닫기</Dialog.Close>
           </div>
-          <dl className="my-4 grid grid-cols-2 gap-3">
-            <div className="rounded-md border bg-muted/20 p-3">
-              <dt className="text-sm text-muted-foreground">일반 발주 미결제</dt>
-              <dd className="mt-1 font-medium tabular-nums">{regularCents === null ? '원가 확인 필요' : yuan(regularCents)}</dd>
-            </div>
-            <div className="rounded-md border bg-muted/20 p-3">
+          <div className="my-4 grid grid-cols-2 gap-3">
+            <Dialog.Root>
+              <Dialog.Trigger className="rounded-md border bg-muted/20 p-3 text-left hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring">
+                <span className="block text-sm text-muted-foreground">일반 발주 미결제</span>
+                <span className="mt-1 block font-medium tabular-nums">{regularCents === null ? '원가 확인 필요' : yuan(regularCents)}</span>
+                <span className="mt-1 block text-xs text-muted-foreground">목록 보기 · {regular.length}건</span>
+              </Dialog.Trigger>
+              <Dialog.Portal>
+                <Dialog.Backdrop className="fixed inset-0 z-[60] bg-black/40" />
+                <Dialog.Popup className="fixed left-1/2 top-1/2 z-[60] max-h-[85dvh] w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border bg-background p-5 shadow-xl">
+                  <div className="flex items-center justify-between gap-3">
+                    <Dialog.Title className="text-lg font-semibold">일반 발주 미결제 목록</Dialog.Title>
+                    <Dialog.Close className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted">닫기</Dialog.Close>
+                  </div>
+                  <Dialog.Description className="my-3 text-sm tabular-nums text-muted-foreground">
+                    {regular.length}건 · 합계 {regularCents === null ? '원가 확인 필요' : yuan(regularCents)}
+                  </Dialog.Description>
+                  {regular.length === 0
+                    ? <p className="text-sm text-muted-foreground">일반 발주 미결제 건이 없어요.</p>
+                    : <PendingPurchaseTable rows={regular} />}
+                </Dialog.Popup>
+              </Dialog.Portal>
+            </Dialog.Root>
+            <dl className="rounded-md border bg-muted/20 p-3">
               <dt className="text-sm text-muted-foreground">대량결제대기 합계</dt>
               <dd className="mt-1 font-medium tabular-nums">{bulkAmount}</dd>
-            </div>
-          </dl>
+            </dl>
+          </div>
           <h2 className="mb-2 text-sm font-semibold">대량결제대기 목록</h2>
           {bulk.length === 0 ? (
             <p className="text-sm text-muted-foreground">대량결제대기 건이 없어요.</p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="text-muted-foreground"><tr>
-                  <th scope="col" className="whitespace-nowrap py-2 pr-3">구입관리코드</th>
-                  <th scope="col" className="pr-3">상품</th>
-                  <th scope="col" className="whitespace-nowrap pr-3 text-right">미결제금액</th>
-                  <th scope="col" className="whitespace-nowrap">결제 예정일</th>
-                </tr></thead>
-                <tbody>
-                  {bulk.map((row) => (
-                    <tr key={row.key} className="border-t">
-                      <td className="whitespace-nowrap py-2 pr-3">{row.code ?? '—'}</td>
-                      <td className="min-w-32 pr-3">{row.name}</td>
-                      <td className="whitespace-nowrap pr-3 text-right tabular-nums">{row.amountCents === null ? '원가 확인' : yuan(row.amountCents)}</td>
-                      <td className="whitespace-nowrap">{row.due ?? '미정'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <PendingPurchaseTable rows={bulk} showDueDate />
           )}
         </Dialog.Popup>
       </Dialog.Portal>

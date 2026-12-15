@@ -92,6 +92,12 @@ it.each([
   expect(within(dialog).getByText('대량결제대기 합계').nextElementSibling).toHaveTextContent(bulkAmount)
   expect(within(dialog).getByRole('row', { name: /B 대량 상품.*2026-12-10/ })).toBeVisible()
   expect(within(dialog).queryByText('일반 상품')).not.toBeInTheDocument()
+  fireEvent.click(within(dialog).getByRole('button', { name: /일반 발주 미결제/ }))
+  const regularDialog = await screen.findByRole('dialog', { name: '일반 발주 미결제 목록' })
+  expect(within(regularDialog).getByRole('row', { name: /A 일반 상품.*3,000.00/ })).toBeVisible()
+  expect(within(regularDialog).queryByText('대량 상품')).not.toBeInTheDocument()
+  fireEvent.click(within(regularDialog).getByRole('button', { name: '닫기' }))
+  expect(await screen.findByRole('dialog', { name: '발주 미결제 잔액 상세' })).toBeVisible()
 })
 
 it.each([

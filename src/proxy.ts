@@ -27,7 +27,8 @@ export async function proxy(request: NextRequest) {
   const isDetailPageAsset = pathname.startsWith('/detail-page-assets/')
 
   if (
-    pathname === '/api/health'
+    (process.env.NODE_ENV === 'development' && (pathname === '/deposit-preview' || pathname === '/deposit-preview/rtpay'))
+    || pathname === '/api/health'
     || pathname === '/set-password'
     || pathname.startsWith('/api/debug/')
     || pathname.startsWith('/auth/callback')

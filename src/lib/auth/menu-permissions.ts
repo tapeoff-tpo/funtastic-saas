@@ -16,7 +16,7 @@ export const MENU_PERMISSION_GROUPS = [
     ['/products/categories', '카테고리'], ['/products/marketplace-categories', '카테고리 매핑'],
   ] },
   { title: '발주·입고', items: [
-    ['/purchasing/purchases', '발주검토'], ['/purchasing/orders', '발주'], ['/purchasing/payment-flow', '발주금액'],
+    ['/purchasing/purchases', '발주검토'], ['/purchasing/orders', '발주'], ['/purchasing/payment-flow', '발주금액'], ['/purchasing/deposits', '입금'],
     ['/purchasing/raw-data', '발주 로우데이터'], ['/purchasing/overdue', '구매/입고지연'],
   ] },
   { title: '중국재고·출고', items: [

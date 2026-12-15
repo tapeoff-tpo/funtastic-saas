@@ -148,6 +148,7 @@ export const navSections: NavSection[] = [
       { href: '/purchasing/purchases', label: '발주검토', icon: CreditCard },
       { href: '/purchasing/orders', label: '발주', icon: ClipboardList },
       { href: '/purchasing/payment-flow', label: '발주금액', icon: WalletCards },
+      { href: '/purchasing/deposits', label: '입금', icon: CreditCard },
       { href: '/purchasing/raw-data', label: '발주 로우데이터', icon: FileSpreadsheet },
       { href: '/purchasing/overdue', label: '구매/입고지연', icon: ClipboardList },
     ],

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { TaxWorkflow } from './tax-workflow'
+import { defaultDepositPeriod } from '@/lib/purchasing/deposit-period'
 
 it('lists newest deposits on refresh and applies saved rules only after automatic matching is clicked', async () => {
   const workspaceId = 'refresh-test'
@@ -22,6 +23,7 @@ it('lists newest deposits on refresh and applies saved rules only after automati
     fireEvent.click(screen.getByRole('button', { name: '입금 내역 새로고침' }))
     await screen.findByText('입금 내역 2건을 불러왔습니다.')
     expect(refreshDepositsAction).toHaveBeenCalledTimes(1)
+    expect(refreshDepositsAction).toHaveBeenCalledWith(defaultDepositPeriod())
     const rows = within(screen.getByRole('table')).getAllByRole('row')
     expect(rows[1]).toHaveTextContent('2026-12-15 11:42:00')
     expect(rows[2]).toHaveTextContent('2026-12-15 09:12:00')
@@ -30,6 +32,7 @@ it('lists newest deposits on refresh and applies saved rules only after automati
     fireEvent.click(screen.getByRole('button', { name: '자동 매칭' }))
     expect(await screen.findByText('자동 매칭 2건을 반영했습니다.')).toBeVisible()
     expect(refreshDepositsAction).toHaveBeenCalledTimes(1)
+    expect(refreshDepositsAction).toHaveBeenCalledWith(defaultDepositPeriod())
     expect(screen.getAllByText('가온유통 · 자동')).toHaveLength(2)
   } finally {
     localStorage.removeItem(storageKey)
@@ -45,14 +48,17 @@ it('searches within the deposit row and saves only the chosen active customer', 
   })
   try {
     render(<TaxWorkflow workspaceId={workspaceId} refreshDepositsAction={refreshDepositsAction} customers={[
-      { id: 'active', name: '가온유통', businessNo: '123-45-67890' },
-      { id: 'dormant', name: '가온상사', businessNo: '123-45-67890', dormant: true },
+      { id: 'active', name: '가온유통', businessNo: '123-45-67890', b2bPin: '01234' },
+      { id: 'dormant', name: '가온상사', businessNo: '123-45-67890', b2bPin: '01234', dormant: true },
     ]} />)
     fireEvent.click(screen.getByRole('button', { name: '입금 내역 새로고침' }))
     const search = await screen.findByRole('searchbox', { name: '거래처 검색 search-row' })
     fireEvent.change(search, { target: { value: '1234567890' } })
     expect(screen.queryByRole('button', { name: /가온상사/ })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /가온유통/ }))
+    expect(screen.getByRole('button', { name: /가온유통/ })).toBeVisible()
+    fireEvent.change(search, { target: { value: '01234' } })
+    expect(screen.queryByRole('button', { name: /가온상사/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /가온유통.*PIN 01234/ }))
     expect(localStorage.getItem(key)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '매칭·규칙 저장' }))
     expect(await screen.findByText('가온유통 · 수동')).toBeVisible()
@@ -83,6 +89,7 @@ it('retains the last list on browser reload, merges refreshed transactions, and 
     expect(screen.getByText('이전 입금')).toBeVisible()
     expect(screen.getByText(/마지막 조회/)).toBeVisible()
     expect(refreshDepositsAction).toHaveBeenCalledTimes(1)
+    expect(refreshDepositsAction).toHaveBeenCalledWith(defaultDepositPeriod())
     fireEvent.click(screen.getByRole('button', { name: '입금 내역 새로고침' }))
     expect(await screen.findByText('최근 입금')).toBeVisible()
     expect(screen.getAllByText('최근 입금')).toHaveLength(1)
@@ -91,6 +98,27 @@ it('retains the last list on browser reload, merges refreshed transactions, and 
     expect(await screen.findByText(/이전 조회 결과를 표시합니다/)).toBeVisible()
     expect(screen.getByText('이전 입금')).toBeVisible()
     expect(screen.getByText('최근 입금')).toBeVisible()
+  } finally {
+    sessionStorage.removeItem(cacheKey)
+  }
+})
+
+it('requests a selected historical date range and shows that range independently of the previous one', async () => {
+  const refresh = vi.fn()
+    .mockResolvedValueOnce({ status: 'ready', deposits: [{ id: 'recent', day: '2026-12-15 09:12:00', payer: '최근 입금', amount: 10000 }] })
+    .mockResolvedValueOnce({ status: 'ready', deposits: [{ id: 'older', day: '2026-11-24 09:12:00', payer: '과거 입금', amount: 20000 }] })
+  const cacheKey = 'funtastic-tax-workflow-preview-v1:b2b:period-test:deposits:preview'
+  try {
+    render(<TaxWorkflow customers={[]} workspaceId="period-test" refreshDepositsAction={refresh} />)
+    fireEvent.click(screen.getByRole('button', { name: '입금 내역 새로고침' }))
+    expect(await screen.findByText('최근 입금')).toBeVisible()
+    fireEvent.change(screen.getByLabelText('시작일'), { target: { value: '2026-11-20' } })
+    fireEvent.change(screen.getByLabelText('종료일'), { target: { value: '2026-11-30' } })
+    fireEvent.click(screen.getByRole('button', { name: '입금 내역 새로고침' }))
+    expect(await screen.findByText('과거 입금')).toBeVisible()
+    expect(screen.queryByText('최근 입금')).not.toBeInTheDocument()
+    expect(refresh).toHaveBeenLastCalledWith({ from: '2026-11-20', to: '2026-11-30' })
+    expect(screen.getByText(/표시 기간 2026-11-20 ~ 2026-11-30/)).toBeVisible()
   } finally {
     sessionStorage.removeItem(cacheKey)
   }

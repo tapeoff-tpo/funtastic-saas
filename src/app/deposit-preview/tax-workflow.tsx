@@ -1,9 +1,10 @@
 'use client'
 
 import Link from 'next/link'
+import { defaultDepositPeriod, isDepositPeriod, type DepositPeriod } from '@/lib/purchasing/deposit-period'
 import { useMemo, useSyncExternalStore, useState } from 'react'
 
-export type TaxCustomer = { id: string; name: string; businessNo: string; contact?: string; dormant?: boolean }
+export type TaxCustomer = { id: string; name: string; businessNo: string; contact?: string; dormant?: boolean; b2bPin?: string | null }
 
 
 type Deposit = { id: string; day: string; payer: string; amount: number; salesMonth?: string }
@@ -30,9 +31,9 @@ const koreaTime = new Intl.DateTimeFormat('ko-KR', {
 })
 const payerKey = (payer: string) => 'IBK:' + payer.trim().normalize('NFC')
 
-type DepositSnapshot = { deposits: Deposit[]; checkedAt: string; truncated?: boolean }
+type DepositSnapshot = { deposits: Deposit[]; checkedAt: string; period: DepositPeriod }
 
-type Source = { status: 'idle' | 'unconfigured' | 'unavailable' | 'ready'; deposits: Deposit[]; truncated?: boolean }
+type Source = { status: 'idle' | 'unconfigured' | 'unavailable' | 'invalid-period' | 'ready'; deposits: Deposit[] }
 
 function subscribe(callback: () => void) {
   window.addEventListener(localEvent, callback)
@@ -48,7 +49,10 @@ function readState(raw: string): State {
 }
 
 function readDepositSnapshot(raw: string): DepositSnapshot | null {
-  try { return raw ? JSON.parse(raw) : null } catch { return null }
+  try {
+    const cached = raw ? JSON.parse(raw) : null
+    return isDepositPeriod(cached?.period) ? cached : null
+  } catch { return null }
 }
 
 function save(key: string, state: State) {
@@ -56,7 +60,7 @@ function save(key: string, state: State) {
   window.dispatchEvent(new Event(localEvent))
 }
 
-export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDepositsAction }: { customers: TaxCustomer[]; workspaceId?: string; snapshotOwnerId?: string; refreshDepositsAction?: () => Promise<Source> }) {
+export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDepositsAction }: { customers: TaxCustomer[]; workspaceId?: string; snapshotOwnerId?: string; refreshDepositsAction?: (period: DepositPeriod) => Promise<Source> }) {
   const [requestSource, setSource] = useState<Source | undefined>(() => refreshDepositsAction ? { status: 'idle', deposits: [] } : undefined)
   const [refreshing, setRefreshing] = useState(false)
   const key = refreshDepositsAction ? storageKey + ':b2b:' + (workspaceId ?? 'preview') : workspaceId ? storageKey + ':' + workspaceId : storageKey
@@ -65,10 +69,12 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
     try { return snapshotKey ? sessionStorage.getItem(snapshotKey) ?? '' : '' } catch { return '' }
   }, () => '')
   const storedSnapshot = useMemo(() => readDepositSnapshot(savedSnapshotRaw), [savedSnapshotRaw])
+  const [draftPeriod, setDraftPeriod] = useState<DepositPeriod | null>(null)
   const [currentSnapshot, setCurrentSnapshot] = useState<DepositSnapshot | null>(null)
   const depositSnapshot = currentSnapshot ?? storedSnapshot
+  const period = draftPeriod ?? depositSnapshot?.period ?? defaultDepositPeriod()
   const source: Source | undefined = depositSnapshot && refreshDepositsAction
-    ? { status: 'ready', deposits: depositSnapshot.deposits, truncated: depositSnapshot.truncated }
+    ? { status: 'ready', deposits: depositSnapshot.deposits }
     : requestSource
   const [snapshot, setSnapshot] = useState<State | null>(null)
   const [paste, setPaste] = useState('')
@@ -89,7 +95,9 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
   const visibleDeposits = orderedDeposits.slice(page * 25, (page + 1) * 25)
   const customerQuery = customerSearch?.query.trim().toLocaleLowerCase() ?? ''
   const businessQuery = /^[\d\s-]+$/.test(customerQuery) ? customerQuery.replace(/\D/g, '') : ''
-  const choices = customerQuery ? activeCustomers.filter((customer) =>
+  const pinMatches = /^\d{5}$/.test(customerQuery)
+    ? activeCustomers.filter((customer) => customer.b2bPin === customerQuery) : []
+  const choices = pinMatches.length ? pinMatches.slice(0, 10) : customerQuery ? activeCustomers.filter((customer) =>
     [customer.name, customer.contact, customer.businessNo].some((value) => value?.toLocaleLowerCase().includes(customerQuery)) ||
     (businessQuery && customer.businessNo.replace(/\D/g, '').includes(businessQuery)),
   ).slice(0, 10) : []
@@ -97,14 +105,19 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
 
   async function refreshDeposits() {
     if (!refreshDepositsAction || refreshing) return
+    if (!isDepositPeriod(period)) {
+      setMessage('시작일과 종료일을 확인해 주세요.')
+      return
+    }
     setRefreshing(true)
     setMessage('')
     try {
-      const next = await refreshDepositsAction()
+      const next = await refreshDepositsAction(period)
       if (next.status === 'ready') {
-        const merged = new Map((depositSnapshot?.deposits ?? []).map((deposit) => [deposit.id, deposit]))
+        const samePeriod = depositSnapshot?.period.from === period.from && depositSnapshot.period.to === period.to
+        const merged = new Map((samePeriod ? depositSnapshot.deposits : []).map((deposit) => [deposit.id, deposit]))
         for (const deposit of next.deposits) merged.set(deposit.id, deposit)
-        const refreshed = { deposits: [...merged.values()], checkedAt: new Date().toISOString(), truncated: next.truncated }
+        const refreshed = { deposits: [...merged.values()], checkedAt: new Date().toISOString(), period }
         setSource(next)
         setCurrentSnapshot(refreshed)
         try {
@@ -113,6 +126,7 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
           // Keep the list available in the mounted page if browser storage is unavailable.
         }
         setPage(0)
+        setMonth('')
         setCustomerSearch(null)
         setMessage('입금 내역 ' + next.deposits.length + '건을 불러왔습니다.')
       } else if (source?.status === 'ready') {
@@ -234,12 +248,24 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
       {source?.status === 'idle' && <p className="text-sm text-muted-foreground">버튼을 누르면 B2B 입금 내역을 한 번 조회합니다.</p>}
       {source?.status === 'unconfigured' && <p className="text-sm text-muted-foreground">B2B 입금 연동 설정이 필요합니다.</p>}
       {source?.status === 'unavailable' && <p role="alert" className="text-sm">B2B 입금 내역을 불러오지 못했습니다. 잠시 후 입금 내역 새로고침을 다시 눌러 주세요.</p>}
-      {source?.truncated && <p className="text-sm text-muted-foreground">한 번에 최근 500건을 조회합니다. 월별 입금 합계는 불러온 내역 기준입니다.</p>}
       {message && <p role="status" className="text-sm">{message}</p>}
       {tab === 'match' ? (
         <>
           {!customers.length && <p className="text-sm text-muted-foreground">등록된 거래처가 없습니다.</p>}
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-end gap-2">
+            {refreshDepositsAction && (
+              <>
+                <label className="grid gap-1 text-sm">시작일
+                  <input type="date" className={control} value={period.from} disabled={refreshing}
+                    onChange={(event) => setDraftPeriod({ ...period, from: event.target.value })} />
+                </label>
+                <label className="grid gap-1 text-sm">종료일
+                  <input type="date" className={control} value={period.to} disabled={refreshing}
+                    onChange={(event) => setDraftPeriod({ ...period, to: event.target.value })} />
+                </label>
+                <button type="button" className={control} disabled={refreshing} onClick={() => setDraftPeriod(defaultDepositPeriod())}>최근 7일</button>
+              </>
+            )}
             {refreshDepositsAction && (
               <button type="button" className={action} disabled={refreshing} onClick={refreshDeposits}>
                 {refreshing ? '조회 중…' : '입금 내역 새로고침'}
@@ -248,7 +274,9 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
             <button type="button" className={control} disabled={refreshing || !state.deposits.length} onClick={autoMatch}>자동 매칭</button>
             {!source && !snapshot && <button className={control} onClick={receive}>같은 입금자로 예시 입금 추가</button>}
           </div>
-          {lastRefresh && <p className="text-xs text-muted-foreground">마지막 조회 · {koreaTime.format(lastRefresh)} (한국시간)</p>}
+          {lastRefresh && depositSnapshot && <p className="text-xs text-muted-foreground">
+            표시 기간 {depositSnapshot.period.from} ~ {depositSnapshot.period.to} · 마지막 조회 {koreaTime.format(lastRefresh)} (한국시간)
+          </p>}
           {!source && <details className="rounded-md border p-3">
             <summary className="cursor-pointer text-sm">실제 입금 임시 가져오기</summary>
             <label className="mt-2 grid gap-1 text-sm">
@@ -260,7 +288,9 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
           <div className="overflow-x-auto rounded-lg border">
             <table className="w-full whitespace-nowrap text-left text-sm [&_td]:p-3 [&_th]:p-3">
               <thead className="bg-muted/50"><tr><th scope="col" aria-sort="descending">입금일시 (최신순)</th><th>입금자</th><th>입금액</th><th>거래처 매칭</th><th>매출 확인</th></tr></thead>
-              <tbody>{visibleDeposits.map((deposit) => {
+              <tbody>{source?.status === 'ready' && !visibleDeposits.length && (
+                <tr><td colSpan={5} className="text-center text-muted-foreground">조회 기간에 입금 내역이 없습니다.</td></tr>
+              )}{visibleDeposits.map((deposit) => {
                 const match = state.matches[deposit.id]
                 return (
                   <tr key={deposit.id} className="border-t">
@@ -273,7 +303,7 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
                             className={control + ' w-full'}
                             type="search"
                             aria-label={'거래처 검색 ' + deposit.id}
-                            placeholder="거래처명, 담당자, 사업자번호"
+                            placeholder="거래처명, 담당자, 사업자번호, PIN"
                             value={customerSearch?.depositId === deposit.id ? customerSearch.query : customerNames.get(selected[deposit.id]) ?? ''}
                             onChange={(event) => {
                               setCustomerSearch({ depositId: deposit.id, query: event.target.value })
@@ -294,9 +324,9 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
                                         setCustomerSearch(null)
                                       }}>
                                       {customer.name}
-                                      {[customer.contact, customer.businessNo].filter(Boolean).length > 0 && (
+                                      {[customer.contact, customer.businessNo, customer.b2bPin].filter(Boolean).length > 0 && (
                                         <span className="block text-xs text-muted-foreground">
-                                          {[customer.contact, customer.businessNo].filter(Boolean).join(' · ')}
+                                          {[customer.contact, customer.businessNo, customer.b2bPin && 'PIN ' + customer.b2bPin].filter(Boolean).join(' · ')}
                                         </span>
                                       )}
                                     </button>

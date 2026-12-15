@@ -4,7 +4,12 @@ import { calculatePurchaseCosts } from './purchase-costs'
 import { getStoredEcountRawFiles } from './ecount-raw-files'
 import { parseEcountPurchasingSnapshot } from './ecount-purchasing-sync'
 
-export async function getSsjEcountPurchasing(userId: string, asOf: string, openingDay: string | null) {
+export async function getSsjEcountPurchasing(
+  userId: string,
+  asOf: string,
+  openingDay: string | null,
+  paidBulk: ReadonlyMap<string, number | null> = new Map(),
+) {
   const files = await getStoredEcountRawFiles(userId)
   if (!files.some((file) => file.kind === 'purchaseRequest')) return null
 
@@ -51,12 +56,18 @@ export async function getSsjEcountPurchasing(userId: string, asOf: string, openi
       const codeDate = row.purchaseManagementCode?.match(/^20\d{6}/)?.[0]
       if (codeDate && codeDate < openingDateKey) continue
       const key = row.purchaseManagementCode
-        ? JSON.stringify(['management', row.purchaseManagementCode, row.sku])
+        ? JSON.stringify([row.purchaseManagementCode.trim(), row.sku.trim()])
         : row.supplierOrderNumber
           ? JSON.stringify(['supplier', row.supplierOrderNumber, row.sku])
           : JSON.stringify(['source', row.source, row.sourceRowNumber])
       if (!completed.has(key)) completed.set(key, costCents(row.sku, row.quantity))
     }
+  }
+  // Confirmed bulk payments use the recorded amount instead of an estimated
+  // purchase cost for the same management code and SKU.
+  for (const [key, amount] of paidBulk) {
+    pending.delete(key)
+    if (amount !== null || !completed.has(key)) completed.set(key, amount)
   }
   const amounts = [...completed.values()]
   return {

@@ -185,7 +185,7 @@ export async function getSsjFundData(userId: string, options: { useEcount?: bool
   }
   const asOf = dayInKorea(new Date().toISOString())
   const ecount = options.useEcount
-    ? await (await import('./ssj-ecount-fund')).getSsjEcountPurchasing(userId, asOf, openingDay)
+    ? await (await import('./ssj-ecount-fund')).getSsjEcountPurchasing(userId, asOf, openingDay, paidBulk)
     : null
   const pendingDetails = pending.map((row) => ({
     key: rowKey(row), name: row.product_name, code: row.purchase_management_code,

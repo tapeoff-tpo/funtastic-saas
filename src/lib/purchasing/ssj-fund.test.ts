@@ -216,3 +216,39 @@ it('adds registered bulk balances and due dates without double-counting the Ecou
     rawData.mockRestore()
   }
 })
+
+it('subtracts confirmed bulk payments in Ecount mode and replaces same-order estimated costs', async () => {
+  const userId = event('94')
+  const key = JSON.stringify(['20261123-110151-5', 'A'])
+  await memory.client.query(`INSERT INTO products VALUES ($1, 'A', '{"esa009m":{"신규원가(元)":"25"}}')`, [userId])
+  await addSsjFundEvent({ ...actor, userId, eventId: event('95'), kind: 'opening', amount: 40_000,
+    openingAt: '2026-11-30T17:30:00+09:00' })
+  await memory.client.query(`
+    INSERT INTO ssj_fund_bulk_payments (workspace_id, purchase_key, amount_cents, paid_at)
+    VALUES ($1, $2, 3080000, '2026-12-15T01:47Z')
+  `, [userId, key])
+  const files = await import('./ecount-raw-files')
+  const rawFiles = vi.spyOn(files, 'getStoredEcountRawFiles').mockResolvedValue([
+    { kind: 'purchaseRequest' },
+  ] as Awaited<ReturnType<typeof files.getStoredEcountRawFiles>>)
+  const sync = await import('./ecount-purchasing-sync')
+  const snapshot = vi.spyOn(sync, 'parseEcountPurchasingSnapshot')
+  try {
+    for (const purchaseManagementCode of ['20261123-110151-5', '20261203-110151-5']) {
+      snapshot.mockResolvedValue({
+        activeRequests: [{ purchaseManagementCode: '20261123-110151-5', sku: 'A', requestedQuantity: 1 }],
+        purchaseCompleted: [{ purchaseManagementCode, sku: 'A', quantity: 1, purchaseDate: '2026-12-01' }],
+      } as Awaited<ReturnType<typeof sync.parseEcountPurchasingSnapshot>>)
+      const data = await getSsjFundData(userId, { useEcount: true })
+      expect(data.balanceCents).toBe(purchaseManagementCode.startsWith('202611') ? 920_000 : 917_500)
+      expect(data.pending).toEqual([])
+    }
+
+    await memory.client.query('UPDATE ssj_fund_bulk_payments SET purchase_key = $2 WHERE workspace_id = $1',
+      [userId, JSON.stringify(['20261203-110151-5', 'A'])])
+    expect((await getSsjFundData(userId, { useEcount: true })).balanceCents).toBe(920_000)
+  } finally {
+    snapshot.mockRestore()
+    rawFiles.mockRestore()
+  }
+})

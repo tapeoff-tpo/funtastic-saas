@@ -5,7 +5,7 @@ import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { listChinaOutboundShipments } from '@/lib/purchasing/saas-china-outbound'
+import { listChinaOutboundShipmentHeaders } from '@/lib/purchasing/saas-china-outbound'
 import { ImportDocumentsWorkspace } from './import-documents-workspace'
 
 export const metadata: Metadata = { title: '무역서류' }
@@ -27,9 +27,7 @@ export default async function ImportDocumentsPage({
     const post = typeof params.post === 'string' ? '?post=' + encodeURIComponent(params.post) : ''
     redirect('/purchasing/inbound-board' + post)
   }
-  const shipments = (await listChinaOutboundShipments(workspaceUserId)).filter(
-    (shipment) => shipment.status === 'ready' || shipment.status === 'dispatched',
-  )
+  const shipments = await listChinaOutboundShipmentHeaders(workspaceUserId, { confirmedOnly: true })
   const selectedId = Array.isArray(params.shipment) ? params.shipment[0] : params.shipment
   const selected = shipments.find((shipment) => shipment.id === selectedId)
 

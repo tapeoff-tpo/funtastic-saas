@@ -1054,6 +1054,27 @@ export async function renameSaasChinaOutboundWarehouse(input: {
   })
 }
 
+export async function listChinaOutboundShipmentHeaders(
+  userId: string,
+  options: { confirmedOnly?: boolean; shipmentId?: string } = {},
+) {
+  if (options.shipmentId && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(options.shipmentId)) return []
+  await ensureSaasChinaOutboundSchema()
+  const shipments = chinaOutboundShipments
+  return db.select({
+    id: shipments.id,
+    displayName: shipments.displayName,
+    shipmentNo: shipments.shipmentNo,
+    plannedOutboundDate: shipments.plannedOutboundDate,
+    destinationName: shipments.destinationName,
+    createdAt: shipments.createdAt,
+  }).from(shipments).where(and(
+    eq(shipments.userId, userId),
+    options.confirmedOnly ? inArray(shipments.status, ['ready', 'dispatched']) : ne(shipments.status, 'cancelled'),
+    options.shipmentId ? eq(shipments.id, options.shipmentId) : undefined,
+  )).orderBy(desc(shipments.createdAt))
+}
+
 export async function listChinaOutboundShipments(
   userId: string,
   options: { includeCancelled?: boolean; createdFrom?: string; createdTo?: string } = {},

@@ -7,7 +7,7 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { listChinaOutboundShipments } from '@/lib/purchasing/saas-china-outbound'
+import { listChinaOutboundShipmentHeaders } from '@/lib/purchasing/saas-china-outbound'
 import { getConfirmedShipmentCost, listConfirmedShipmentCostIds } from '@/lib/purchasing/shipment-cost-store'
 import { ImportDocumentEditor } from '../import-documents/import-document-editor'
 
@@ -36,18 +36,20 @@ export default async function ShipmentCostsPage({
     if (!access || !canAccessPage(access, '/purchasing/shipment-costs')) return null
     return <HistoricalTradeRounds page="shipment-costs" userId={workspaceUserId} selection={String(params.shipment ?? params.history)} />
   }
-  const imported = await listImportedTradeRounds(workspaceUserId, false)
-  const shipments = await listChinaOutboundShipments(workspaceUserId)
   const selectedId = Array.isArray(params.shipment) ? params.shipment[0] : params.shipment
-  const selected = shipments.find((shipment) => shipment.id === selectedId)
-
+  const [selected] = selectedId ? await listChinaOutboundShipmentHeaders(workspaceUserId, { shipmentId: selectedId }) : []
   const confirmed = selected ? await getConfirmedShipmentCost(workspaceUserId, selected.id) : null
   const editing = Boolean(confirmed && params.view === 'edit')
-  const confirmedIds = new Set(selected ? [] : await listConfirmedShipmentCostIds(workspaceUserId))
   if (selected && confirmed && !editing) {
     redirect(`/purchasing/shipment-cost-analysis?shipment=${encodeURIComponent(selected.id)}`)
   }
 
+  const [shipments, imported, confirmedShipmentIds] = selected ? [[], [], []] : await Promise.all([
+    listChinaOutboundShipmentHeaders(workspaceUserId),
+    listImportedTradeRounds(workspaceUserId, false),
+    listConfirmedShipmentCostIds(workspaceUserId),
+  ])
+  const confirmedIds = new Set(confirmedShipmentIds)
   const rounds = mergeTradeRoundList(shipments.map((shipment) => ({
     id: shipment.id,
     label: shipment.displayName || shipment.shipmentNo,

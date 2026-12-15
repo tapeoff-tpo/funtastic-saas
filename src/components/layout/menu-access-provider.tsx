@@ -13,24 +13,28 @@ export function MenuAccessProvider({ initialAccess, children }: { initialAccess:
   const access = snapshot.sourceKey === sourceKey ? snapshot.access : initialAccess
   const router = useRouter()
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    let refreshing = false
     let last = JSON.stringify(initialAccess)
     async function refresh() {
-      if (document.hidden) return
+      if (document.hidden || refreshing) return
+      refreshing = true
       try {
-        const response = await fetch('/api/menu-access', { cache: 'no-store' })
-        if (!response.ok || cancelled) return
+        const response = await fetch('/api/menu-access', { cache: 'no-store', signal: controller.signal })
+        if (!response.ok) return
         const next: MenuAccess = await response.json()
+        if (controller.signal.aborted) return
         if (JSON.stringify(next) !== last) {
           last = JSON.stringify(next)
           setSnapshot({ sourceKey, access: next })
           router.refresh()
         }
       } catch { /* Server checks still apply while offline. */ }
+      finally { refreshing = false }
     }
     const timer = window.setInterval(() => void refresh(), 30_000)
     window.addEventListener('focus', refresh)
-    return () => { cancelled = true; window.clearInterval(timer); window.removeEventListener('focus', refresh) }
+    return () => { controller.abort(); window.clearInterval(timer); window.removeEventListener('focus', refresh) }
   }, [initialAccess, sourceKey, router])
   return <MenuAccessContext.Provider value={access}>{children}</MenuAccessContext.Provider>
 }

@@ -109,6 +109,7 @@ export type QuoteCatalogItem = {
 }
 
 export type QuoteWorkspaceClient = {
+  dormant?: boolean
   id: string
   clientName: string
   clientGroup?: string
@@ -341,6 +342,7 @@ function normalizedQuoteClient(input: Partial<QuoteWorkspaceClient>) {
 }
 
 function quoteClientMetadata(row: {
+  dormant?: boolean
   id: string
   clientName: string
   clientGroup?: string
@@ -359,6 +361,7 @@ function quoteClientMetadata(row: {
 }): QuoteWorkspaceClient {
   return {
     id: row.id,
+    dormant: row.dormant,
     clientName: row.clientName,
     clientGroup: row.clientGroup ?? '',
     funtasticId: row.funtasticId ?? '',
@@ -377,6 +380,7 @@ function quoteClientMetadata(row: {
 }
 
 const quoteClientColumns = {
+  dormant: quoteClients.dormant,
   id: quoteClients.id,
   clientName: quoteClients.clientName,
   clientGroup: quoteClients.clientGroup,
@@ -405,6 +409,7 @@ function quoteClientFilter(userId: string, options: ClientPagination) {
   return and(
     eq(quoteClients.userId, userId),
     options.search ? sql`concat_ws(' ', ${quoteClients.clientName}, ${quoteClients.representativeName}, ${quoteClients.contactName}, ${quoteClients.contactPhone}, ${quoteClients.businessRegistrationNumber}, ${quoteClients.taxInvoiceEmail}, ${quoteClients.address}, ${quoteClients.memo}, ${quoteClients.clientGroup}, ${quoteClients.funtasticId}) ilike ${`%${escapeClientSearch(options.search)}%`}` : undefined,
+    options.status === undefined || options.status === 'all' ? undefined : eq(quoteClients.dormant, options.status === 'dormant'),
     options.group === undefined ? undefined : eq(quoteClients.clientGroup, options.group),
   )
 }
@@ -473,6 +478,7 @@ export async function updateQuoteClient(input: {
     ...(input.client.funtasticId === undefined ? {} : { funtasticId }),
     updatedByUserId: input.actorUserId,
     updatedAt: new Date(),
+    ...(input.client.dormant === undefined ? {} : { dormant: input.client.dormant }),
   }).where(and(eq(quoteClients.userId, input.userId), eq(quoteClients.id, input.id)))
     .returning(quoteClientColumns)
   return updated ? quoteClientMetadata(updated) : null

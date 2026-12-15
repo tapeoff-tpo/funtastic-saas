@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Download, Plus, Save, Search, Trash2 } from 'lucide-react'
 import { Dialog } from '@base-ui/react/dialog'
 import type { QuoteWorkspaceClient as Client } from '@/lib/quotes/store'
-import { CLIENT_PAGE_SIZES, type ClientGroupOption, type QuoteClientPage } from '@/lib/quotes/client-pagination'
+import { CLIENT_PAGE_SIZES, type ClientGroupOption, type ClientStatus, type QuoteClientPage } from '@/lib/quotes/client-pagination'
 import styles from '../../purchasing/quotes/quote-workspace.module.css'
 import directoryStyles from './client-directory.module.css'
 
@@ -43,9 +43,9 @@ async function clientApi<T>(url: string, init: RequestInit): Promise<T> {
   if (!response.ok) throw new Error(data.error || '거래처 정보를 처리하지 못했습니다.')
   return data as T
 }
-type ClientQuery = { page: number; pageSize: number; search: string; group?: string }
+type ClientQuery = { page: number; pageSize: number; search: string; group?: string; status?: ClientStatus }
 function queryKey(query: ClientQuery) {
-  return JSON.stringify([query.page, query.pageSize, query.search, query.group])
+  return JSON.stringify([query.page, query.pageSize, query.search, query.group, query.status])
 }
 
 export default function ClientDirectoryPage({ initialPage, initialGroups = [] }: { initialPage: QuoteClientPage; initialGroups?: ClientGroupOption[] }) {
@@ -72,6 +72,7 @@ export default function ClientDirectoryPage({ initialPage, initialGroups = [] }:
     setLoadError(null)
     try {
       const params = new URLSearchParams({ page: String(target.page), pageSize: String(target.pageSize), search: target.search })
+      if (target.status) params.set('status', target.status)
       if (target.group !== undefined) params.set('group', target.group)
       const result = await clientApi<QuoteClientPage>(`/api/purchasing/quotes/clients?${params}`, { signal: controller.signal })
       if (controller.signal.aborted || request.current?.sequence !== currentSequence) return
@@ -153,6 +154,7 @@ export default function ClientDirectoryPage({ initialPage, initialGroups = [] }:
   return <ClientDirectory pageData={pageData} search={search} onSearch={setSearch} loading={loading} loadError={loadError}
       notice={notice} onDismissNotice={() => setNotice(null)}
       groups={groups} group={query.group} onGroupChange={(group) => setQuery((current) => ({ ...current, group, page: 1 }))}
+      status={query.status ?? 'all'} onStatusChange={(status) => setQuery((current) => ({ ...current, status, page: 1 }))}
       onRetry={() => void loadPage(queryRef.current)}
       onPageChange={(page) => setQuery((current) => ({ ...current, page }))}
       pageSize={query.pageSize} onPageSizeChange={(pageSize) => setQuery((current) => ({ ...current, pageSize, page: 1 }))}
@@ -161,6 +163,7 @@ export default function ClientDirectoryPage({ initialPage, initialGroups = [] }:
 
 function ClientDirectory(props: {
   pageData: QuoteClientPage; search: string; onSearch: (value: string) => void
+  status: ClientStatus; onStatusChange: (status: ClientStatus) => void
   groups: ClientGroupOption[]; group?: string; onGroupChange: (group: string | undefined) => void
   loading: boolean; loadError: string | null; onRetry: () => void
   notice: { text: string; error?: boolean } | null; onDismissNotice: () => void
@@ -184,6 +187,7 @@ function ClientDirectory(props: {
     ? [...props.groups, { value: props.group, count: 0 }]
     : props.groups
   const exportParams = new URLSearchParams()
+  if (props.status !== 'all') exportParams.set('status', props.status)
   if (props.search.trim()) exportParams.set('search', props.search.trim())
   if (props.group !== undefined) exportParams.set('group', props.group)
   const exportUrl = `/api/purchasing/quotes/clients/export${exportParams.size ? `?${exportParams}` : ''}`
@@ -207,6 +211,7 @@ function ClientDirectory(props: {
       <div className={`${styles.filters} ${directoryStyles.filters}`}>
         <div className={directoryStyles.searchFilters}>
           <label className={styles.search}><Search size={16} /><input value={props.search} onChange={(event) => props.onSearch(event.target.value)} aria-label="거래처 검색" placeholder="거래처명, 사업자번호, 펀타스틱ID 검색" /></label>
+          <label className={directoryStyles.groupFilter}>상태 <select value={props.status} onChange={(event) => props.onStatusChange(event.target.value as ClientStatus)}><option value="all">전체</option><option value="active">활성</option><option value="dormant">휴면</option></select></label>
           <label className={directoryStyles.groupFilter}>거래처그룹 <select aria-label="거래처그룹 필터" value={props.group === undefined ? 'all' : JSON.stringify(props.group)} onChange={(event) => props.onGroupChange(event.target.value === 'all' ? undefined : JSON.parse(event.target.value))}><option value="all">전체 그룹</option>{groupOptions.map((group) => <option key={group.value} value={JSON.stringify(group.value)}>{group.value || '그룹 미지정'} ({group.count.toLocaleString('ko-KR')})</option>)}</select></label>
         </div>
         <div className={directoryStyles.listOptions}>
@@ -216,7 +221,7 @@ function ClientDirectory(props: {
       </div>
       {props.loadError ? <div role="alert" className={directoryStyles.loadError}><span>{props.loadError}</span><button type="button" className={styles.light} onClick={props.onRetry}>다시 불러오기</button></div> : null}
       <div role="status" aria-live="polite" className={directoryStyles.loadingStatus}>{props.loading ? '거래처 목록을 불러오는 중…' : `${first.toLocaleString('ko-KR')}–${last.toLocaleString('ko-KR')} / ${total.toLocaleString('ko-KR')}개`}</div>
-      <div className={styles.scroll} aria-busy={props.loading}><table className={`${styles.table} ${directoryStyles.table}`}><colgroup><col /><col /><col /><col /><col /><col /><col /></colgroup><thead><tr><th>거래처명</th><th>대표자 · 담당자</th><th>연락처</th><th>사업자번호</th><th>세금계산서 이메일</th><th>펀타스틱ID</th><th className={styles.noPrint}>관리</th></tr></thead><tbody>{shownClients.length ? shownClients.map((client) => <tr key={client.id}><td><strong>{client.clientName}</strong></td><td>{[client.representativeName, client.contactName].filter(Boolean).join(' · ') || '-'}</td><td>{client.contactPhone || '-'}</td><td>{client.businessRegistrationNumber || '-'}</td><td>{client.taxInvoiceEmail || '-'}</td><td>{client.funtasticId || '-'}</td><td className={styles.noPrint}><div className={styles.rowActions}><button type="button" className={styles.light} onClick={(event) => openEditor(normalizeClient(client), event.currentTarget)}>수정</button></div></td></tr>) : <tr><td colSpan={7} className={styles.empty}>{props.search.trim() ? '일치하는 거래처가 없습니다.' : '등록된 거래처가 없습니다. 새 거래처를 등록해 주세요.'}</td></tr>}</tbody></table></div>
+      <div className={styles.scroll} aria-busy={props.loading}><table className={`${styles.table} ${directoryStyles.table}`}><colgroup><col /><col /><col /><col /><col /><col /><col /></colgroup><thead><tr><th>거래처명</th><th>대표자 · 담당자</th><th>연락처</th><th>사업자번호</th><th>세금계산서 이메일</th><th>펀타스틱ID</th><th className={styles.noPrint}>관리</th></tr></thead><tbody>{shownClients.length ? shownClients.map((client) => <tr key={client.id}><td><strong>{client.clientName}</strong>{client.dormant && <small> · 휴면</small>}</td><td>{[client.representativeName, client.contactName].filter(Boolean).join(' · ') || '-'}</td><td>{client.contactPhone || '-'}</td><td>{client.businessRegistrationNumber || '-'}</td><td>{client.taxInvoiceEmail || '-'}</td><td>{client.funtasticId || '-'}</td><td className={styles.noPrint}><div className={styles.rowActions}><button type="button" className={styles.light} onClick={(event) => openEditor(normalizeClient(client), event.currentTarget)}>수정</button></div></td></tr>) : <tr><td colSpan={7} className={styles.empty}>{props.search.trim() ? '일치하는 거래처가 없습니다.' : '등록된 거래처가 없습니다. 새 거래처를 등록해 주세요.'}</td></tr>}</tbody></table></div>
       <nav aria-label="거래처 페이지 이동" className={directoryStyles.pagination}>
         <span>{page.toLocaleString('ko-KR')} / {totalPages.toLocaleString('ko-KR')}페이지</span>
         <div className={directoryStyles.pageButtons}>
@@ -244,7 +249,7 @@ function ClientDirectory(props: {
           </header>
           <div className={directoryStyles.dialogBody}>
             {props.notice ? <ClientNotice notice={props.notice} onDismiss={props.onDismissNotice} inDialog /> : null}
-            <div className={`${styles.fields} ${directoryStyles.dialogFields}`}><Field label="거래처명"><input ref={nameInput} value={draft.clientName} onChange={(event) => update('clientName', event.target.value)} placeholder="예: 주식회사 펀타" /></Field><Field label="펀타스틱ID"><input value={draft.funtasticId ?? ''} onChange={(event) => update('funtasticId', event.target.value)} /></Field><Field label="거래처그룹"><input value={draft.clientGroup ?? ''} onChange={(event) => update('clientGroup', event.target.value)} /></Field><Field label="대표자"><input value={draft.representativeName} onChange={(event) => update('representativeName', event.target.value)} /></Field><Field label="담당자"><input value={draft.contactName} onChange={(event) => update('contactName', event.target.value)} /></Field><Field label="담당자 연락처"><input value={draft.contactPhone} onChange={(event) => update('contactPhone', event.target.value)} /></Field><Field label="사업자등록번호"><input value={draft.businessRegistrationNumber} onChange={(event) => update('businessRegistrationNumber', event.target.value)} /></Field><Field label="세금계산서 이메일"><input type="email" value={draft.taxInvoiceEmail} onChange={(event) => update('taxInvoiceEmail', event.target.value)} /></Field><Field label="주소" wide><input value={draft.address} onChange={(event) => update('address', event.target.value)} /></Field><Field label="기본 수령인"><input value={draft.recipientName} onChange={(event) => update('recipientName', event.target.value)} /></Field><Field label="기본 수령인 연락처"><input value={draft.recipientPhone} onChange={(event) => update('recipientPhone', event.target.value)} /></Field><Field label="견적서 수신 표기" wide><input value={draft.recipientTitle} onChange={(event) => update('recipientTitle', event.target.value)} placeholder="예: 대표이사 귀하" /></Field><Field label="기본 배송 메모" wide><textarea rows={2} value={draft.deliveryMessage} onChange={(event) => update('deliveryMessage', event.target.value)} /></Field><Field label="관리 메모" wide><textarea rows={3} value={draft.memo} onChange={(event) => update('memo', event.target.value)} placeholder="거래 조건 등 내부에서만 볼 메모" /></Field></div>
+            <div className={`${styles.fields} ${directoryStyles.dialogFields}`}><Field label="거래처명"><input ref={nameInput} value={draft.clientName} onChange={(event) => update('clientName', event.target.value)} placeholder="예: 주식회사 펀타" /></Field><Field label="상태"><select value={draft.dormant ? "dormant" : "active"} onChange={(event) => update('dormant', event.target.value === "dormant")}><option value="active">활성</option><option value="dormant">휴면</option></select></Field><Field label="펀타스틱ID"><input value={draft.funtasticId ?? ''} onChange={(event) => update('funtasticId', event.target.value)} /></Field><Field label="거래처그룹"><input value={draft.clientGroup ?? ''} onChange={(event) => update('clientGroup', event.target.value)} /></Field><Field label="대표자"><input value={draft.representativeName} onChange={(event) => update('representativeName', event.target.value)} /></Field><Field label="담당자"><input value={draft.contactName} onChange={(event) => update('contactName', event.target.value)} /></Field><Field label="담당자 연락처"><input value={draft.contactPhone} onChange={(event) => update('contactPhone', event.target.value)} /></Field><Field label="사업자등록번호"><input value={draft.businessRegistrationNumber} onChange={(event) => update('businessRegistrationNumber', event.target.value)} /></Field><Field label="세금계산서 이메일"><input type="email" value={draft.taxInvoiceEmail} onChange={(event) => update('taxInvoiceEmail', event.target.value)} /></Field><Field label="주소" wide><input value={draft.address} onChange={(event) => update('address', event.target.value)} /></Field><Field label="기본 수령인"><input value={draft.recipientName} onChange={(event) => update('recipientName', event.target.value)} /></Field><Field label="기본 수령인 연락처"><input value={draft.recipientPhone} onChange={(event) => update('recipientPhone', event.target.value)} /></Field><Field label="견적서 수신 표기" wide><input value={draft.recipientTitle} onChange={(event) => update('recipientTitle', event.target.value)} placeholder="예: 대표이사 귀하" /></Field><Field label="기본 배송 메모" wide><textarea rows={2} value={draft.deliveryMessage} onChange={(event) => update('deliveryMessage', event.target.value)} /></Field><Field label="관리 메모" wide><textarea rows={3} value={draft.memo} onChange={(event) => update('memo', event.target.value)} placeholder="거래 조건 등 내부에서만 볼 메모" /></Field></div>
           </div>
         </Dialog.Popup>
       </> : null}

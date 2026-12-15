@@ -46,9 +46,10 @@ export async function GET(request: NextRequest) {
     if (params.get('groups') === '1') {
       return NextResponse.json({ groups: await listQuoteClientGroups(current.userId) })
     }
-    if (['page', 'pageSize', 'search', 'group'].some((key) => params.has(key))) {
+    if (['page', 'pageSize', 'search', 'group', 'status'].some((key) => params.has(key))) {
       return NextResponse.json(await listQuoteClientsPage(current.userId, {
         page: params.get('page'), pageSize: params.get('pageSize'), search: params.get('search'),
+        status: params.get('status'),
         group: params.has('group') ? params.get('group') : undefined,
       }))
     }

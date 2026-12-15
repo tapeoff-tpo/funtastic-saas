@@ -19,6 +19,7 @@ export default async function DepositsPage() {
   const customers = directory.map((client) => ({
     id: client.id,
     name: client.clientName,
+    dormant: client.dormant,
     contact: client.contactName || client.representativeName,
     businessNo: client.businessRegistrationNumber,
   }))

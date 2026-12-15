@@ -19,7 +19,8 @@ export async function GET(request: NextRequest) {
     const params = request.nextUrl.searchParams
     const clients = await listQuoteClientsForExport(userId, {
       search: params.get('search'),
-      group: params.has('group') ? params.get('group') : undefined,
+      status: params.get('status'),
+        group: params.has('group') ? params.get('group') : undefined,
     })
     const buffer = await exportClientsToExcel(clients)
     return new NextResponse(new Uint8Array(buffer), {

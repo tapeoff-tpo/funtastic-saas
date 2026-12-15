@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { useSyncExternalStore, useState } from 'react'
 
-export type TaxCustomer = { id: string; name: string; businessNo: string; contact?: string }
+export type TaxCustomer = { id: string; name: string; businessNo: string; contact?: string; dormant?: boolean }
 
 
 type Deposit = { id: string; day: string; payer: string; amount: number; salesMonth?: string }
@@ -58,7 +58,7 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
   const savedMatches = { ...saved.matches }
   for (const deposit of source?.deposits ?? []) {
     const customer = saved.rules[payerKey(deposit.payer)]
-    if (deposit.payer && !savedMatches[deposit.id] && customers.some((entry) => entry.id === customer)) {
+    if (deposit.payer && !savedMatches[deposit.id] && customers.some((entry) => entry.id === customer && !entry.dormant)) {
       savedMatches[deposit.id] = { customer, mode: '자동', reviewed: false }
     }
   }
@@ -66,6 +66,12 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
   const [tab, setTab] = useState<'match' | 'monthly'>('match')
   const [month, setMonth] = useState('2026-12')
   const [message, setMessage] = useState('')
+  const [customerSearch, setCustomerSearch] = useState('')
+  const [page, setPage] = useState(0)
+  const visibleDeposits = state.deposits.slice(page * 25, (page + 1) * 25)
+  const customerQuery = customerSearch.trim().toLowerCase()
+  const choices = customers.filter((customer) => !customer.dormant &&
+    (!customerQuery || [customer.name, customer.contact, customer.businessNo].some((value) => value?.toLowerCase().includes(customerQuery)))).slice(0, 30)
   const [selected, setSelected] = useState<Record<string, string>>({})
 
   async function refreshDeposits() {
@@ -76,6 +82,7 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
       const next = await refreshDepositsAction()
       if (next.status === 'ready') {
         setSource(next)
+        setPage(0)
         if (source?.status === 'idle' && next.deposits[0]) setMonth(next.deposits[0].day.slice(0, 7))
         setMessage('입금 내역 ' + next.deposits.length + '건을 확인했습니다.')
       } else if (source?.status === 'ready') {
@@ -103,6 +110,7 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
     }
     setSnapshot({ deposits, rules: {}, matches: {} })
     setSelected({})
+    setPage(0)
     setMonth(deposits[0].day.slice(0, 7))
     setPaste('')
     setMessage('실제 입금 ' + deposits.length + '건을 현재 탭에 불러왔습니다.')
@@ -124,7 +132,7 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
     let count = 0
     for (const deposit of deposits) {
       const customer = state.rules[payerKey(deposit.payer)]
-      if (matches[deposit.id] || !customers.some((entry) => entry.id === customer)) continue
+      if (matches[deposit.id] || !customers.some((entry) => entry.id === customer && !entry.dormant)) continue
       matches[deposit.id] = { customer, mode: '자동', reviewed: false }
       count++
     }
@@ -200,10 +208,11 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
             </label>
             <button className={action + ' mt-2'} disabled={!paste.trim()} onClick={importSnapshot}>현재 탭에 가져오기</button>
           </details>}
+          <label className="grid max-w-sm gap-1 text-sm">활성 거래처 검색<input className={control} type="search" value={customerSearch} onChange={(event) => setCustomerSearch(event.target.value)} placeholder="거래처명, 담당자, 사업자번호" /></label>
           <div className="overflow-x-auto rounded-lg border">
             <table className="w-full whitespace-nowrap text-left text-sm [&_td]:p-3 [&_th]:p-3">
               <thead className="bg-muted/50"><tr><th>입금일</th><th>입금자</th><th>입금액</th><th>거래처 매칭</th><th>매출 확인</th></tr></thead>
-              <tbody>{state.deposits.map((deposit) => {
+              <tbody>{visibleDeposits.map((deposit) => {
                 const match = state.matches[deposit.id]
                 return (
                   <tr key={deposit.id} className="border-t">
@@ -213,7 +222,7 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
                       <div className="flex gap-2">
                         <select aria-label={'거래처 선택 ' + deposit.id} className={control} value={selected[deposit.id] ?? ''} onChange={(e) => setSelected({ ...selected, [deposit.id]: e.target.value })}>
                           <option value="">등록 거래처 선택</option>
-                          {customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.name}{customer.contact ? ' · ' + customer.contact : ''}{customer.businessNo ? ' · ' + customer.businessNo : ''}</option>)}
+                          {choices.map((customer) => <option key={customer.id} value={customer.id}>{customer.name}{customer.contact ? ' · ' + customer.contact : ''}{customer.businessNo ? ' · ' + customer.businessNo : ''}</option>)}
                         </select>
                         <button className={control + ' disabled:opacity-50'} disabled={!selected[deposit.id]} onClick={() => assign(deposit)}>매칭·규칙 저장</button>
                       </div>
@@ -228,6 +237,7 @@ export function TaxWorkflow({ customers, workspaceId, refreshDepositsAction }: {
               })}</tbody>
             </table>
           </div>
+          {state.deposits.length > 25 && <nav aria-label="입금 목록 페이지" className="flex items-center gap-2 text-sm"><button className={control} disabled={page === 0} onClick={() => setPage(page - 1)}>이전</button><span>{page + 1} / {Math.ceil(state.deposits.length / 25)}</span><button className={control} disabled={(page + 1) * 25 >= state.deposits.length} onClick={() => setPage(page + 1)}>다음</button></nav>}
         </>
       ) : (
         <>

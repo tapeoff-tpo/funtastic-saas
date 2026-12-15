@@ -2,13 +2,14 @@ import { revalidatePath } from 'next/cache'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { assertMenuAccess } from '@/lib/auth/menu-access'
+import { assertMenuAccess, assertMenuEdit } from '@/lib/auth/menu-access'
 import { createClient } from '@/lib/auth/server'
 import { deleteQuoteClient, updateQuoteClient } from '@/lib/quotes/store'
 
 export const runtime = 'nodejs'
 
 const clientSchema = z.object({
+  dormant: z.boolean().optional(),
   clientName: z.string().max(1_000).default(''),
   clientGroup: z.string().max(300).optional(),
   funtasticId: z.string().max(200).optional(),
@@ -51,6 +52,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     if ('error' in input) return input.error
     const body = z.object({ client: clientSchema }).safeParse(await request.json().catch(() => null))
     if (!body.success) return NextResponse.json({ error: '거래처 정보를 확인해주세요.' }, { status: 400 })
+    if (body.data.client.dormant !== undefined) await assertMenuEdit('/operations/clients')
     const client = await updateQuoteClient({ ...input.current, id: input.clientId, client: body.data.client })
     if (!client) return NextResponse.json({ error: '거래처를 찾을 수 없습니다.' }, { status: 404 })
     revalidatePath('/operations/clients')

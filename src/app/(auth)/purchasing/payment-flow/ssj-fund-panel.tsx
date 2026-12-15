@@ -275,6 +275,43 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
             <p className="text-xs text-muted-foreground">원화 원본이 없는 기존 송금 {monthlyFunding?.unknownRemittanceKrw}건은 합계에서 제외했어요.</p>
           )}
         </section>
+        {data.calculationBasis === 'ecount' && (
+          <section className="min-w-0 space-y-2 rounded-lg border p-3">
+            <h2 className="text-sm font-medium">월별 결제 금액</h2>
+            <div className="max-h-64 overflow-auto">
+              <table className="w-full whitespace-nowrap text-sm">
+                <thead className="sticky top-0 bg-background text-muted-foreground">
+                  <tr>
+                    <th scope="col" className="py-2 text-left">결제 월</th>
+                    <th scope="col" className="px-2 text-right">차감 건수</th>
+                    <th scope="col" className="text-right">계정 차감액</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.monthlyPayments?.length ? data.monthlyPayments.map((payment) => (
+                    <tr key={payment.month} className="border-t tabular-nums">
+                      <th scope="row" className="py-2 text-left font-normal">{payment.month}</th>
+                      <td className="px-2 text-right">{payment.count - payment.unknown}건{payment.unknown > 0 && ' · 확인 필요 ' + payment.unknown + '건'}</td>
+                      <td className="text-right">{yuan(payment.amountCents)}</td>
+                    </tr>
+                  )) : <tr><td colSpan={3} className="border-t py-2 text-muted-foreground">집계된 결제 내역이 없어요.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <p className="text-xs text-muted-foreground">이카운트는 구매일, 등록한 대량결제는 결제완료일 기준</p>
+          </section>
+        )}
+      </div>
+      <div className="grid items-start gap-4 lg:grid-cols-2">
+        <details className="rounded-md border px-3 py-2">
+          <summary className="cursor-pointer text-sm font-medium">거래 내용 입력</summary>
+          <div className="mt-3">
+            <EventForm referenceRate={rate.rate} unavailable={preview || !data.openingAt} outstandingAdvanceCents={data.debtCents ?? 0} />
+            {!data.openingAt && <p className="mt-2 text-xs text-muted-foreground">
+              마감 잔액 설정을 마치면 거래를 등록할 수 있어요.
+            </p>}
+          </div>
+        </details>
         <section className="space-y-3 min-w-0 rounded-lg border p-4">
           <h2 className="text-base font-medium">거래내역</h2>
           {deleteResult.saved && !deleteTarget && <p role="status" className="text-sm text-muted-foreground">거래를 삭제했어요.</p>}
@@ -322,43 +359,6 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
             </table>
           </div>
         </section>
-      </div>
-      <div className="grid items-start gap-4 lg:grid-cols-2">
-        <details className="rounded-md border px-3 py-2">
-          <summary className="cursor-pointer text-sm font-medium">거래 내용 입력</summary>
-          <div className="mt-3">
-            <EventForm referenceRate={rate.rate} unavailable={preview || !data.openingAt} outstandingAdvanceCents={data.debtCents ?? 0} />
-            {!data.openingAt && <p className="mt-2 text-xs text-muted-foreground">
-              마감 잔액 설정을 마치면 거래를 등록할 수 있어요.
-            </p>}
-          </div>
-        </details>
-        {data.calculationBasis === 'ecount' && (
-          <section className="min-w-0 space-y-2 rounded-lg border p-3">
-            <h2 className="text-sm font-medium">월별 결제 금액</h2>
-            <div className="max-h-64 overflow-auto">
-              <table className="w-full whitespace-nowrap text-sm">
-                <thead className="sticky top-0 bg-background text-muted-foreground">
-                  <tr>
-                    <th scope="col" className="py-2 text-left">결제 월</th>
-                    <th scope="col" className="px-2 text-right">차감 건수</th>
-                    <th scope="col" className="text-right">계정 차감액</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.monthlyPayments?.length ? data.monthlyPayments.map((payment) => (
-                    <tr key={payment.month} className="border-t tabular-nums">
-                      <th scope="row" className="py-2 text-left font-normal">{payment.month}</th>
-                      <td className="px-2 text-right">{payment.count - payment.unknown}건{payment.unknown > 0 && ' · 확인 필요 ' + payment.unknown + '건'}</td>
-                      <td className="text-right">{yuan(payment.amountCents)}</td>
-                    </tr>
-                  )) : <tr><td colSpan={3} className="border-t py-2 text-muted-foreground">집계된 결제 내역이 없어요.</td></tr>}
-                </tbody>
-              </table>
-            </div>
-            <p className="text-xs text-muted-foreground">이카운트는 구매일, 등록한 대량결제는 결제완료일 기준</p>
-          </section>
-        )}
       </div>
       {!data.openingAt && canManage && (
         <details className="rounded-lg border p-4">

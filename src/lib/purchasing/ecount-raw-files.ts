@@ -360,11 +360,15 @@ export function getEcountRawRowIdentity(kind: EcountReportKind, row: Record<stri
     ].join('\u001f')}`
   }
 
+  const planOrder = kind === 'purchasePlan'
+    ? canonicalIdentifier(value('주문서번호 (C)', '주문서번호')) : ''
+
   return `${kind}:row:${[
     dateNo,
     sku,
     option,
     canonicalIdentifier(value('구입관리코드')),
+    ...(/^\d{15,22}$/.test(planOrder) ? [planOrder] : []),
   ].join('\u001f')}`
 }
 

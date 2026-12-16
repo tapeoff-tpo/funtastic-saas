@@ -54,18 +54,26 @@ function UnpaidBalance({ pending, unpaid }: {
   const regular = pending.filter((row) => !row.bulk)
   const regularCents = pendingTotal(regular)
   const bulkCents = pendingTotal(bulk)
+  const regularAmount = regularCents === null ? '원가 확인 필요' : yuan(regularCents)
   const bulkAmount = bulkCents === null ? '원가 확인 필요' : yuan(bulkCents)
   return (
     <Dialog.Root>
-      <Dialog.Trigger className={`${summaryCardClass} text-left hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring`}>
+      <Dialog.Trigger className={`${summaryCardClass} order-2 text-left hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring`}>
         <span className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
           <span>발주 미결제 잔액</span>
-          <span className="text-xs">상세 보기</span>
+          <span className="text-xs font-medium text-foreground">상세 보기 →</span>
         </span>
-        <span className="mt-1 block text-xl tabular-nums">{unpaid === null ? '확인 필요' : yuan(unpaid)}</span>
-        {bulk.length > 0 && (
-          <span className="mt-1 block text-xs tabular-nums text-muted-foreground">대량결제대기 포함 · {bulkAmount}</span>
-        )}
+        <span className="mt-1 block text-2xl font-semibold tabular-nums">{unpaid === null ? '확인 필요' : yuan(unpaid)}</span>
+        <span className="mt-3 grid gap-1 border-t pt-2 text-xs">
+          <span className="flex flex-wrap justify-between gap-x-2">
+            <span className="text-muted-foreground">일반 발주 미결제</span>
+            <span className="tabular-nums">{regularAmount}</span>
+          </span>
+          <span className="flex flex-wrap justify-between gap-x-2">
+            <span className="text-muted-foreground">대량결제대기</span>
+            <span className="tabular-nums">{bulkAmount}</span>
+          </span>
+        </span>
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/40" />
@@ -78,7 +86,7 @@ function UnpaidBalance({ pending, unpaid }: {
             <Dialog.Root>
               <Dialog.Trigger className="rounded-md border bg-muted/20 p-3 text-left hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring">
                 <span className="block text-sm text-muted-foreground">일반 발주 미결제</span>
-                <span className="mt-1 block font-medium tabular-nums">{regularCents === null ? '원가 확인 필요' : yuan(regularCents)}</span>
+                <span className="mt-1 block font-medium tabular-nums">{regularAmount}</span>
                 <span className="mt-1 block text-xs text-muted-foreground">목록 보기 · {regular.length}건</span>
               </Dialog.Trigger>
               <Dialog.Portal>
@@ -89,7 +97,7 @@ function UnpaidBalance({ pending, unpaid }: {
                     <Dialog.Close className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted">닫기</Dialog.Close>
                   </div>
                   <Dialog.Description className="my-3 text-sm tabular-nums text-muted-foreground">
-                    {regular.length}건 · 합계 {regularCents === null ? '원가 확인 필요' : yuan(regularCents)}
+                    {regular.length}건 · 합계 {regularAmount}
                   </Dialog.Description>
                   {regular.length === 0
                     ? <p className="text-sm text-muted-foreground">일반 발주 미결제 건이 없어요.</p>
@@ -210,6 +218,7 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
 }) {
   const [recheckResult, recheckAction, isRechecking] = useActionState(recheckSsjFundDebits, {})
   const [selectedMonth, setSelectedMonth] = useState('')
+  const [showAllPaymentMonths, setShowAllPaymentMonths] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
   const [deleteResult, deleteAction, isDeleting] = useActionState<{ eventId: string; error?: string; saved?: string }, FormData>(
     async (previous, form) => {
@@ -220,8 +229,10 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
     { eventId: '' },
   )
   const month = selectedMonth || data.asOf.slice(0, 7)
-  const months = [...new Set([month, data.asOf.slice(0, 7), ...data.monthlyFunding.map((funding) => funding.month)])].sort().reverse()
+  const months = [...new Set([month, data.asOf.slice(0, 7), ...data.monthlyFunding.map((funding) => funding.month), ...(data.monthlyPayments ?? []).map((payment) => payment.month)])].sort().reverse()
   const monthlyFunding = data.monthlyFunding.find((funding) => funding.month === month)
+  const monthlyPayments = data.monthlyPayments ?? []
+  const visiblePayments = showAllPaymentMonths ? monthlyPayments : monthlyPayments.filter((payment) => payment.month === month)
   const unpaid = pendingTotal(data.pending)
   const remittance = unpaid !== null && data.balanceCents !== null && data.debtCents !== null
     ? data.debtCents + Math.max(0, unpaid - data.balanceCents) : null
@@ -231,18 +242,17 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
       canRecheck: data.calculationBasis !== 'ecount' && data.unknownDebits > 0,
       provisional: data.unknownDebits > 0,
     },
-    { label: '선충전금', value: data.debtCents, detail: 'SSJ 미상환금' },
+    { label: 'SSJ 선충전금', value: data.debtCents, detail: '미상환 금액' },
     { label: '송금 필요 금액', value: remittance, detail: 'SSJ 상환액 + 전체 미결제 부족분', provisional: data.unknownDebits > 0 },
   ]
   return (
     <section aria-label="SSJ 정산" className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <UnpaidBalance pending={data.pending} unpaid={unpaid} />
-        {cards.map(({ label, value, detail, canRecheck, provisional }) => (
-          <div key={label} className={summaryCardClass}>
+        {cards.map(({ label, value, detail, canRecheck, provisional }, index) => (
+          <div key={label} className={`${summaryCardClass} ${['order-1', 'order-4', 'order-3'][index]}`}>
             <p className="text-sm text-muted-foreground">{label}</p>
             <div className="mt-1 flex flex-wrap items-center gap-2">
-              <p className="text-xl font-normal tabular-nums">{value === null ? '확인 필요' : yuan(value)}</p>
+              <p className={`text-2xl tabular-nums ${index === 1 ? 'font-medium' : 'font-semibold'} ${index === 2 && value !== null && value > 0 ? 'text-amber-700 dark:text-amber-400' : ''}`}>{value === null ? '확인 필요' : yuan(value)}</p>
               {canRecheck && (
                 <form action={recheckAction}>
                   <button type="submit" disabled={isRechecking} className="rounded-md border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50">
@@ -256,6 +266,7 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
             </p>
           </div>
         ))}
+        <UnpaidBalance pending={data.pending} unpaid={unpaid} />
       </div>
       {recheckResult.error && <p role="alert" className="text-sm text-destructive">{recheckResult.error}</p>}
       {recheckResult.checked && <p role="status" className="text-sm text-muted-foreground">
@@ -265,14 +276,15 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
         금액을 확인할 수 없는 구매 차감 {data.unknownDebits}건은 잔액과 송금 필요 금액 계산에서 제외했어요.
       </p>}
       <PurchaseExchangeRate reference={rate} />
-      <div className="grid items-start gap-4 lg:grid-cols-2">
-        <section className="space-y-3 rounded-lg border p-4">
-          <h2 className="text-base font-medium">월별 송금·SSJ 입금·선충전</h2>
-          <label className="block text-sm">조회 월
-            <select className={inputClass} value={month} onChange={(event) => setSelectedMonth(event.target.value)}>
+      <section aria-label="월별 집계" className="space-y-3">
+          <label className="flex flex-wrap items-center gap-2 text-sm">조회 월
+            <select className={`${inputClass} w-auto`} value={month} onChange={(event) => setSelectedMonth(event.target.value)}>
               {months.map((option) => <option value={option} key={option}>{option}</option>)}
             </select>
           </label>
+        <div className="grid items-stretch gap-4 lg:grid-cols-2">
+        <section className="min-w-0 space-y-3 rounded-lg border p-4">
+          <h2 className="text-base font-medium">월별 송금·SSJ 입금·선충전</h2>
           <div className="max-h-72 overflow-auto">
             <table className="w-full text-sm">
               <thead className="sticky top-0 bg-background text-muted-foreground">
@@ -303,8 +315,18 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
           )}
         </section>
         {data.calculationBasis === 'ecount' && (
-          <section className="min-w-0 space-y-2 rounded-lg border p-3">
-            <h2 className="text-sm font-medium">월별 결제 금액</h2>
+          <section className="min-w-0 space-y-3 rounded-lg border p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-medium">월별 결제 금액</h2>
+              <button
+                type="button"
+                aria-pressed={showAllPaymentMonths}
+                onClick={() => setShowAllPaymentMonths((showAll) => !showAll)}
+                className="rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted aria-pressed:bg-muted"
+              >
+                전체 월 보기
+              </button>
+            </div>
             <div className="max-h-64 overflow-auto">
               <table className="w-full whitespace-nowrap text-sm">
                 <thead className="sticky top-0 bg-background text-muted-foreground">
@@ -315,10 +337,10 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.monthlyPayments?.length ? data.monthlyPayments.map((payment) => (
+                  {visiblePayments.length > 0 ? visiblePayments.map((payment) => (
                     <tr key={payment.month} className="border-t tabular-nums">
                       <th scope="row" className="py-2 text-left font-normal">{payment.month}</th>
-                      <td className="px-2 text-right">{payment.count - payment.unknown}건{payment.unknown > 0 && ' · 확인 필요 ' + payment.unknown + '건'}</td>
+                      <td className="px-2 text-right">{payment.count - payment.unknown}건{payment.unknown > 0 && <span className="ml-2 text-amber-700 dark:text-amber-400">확인 필요 {payment.unknown}건</span>}</td>
                       <td className="text-right">{yuan(payment.amountCents)}</td>
                     </tr>
                   )) : <tr><td colSpan={3} className="border-t py-2 text-muted-foreground">집계된 결제 내역이 없어요.</td></tr>}
@@ -328,23 +350,25 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
             <p className="text-xs text-muted-foreground">이카운트는 구매일, 등록한 대량결제는 결제완료일 기준</p>
           </section>
         )}
-      </div>
-      <div className="grid items-start gap-4 lg:grid-cols-2">
-        <details className="rounded-md border px-3 py-2">
-          <summary className="cursor-pointer text-sm font-medium">거래 내용 입력</summary>
-          <div className="mt-3">
+        </div>
+      </section>
+      <section className="min-w-0 space-y-3 rounded-lg border p-4">
+        <div className="grid grid-cols-[1fr_auto] items-start gap-3">
+          <h2 className="py-2 text-base font-medium">거래내역</h2>
+        <details className="justify-self-end max-w-md">
+          <summary className="ml-auto w-fit cursor-pointer rounded-md border px-3 py-2 text-sm font-medium hover:bg-muted">거래 내용 입력</summary>
+          <div className="mt-3 rounded-md border p-3">
             <EventForm referenceRate={rate.rate} unavailable={preview || !data.openingAt} outstandingAdvanceCents={data.debtCents ?? 0} />
             {!data.openingAt && <p className="mt-2 text-xs text-muted-foreground">
               마감 잔액 설정을 마치면 거래를 등록할 수 있어요.
             </p>}
           </div>
         </details>
-        <section className="space-y-3 min-w-0 rounded-lg border p-4">
-          <h2 className="text-base font-medium">거래내역</h2>
+        </div>
           {deleteResult.saved && !deleteTarget && <p role="status" className="text-sm text-muted-foreground">거래를 삭제했어요.</p>}
           <div className="max-h-72 overflow-auto">
             <table className="w-full text-left text-sm">
-              <thead className="text-muted-foreground"><tr><th>거래일</th><th>유형</th><th>계정 반영액</th><th>선충전금 변동</th><th>메모</th>{canManage && <th>관리</th>}</tr></thead>
+              <thead className="text-muted-foreground"><tr><th>거래일</th><th>유형</th><th className="px-3 text-right">계정 반영액</th><th className="px-3 text-right">선충전금 변동</th><th className="pl-3">메모</th>{canManage && <th>관리</th>}</tr></thead>
               <tbody>
                 {data.events.length === 0 && <tr><td colSpan={canManage ? 6 : 5} className="py-2">등록된 거래가 없어요.</td></tr>}
                 {data.events.map((event) => (
@@ -353,15 +377,15 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
                     <td>{event.remittanceConversion
                       ? 'currency' in event.remittanceConversion ? 'SSJ 정상입금' : '우리 회사 입금'
                       : ({ opening: '기초 정산', advance: 'SSJ 선충전', remittance: '우리 회사 송금' })[event.kind]}</td>
-                    <td>
+                    <td className="whitespace-nowrap px-3 text-right tabular-nums">
                       {yuan(event.accountCents)}
                       {event.remittanceConversion && <span className="block text-xs text-muted-foreground">
                         {'currency' in event.remittanceConversion ? yuan(event.remittanceConversion.grossCents)
                           : `${event.remittanceConversion.amountKrw.toLocaleString('ko-KR')}원`} · 수수료 {event.remittanceConversion.feePercent}% ({yuan(event.remittanceConversion.feeCents)})
                       </span>}
                     </td>
-                    <td>{yuan(event.kind === 'remittance' && event.debtCents > 0 ? -event.debtCents : event.debtCents)}</td>
-                    <td>{event.memo ?? '—'}</td>
+                    <td className="whitespace-nowrap px-3 text-right tabular-nums">{yuan(event.kind === 'remittance' && event.debtCents > 0 ? -event.debtCents : event.debtCents)}</td>
+                    <td className="pl-3">{event.memo ?? '—'}</td>
                     {canManage && <td className="py-2">
                       {event.kind !== 'opening' && (deleteTarget === event.id ? (
                         <form action={deleteAction} className="space-y-1">
@@ -385,8 +409,7 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
               </tbody>
             </table>
           </div>
-        </section>
-      </div>
+      </section>
       {!data.openingAt && canManage && (
         <details className="rounded-lg border p-4">
           <summary className="cursor-pointer text-sm font-medium">마감 잔액 설정</summary>

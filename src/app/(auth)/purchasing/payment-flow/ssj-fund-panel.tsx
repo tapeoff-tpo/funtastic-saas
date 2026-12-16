@@ -11,6 +11,7 @@ import { PurchaseExchangeRate } from './purchase-exchange-rate'
 
 const yuan = (cents: number) => (cents / 100).toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' 元'
 const dateTime = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' })
+const koreaDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' })
 const inputClass = 'block w-full rounded-md border bg-background px-2.5 py-2 text-sm'
 const buttonClass = 'rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50'
 const summaryCardClass = 'rounded-lg border bg-muted/20 p-4'
@@ -241,6 +242,7 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
 }) {
   const [recheckResult, recheckAction, isRechecking] = useActionState(recheckSsjFundDebits, {})
   const [selectedMonth, setSelectedMonth] = useState('')
+  const [showAllFundingMonths, setShowAllFundingMonths] = useState(false)
   const [showAllPaymentMonths, setShowAllPaymentMonths] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
   const [deleteResult, deleteAction, isDeleting] = useActionState<{ eventId: string; error?: string; saved?: string }, FormData>(
@@ -252,8 +254,23 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
     { eventId: '' },
   )
   const month = selectedMonth || data.asOf.slice(0, 7)
-  const months = [...new Set([month, data.asOf.slice(0, 7), ...data.monthlyFunding.map((funding) => funding.month), ...(data.monthlyPayments ?? []).map((payment) => payment.month)])].sort().reverse()
-  const monthlyFunding = data.monthlyFunding.find((funding) => funding.month === month)
+  const datedEvents = data.events.map((event) => ({
+    event,
+    month: koreaDate.format(new Date(event.occurredAt)).slice(0, 7),
+  }))
+  const visibleEvents = datedEvents.filter((entry) => entry.month === month)
+  const months = [...new Set([
+    month,
+    data.asOf.slice(0, 7),
+    ...data.monthlyFunding.map((funding) => funding.month),
+    ...(data.monthlyPayments ?? []).map((payment) => payment.month),
+    ...datedEvents.map((entry) => entry.month),
+  ])].sort().reverse()
+  const visibleFunding = showAllFundingMonths
+    ? [...data.monthlyFunding].sort((a, b) => b.month.localeCompare(a.month))
+    : [data.monthlyFunding.find((funding) => funding.month === month)
+      ?? { month, remittanceKrw: 0, unknownRemittanceKrw: 0, advanceCents: 0, directGrossCents: 0, directFeeCents: 0 }]
+  const unknownRemittances = visibleFunding.reduce((total, funding) => total + funding.unknownRemittanceKrw, 0)
   const monthlyPayments = data.monthlyPayments ?? []
   const visiblePayments = showAllPaymentMonths ? monthlyPayments : monthlyPayments.filter((payment) => payment.month === month)
   const unpaid = pendingTotal(data.pending)
@@ -307,7 +324,17 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
           </label>
         <div className="grid items-stretch gap-4 lg:grid-cols-2">
         <section className="min-w-0 space-y-3 rounded-lg border p-4">
-          <h2 className="text-base font-medium">월별 송금·SSJ 입금·선충전</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-medium">월별 송금·SSJ 입금·선충전</h2>
+            <button
+              type="button"
+              aria-pressed={showAllFundingMonths}
+              onClick={() => setShowAllFundingMonths((showAll) => !showAll)}
+              className="rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted aria-pressed:bg-muted"
+            >
+              전체 월 보기
+            </button>
+          </div>
           <div className="max-h-72 overflow-auto">
             <table className="w-full text-sm">
               <thead className="sticky top-0 bg-background text-muted-foreground">
@@ -320,21 +347,23 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
                 </tr>
               </thead>
               <tbody>
-                <tr className="border-t tabular-nums">
-                  <th scope="row" className="whitespace-nowrap py-2 text-left font-normal">{month}</th>
-                  <td className="whitespace-nowrap px-2 text-right">
-                    {monthlyFunding?.unknownRemittanceKrw && !monthlyFunding.remittanceKrw
-                      ? '확인 필요' : `${(monthlyFunding?.remittanceKrw ?? 0).toLocaleString('ko-KR')}원`}
-                  </td>
-                  <td className="whitespace-nowrap px-2 text-right">{yuan(monthlyFunding?.directGrossCents ?? 0)}</td>
-                  <td className="whitespace-nowrap px-2 text-right">{yuan(monthlyFunding?.directFeeCents ?? 0)}</td>
-                  <td className="whitespace-nowrap text-right">{yuan(monthlyFunding?.advanceCents ?? 0)}</td>
-                </tr>
+                {visibleFunding.length > 0 ? visibleFunding.map((funding) => (
+                  <tr key={funding.month} className="border-t tabular-nums">
+                    <th scope="row" className="whitespace-nowrap py-2 text-left font-normal">{funding.month}</th>
+                    <td className="whitespace-nowrap px-2 text-right">
+                      {funding.unknownRemittanceKrw && !funding.remittanceKrw
+                        ? '확인 필요' : `${(funding.remittanceKrw ?? 0).toLocaleString('ko-KR')}원`}
+                    </td>
+                    <td className="whitespace-nowrap px-2 text-right">{yuan(funding.directGrossCents ?? 0)}</td>
+                    <td className="whitespace-nowrap px-2 text-right">{yuan(funding.directFeeCents ?? 0)}</td>
+                    <td className="whitespace-nowrap text-right">{yuan(funding.advanceCents ?? 0)}</td>
+                  </tr>
+                )) : <tr><td colSpan={5} className="border-t py-2 text-muted-foreground">등록된 송금·입금·선충전 내역이 없어요.</td></tr>}
               </tbody>
             </table>
           </div>
-          {Boolean(monthlyFunding?.unknownRemittanceKrw) && (
-            <p className="text-xs text-muted-foreground">원화 원본이 없는 기존 송금 {monthlyFunding?.unknownRemittanceKrw}건은 합계에서 제외했어요.</p>
+          {unknownRemittances > 0 && (
+            <p className="text-xs text-muted-foreground">원화 원본이 없는 기존 송금 {unknownRemittances}건은 합계에서 제외했어요.</p>
           )}
         </section>
         {data.calculationBasis === 'ecount' && (
@@ -393,8 +422,8 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
             <table className="w-full text-left text-sm">
               <thead className="text-muted-foreground"><tr><th>거래일</th><th>유형</th><th className="px-3 text-right">계정 반영액</th><th className="px-3 text-right">선충전금 변동</th><th className="pl-3">메모</th>{canManage && <th>관리</th>}</tr></thead>
               <tbody>
-                {data.events.length === 0 && <tr><td colSpan={canManage ? 6 : 5} className="py-2">등록된 거래가 없어요.</td></tr>}
-                {data.events.map((event) => (
+                {visibleEvents.length === 0 && <tr><td colSpan={canManage ? 6 : 5} className="py-2">선택한 월에 등록된 거래가 없어요.</td></tr>}
+                {visibleEvents.map(({ event }) => (
                   <tr className="border-t" key={event.id}>
                     <td className="py-2">{dateTime.format(new Date(event.occurredAt))}</td>
                     <td>{event.remittanceConversion

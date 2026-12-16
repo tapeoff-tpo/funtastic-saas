@@ -50,20 +50,27 @@ export async function getSsjEcountPurchasing(
     }]
   }))
 
+  const monthlyStart = '2026-10-01'
+  const openingDateKey = openingDay?.replaceAll('-', '')
   const completed = new Map<string, Payment>()
-  if (openingDay) {
-    const openingDateKey = openingDay.replaceAll('-', '')
-    for (const row of [...snapshot.purchaseCompleted, ...(snapshot.confirmedChinaArrivals ?? [])]) {
-      if (!row.purchaseDate || row.purchaseDate <= openingDay || row.purchaseDate > asOf) continue
-      const codeDate = row.purchaseManagementCode?.match(/^20\d{6}/)?.[0]
-      if (codeDate && codeDate < openingDateKey) continue
-      const key = row.purchaseManagementCode
-        ? JSON.stringify([row.purchaseManagementCode.trim(), row.sku.trim()])
-        : row.supplierOrderNumber
-          ? JSON.stringify(['supplier', row.supplierOrderNumber, row.sku])
-          : JSON.stringify(['source', row.source, row.sourceRowNumber])
-      if (!completed.has(key)) completed.set(key, { day: row.purchaseDate, amount: costCents(row.sku, row.quantity) })
-    }
+  const monthlyPurchases = new Map<string, Payment>()
+  for (const row of [...snapshot.purchaseCompleted, ...(snapshot.confirmedChinaArrivals ?? [])]) {
+    const day = row.purchaseDate
+    if (!day || day > asOf) continue
+
+    const codeDate = row.purchaseManagementCode?.match(/^20\d{6}/)?.[0]
+    const countsTowardBalance = openingDay && day > openingDay
+      && (!codeDate || !openingDateKey || codeDate >= openingDateKey)
+    if (!countsTowardBalance && day < monthlyStart) continue
+
+    const key = row.purchaseManagementCode
+      ? JSON.stringify([row.purchaseManagementCode.trim(), row.sku.trim()])
+      : row.supplierOrderNumber
+        ? JSON.stringify(['supplier', row.supplierOrderNumber, row.sku])
+        : JSON.stringify(['source', row.source, row.sourceRowNumber])
+    const payment = { day, amount: costCents(row.sku, row.quantity) }
+    if (countsTowardBalance && !completed.has(key)) completed.set(key, payment)
+    if (day >= monthlyStart && !monthlyPurchases.has(key)) monthlyPurchases.set(key, payment)
   }
   // Confirmed bulk payments use the recorded amount instead of an estimated
   // purchase cost for the same management code and SKU.
@@ -73,7 +80,10 @@ export async function getSsjEcountPurchasing(
   }
   const amounts = [...completed.values()]
   const monthly = new Map<string, { month: string; amountCents: number; count: number; unknown: number }>()
-  for (const { day, amount } of amounts) {
+  // Prefer the same purchase used in the balance when both views contain it.
+  for (const [key, payment] of completed) monthlyPurchases.set(key, payment)
+  for (const { day, amount } of monthlyPurchases.values()) {
+    if (day < monthlyStart || day > asOf) continue
     const month = day.slice(0, 7)
     const total = monthly.get(month) ?? { month, amountCents: 0, count: 0, unknown: 0 }
     total.amountCents += amount ?? 0

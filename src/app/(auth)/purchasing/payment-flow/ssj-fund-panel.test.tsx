@@ -77,6 +77,7 @@ it.each([
       pending: [
         { key: 'regular', name: '일반 상품', code: 'A', bulk: false, due: null, amountCents: 300_000 },
         { key: 'bulk', name: '대량 상품', code: 'B', bulk: true, due: '2026-12-10', amountCents },
+        { key: 'regular-zero', name: '별도 일반 상품', code: 'C', bulk: false, due: null, amountCents: 0 },
       ],
     }}
     rate={{ rate: 200, source: 'fallback', date: null }}
@@ -90,12 +91,23 @@ it.each([
   const dialog = await screen.findByRole('dialog', { name: '발주 미결제 잔액 상세' })
   expect(within(dialog).getByText('일반 발주 미결제').nextElementSibling).toHaveTextContent('3,000.00 元')
   expect(within(dialog).getByText('대량결제대기 합계').nextElementSibling).toHaveTextContent(bulkAmount)
-  expect(within(dialog).getByRole('row', { name: /B 대량 상품.*2026-12-10/ })).toBeVisible()
+  fireEvent.click(within(dialog).getByRole('button', { name: /대량결제대기 합계/ }))
+  const bulkDialog = await screen.findByRole('dialog', { name: '대량결제대기 목록' })
+  expect(within(bulkDialog).getByRole('row', { name: /B 대량 상품.*2026-12-10/ })).toBeVisible()
+  expect(within(bulkDialog).queryByText('일반 상품')).not.toBeInTheDocument()
+  fireEvent.click(within(bulkDialog).getByRole('button', { name: '닫기' }))
   expect(within(dialog).queryByText('일반 상품')).not.toBeInTheDocument()
   fireEvent.click(within(dialog).getByRole('button', { name: /일반 발주 미결제/ }))
   const regularDialog = await screen.findByRole('dialog', { name: '일반 발주 미결제 목록' })
   expect(within(regularDialog).getByRole('row', { name: /A 일반 상품.*3,000.00/ })).toBeVisible()
   expect(within(regularDialog).queryByText('대량 상품')).not.toBeInTheDocument()
+  const amountHeader = within(regularDialog).getByRole('button', { name: '미결제금액' })
+  fireEvent.click(amountHeader)
+  expect(within(regularDialog).getAllByRole('row')[1]).toHaveTextContent('별도 일반 상품')
+  expect(amountHeader.closest('th')).toHaveAttribute('aria-sort', 'ascending')
+  fireEvent.click(amountHeader)
+  expect(within(regularDialog).getAllByRole('row')[1]).toHaveTextContent('3,000.00')
+  expect(amountHeader.closest('th')).toHaveAttribute('aria-sort', 'descending')
   fireEvent.click(within(regularDialog).getByRole('button', { name: '닫기' }))
   expect(await screen.findByRole('dialog', { name: '발주 미결제 잔액 상세' })).toBeVisible()
 })

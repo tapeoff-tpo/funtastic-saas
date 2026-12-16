@@ -23,17 +23,41 @@ function pendingTotal(rows: SsjFundData['pending']) {
 function PendingPurchaseTable({ rows, showDueDate = false }: {
   rows: SsjFundData['pending']; showDueDate?: boolean
 }) {
+  const columns = [
+    { key: 'code', label: '구입관리코드', className: 'whitespace-nowrap py-2 pr-3' },
+    { key: 'name', label: '상품', className: 'pr-3' },
+    { key: 'amountCents', label: '미결제금액', className: 'whitespace-nowrap pr-3 text-right' },
+  ] as const
+  const [sort, setSort] = useState<{ key: typeof columns[number]['key']; descending: boolean } | null>(null)
+  const sortedRows = sort ? [...rows].sort((a, b) => {
+    const left = a[sort.key]
+    const right = b[sort.key]
+    if (left === null) return right === null ? 0 : 1
+    if (right === null) return -1
+    const comparison = typeof left === 'number' && typeof right === 'number'
+      ? left - right
+      : String(left).localeCompare(String(right), 'ko-KR', { numeric: true })
+    return sort.descending ? -comparison : comparison
+  }) : rows
+
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
         <thead className="text-muted-foreground"><tr>
-          <th scope="col" className="whitespace-nowrap py-2 pr-3">구입관리코드</th>
-          <th scope="col" className="pr-3">상품</th>
-          <th scope="col" className="whitespace-nowrap pr-3 text-right">미결제금액</th>
+          {columns.map(({ key, label, className }) => (
+            <th key={key} scope="col" className={className}
+              aria-sort={sort?.key === key ? (sort.descending ? 'descending' : 'ascending') : undefined}>
+              <button type="button" className="inline-flex items-center gap-1 rounded hover:text-foreground focus-visible:outline-2"
+                onClick={() => setSort((previous) => ({ key, descending: previous?.key === key && !previous.descending }))}>
+                {label}
+                <span aria-hidden="true">{sort?.key === key ? (sort.descending ? '↓' : '↑') : '↕'}</span>
+              </button>
+            </th>
+          ))}
           {showDueDate && <th scope="col" className="whitespace-nowrap">결제 예정일</th>}
         </tr></thead>
         <tbody>
-          {rows.map((row) => (
+          {sortedRows.map((row) => (
             <tr key={row.key} className="border-t">
               <td className="whitespace-nowrap py-2 pr-3">{row.code ?? '—'}</td>
               <td className="min-w-32 pr-3">{row.name}</td>
@@ -44,6 +68,35 @@ function PendingPurchaseTable({ rows, showDueDate = false }: {
         </tbody>
       </table>
     </div>
+  )
+}
+
+function PendingPurchaseDetails({ label, title, amount, rows, showDueDate }: {
+  label: string; title: string; amount: string; rows: SsjFundData['pending']; showDueDate?: boolean
+}) {
+  return (
+    <Dialog.Root>
+      <Dialog.Trigger className="rounded-md border bg-muted/20 p-3 text-left hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring">
+        <span className="block text-sm text-muted-foreground">{label}</span>
+        <span className="mt-1 block font-medium tabular-nums">{amount}</span>
+        <span className="mt-1 block text-xs text-muted-foreground">목록 보기 · {rows.length}건</span>
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="fixed inset-0 z-[60] bg-black/40" />
+        <Dialog.Popup className="fixed left-1/2 top-1/2 z-[60] max-h-[85dvh] w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border bg-background p-5 shadow-xl">
+          <div className="flex items-center justify-between gap-3">
+            <Dialog.Title className="text-lg font-semibold">{title}</Dialog.Title>
+            <Dialog.Close className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted">닫기</Dialog.Close>
+          </div>
+          <Dialog.Description className="my-3 text-sm tabular-nums text-muted-foreground">
+            {rows.length}건 · 합계 {amount}
+          </Dialog.Description>
+          {rows.length === 0
+            ? <p className="text-sm text-muted-foreground">{title}에 표시할 건이 없어요.</p>
+            : <PendingPurchaseTable rows={rows} showDueDate={showDueDate} />}
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }
 
@@ -83,39 +136,9 @@ function UnpaidBalance({ pending, unpaid }: {
             <Dialog.Close className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted">닫기</Dialog.Close>
           </div>
           <div className="my-4 grid grid-cols-2 gap-3">
-            <Dialog.Root>
-              <Dialog.Trigger className="rounded-md border bg-muted/20 p-3 text-left hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring">
-                <span className="block text-sm text-muted-foreground">일반 발주 미결제</span>
-                <span className="mt-1 block font-medium tabular-nums">{regularAmount}</span>
-                <span className="mt-1 block text-xs text-muted-foreground">목록 보기 · {regular.length}건</span>
-              </Dialog.Trigger>
-              <Dialog.Portal>
-                <Dialog.Backdrop className="fixed inset-0 z-[60] bg-black/40" />
-                <Dialog.Popup className="fixed left-1/2 top-1/2 z-[60] max-h-[85dvh] w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border bg-background p-5 shadow-xl">
-                  <div className="flex items-center justify-between gap-3">
-                    <Dialog.Title className="text-lg font-semibold">일반 발주 미결제 목록</Dialog.Title>
-                    <Dialog.Close className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted">닫기</Dialog.Close>
-                  </div>
-                  <Dialog.Description className="my-3 text-sm tabular-nums text-muted-foreground">
-                    {regular.length}건 · 합계 {regularAmount}
-                  </Dialog.Description>
-                  {regular.length === 0
-                    ? <p className="text-sm text-muted-foreground">일반 발주 미결제 건이 없어요.</p>
-                    : <PendingPurchaseTable rows={regular} />}
-                </Dialog.Popup>
-              </Dialog.Portal>
-            </Dialog.Root>
-            <dl className="rounded-md border bg-muted/20 p-3">
-              <dt className="text-sm text-muted-foreground">대량결제대기 합계</dt>
-              <dd className="mt-1 font-medium tabular-nums">{bulkAmount}</dd>
-            </dl>
+            <PendingPurchaseDetails label="일반 발주 미결제" title="일반 발주 미결제 목록" amount={regularAmount} rows={regular} />
+            <PendingPurchaseDetails label="대량결제대기 합계" title="대량결제대기 목록" amount={bulkAmount} rows={bulk} showDueDate />
           </div>
-          <h2 className="mb-2 text-sm font-semibold">대량결제대기 목록</h2>
-          {bulk.length === 0 ? (
-            <p className="text-sm text-muted-foreground">대량결제대기 건이 없어요.</p>
-          ) : (
-            <PendingPurchaseTable rows={bulk} showDueDate />
-          )}
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

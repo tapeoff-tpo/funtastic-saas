@@ -6,6 +6,21 @@ import { parseEcountPurchasingSnapshot } from './ecount-purchasing-sync'
 
 type Payment = { day: string; amount: number | null }
 
+function addPurchasePayment(
+  groups: Map<string, Map<string, Payment>>,
+  purchaseKey: string,
+  orderNumber: string,
+  payment: Payment,
+) {
+  const orders = groups.get(purchaseKey) ?? new Map<string, Payment>()
+  // A row without an order number may be the same purchase in another report.
+  if (orderNumber) orders.delete('')
+  if (!orders.has(orderNumber) && (orderNumber || orders.size === 0)) {
+    orders.set(orderNumber, payment)
+  }
+  groups.set(purchaseKey, orders)
+}
+
 export async function getSsjEcountPurchasing(
   userId: string,
   asOf: string,
@@ -52,8 +67,8 @@ export async function getSsjEcountPurchasing(
 
   const monthlyStart = '2026-10-01'
   const openingDateKey = openingDay?.replaceAll('-', '')
-  const completed = new Map<string, Payment>()
-  const monthlyPurchases = new Map<string, Payment>()
+  const completed = new Map<string, Map<string, Payment>>()
+  const monthlyPurchases = new Map<string, Map<string, Payment>>()
   for (const row of [...snapshot.purchaseCompleted, ...(snapshot.confirmedChinaArrivals ?? [])]) {
     const day = row.purchaseDate
     if (!day || day > asOf) continue
@@ -63,26 +78,31 @@ export async function getSsjEcountPurchasing(
       && (!codeDate || !openingDateKey || codeDate >= openingDateKey)
     if (!countsTowardBalance && day < monthlyStart) continue
 
+    const rawOrderNumber = row.supplierOrderNumber?.trim() ?? ''
+    const orderNumber = /^\d{15,22}$/.test(rawOrderNumber) ? rawOrderNumber : ''
     const key = row.purchaseManagementCode
       ? JSON.stringify([row.purchaseManagementCode.trim(), row.sku.trim()])
-      : row.supplierOrderNumber
-        ? JSON.stringify(['supplier', row.supplierOrderNumber, row.sku])
+      : orderNumber
+        ? JSON.stringify(['supplier', orderNumber, row.sku])
         : JSON.stringify(['source', row.source, row.sourceRowNumber])
     const payment = { day, amount: costCents(row.sku, row.quantity) }
-    if (countsTowardBalance && !completed.has(key)) completed.set(key, payment)
-    if (day >= monthlyStart && !monthlyPurchases.has(key)) monthlyPurchases.set(key, payment)
+    if (countsTowardBalance) addPurchasePayment(completed, key, orderNumber, payment)
+    if (day >= monthlyStart) addPurchasePayment(monthlyPurchases, key, orderNumber, payment)
   }
   // Confirmed bulk payments use the recorded amount instead of an estimated
   // purchase cost for the same management code and SKU.
   for (const [key, payment] of paidBulk) {
     pending.delete(key)
-    if (payment.amount !== null || !completed.has(key)) completed.set(key, payment)
+    if (payment.amount !== null || !completed.has(key)) {
+      const recordedPayment = new Map([['', payment]])
+      completed.set(key, recordedPayment)
+      if (payment.amount !== null || !monthlyPurchases.has(key)) monthlyPurchases.set(key, recordedPayment)
+    }
   }
-  const amounts = [...completed.values()]
+  const amounts = [...completed.values()].flatMap((orders) => [...orders.values()])
   const monthly = new Map<string, { month: string; amountCents: number; count: number; unknown: number }>()
-  // Prefer the same purchase used in the balance when both views contain it.
-  for (const [key, payment] of completed) monthlyPurchases.set(key, payment)
-  for (const { day, amount } of monthlyPurchases.values()) {
+  const monthlyAmounts = [...monthlyPurchases.values()].flatMap((orders) => [...orders.values()])
+  for (const { day, amount } of monthlyAmounts) {
     if (day < monthlyStart || day > asOf) continue
     const month = day.slice(0, 7)
     const total = monthly.get(month) ?? { month, amountCents: 0, count: 0, unknown: 0 }

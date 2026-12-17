@@ -457,7 +457,7 @@ export async function getReturnableItemsForClaim(
       .where(and(eq(claims.id, processingClaimId), eq(claims.userId, userId), inArray(claims.claimType, ['return', 'exchange'])))
       .limit(1)
 
-    if (!claim) return []
+    if (!claim?.orderId) return []
     return expandOrderItemsForDeduction(tx, userId, claim.orderId)
   })
 }
@@ -485,6 +485,7 @@ export async function completeReturnClaim(
       .limit(1)
 
     if (!claim) return { success: false, error: '반품/교환 클레임을 찾을 수 없습니다.' }
+    if (!claim.orderId) return { success: false, error: '연결된 주문이 없어 재고를 반영할 수 없습니다.' }
     if (claim.claimStatus === 'completed') return { success: false, error: '이미 완료 처리된 건입니다.' }
 
     const maxItems = await expandOrderItemsForDeduction(tx, userId, claim.orderId)

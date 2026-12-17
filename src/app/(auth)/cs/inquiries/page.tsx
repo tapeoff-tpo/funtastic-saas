@@ -1,3 +1,4 @@
+import { ManualRegistration } from '@/components/cs/manual-registration'
 import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { CsCollectPanel } from '@/components/cs/cs-collect-panel'
@@ -66,6 +67,7 @@ export default async function CsInquiriesPage({
           compact
         />
       </div>
+      <ManualRegistration source="inquiry" />
       <CsWorkbench
         tickets={result.tickets.map(serializeTicket)}
         stats={result.stats}

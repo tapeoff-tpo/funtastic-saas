@@ -1,0 +1,35 @@
+'use client'
+
+import { useState } from 'react'
+import { useRouter } from 'next/navigation'
+
+export function ManualRegistration({ source }: { source: 'inquiry' | 'claim' }) {
+  const [open, setOpen] = useState(false)
+  const [error, setError] = useState('')
+  const [pending, setPending] = useState(false)
+  const router = useRouter()
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setPending(true); setError('')
+    const form = event.currentTarget
+    try {
+      const response = await fetch('/api/cs/manual', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...Object.fromEntries(new FormData(form)), source }) })
+      const data = await response.json()
+      if (!response.ok) { setError(data.error ?? '등록에 실패했습니다.'); return }
+      form.reset(); setOpen(false); router.refresh()
+    } catch { setError('등록에 실패했습니다. 다시 시도해주세요.') } finally { setPending(false) }
+  }
+  return <div className="rounded border p-3 text-sm">
+    <button type="button" onClick={() => setOpen(!open)} className="font-medium text-blue-700">{open ? '닫기' : '수기 등록'}</button>
+    {open && <form onSubmit={submit} className="mt-3 grid gap-2 md:grid-cols-2">
+      <label>판매처<input name="marketplaceId" required maxLength={50} className="block w-full rounded border p-2" /></label>
+      <label>원본번호<input name="referenceId" required maxLength={200} className="block w-full rounded border p-2" /></label>
+      <label>주문번호<input name="orderNumber" required maxLength={255} className="block w-full rounded border p-2" /></label>
+      <label>유형<select name="type" className="block w-full rounded border p-2">{(source === 'claim' ? [['cancel','취소'],['exchange','교환'],['return','반품']] : [['product','상품문의'],['callcenter','고객문의'],['online','온라인문의']]).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+      <label>상태<select name="status" className="block w-full rounded border p-2">{(source === 'claim' ? [['requested','접수'],['processing','처리중'],['completed','완료'],['rejected','반려'],['withdrawn','철회']] : [['requested','미답변'],['completed','답변완료']]).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+      <label className="md:col-span-2">원문<textarea name="originalText" required className="block w-full rounded border p-2" /></label>
+      {error && <p role="alert" className="text-red-600">{error}</p>}
+      <button disabled={pending} className="rounded bg-blue-600 p-2 text-white disabled:opacity-50">{pending ? '등록 중...' : '등록'}</button>
+    </form>}
+  </div>
+}

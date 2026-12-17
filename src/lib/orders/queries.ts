@@ -1209,6 +1209,7 @@ export async function getOrders(filters: OrderFilters = {}) {
   }
   const claimByOrderId = new Map<string, ClaimSummary>()
   for (const claim of claimRows) {
+    if (!claim.orderId) continue
     if (INACTIVE_CLAIM_STATUSES.includes(claim.claimStatus as (typeof INACTIVE_CLAIM_STATUSES)[number])) {
       continue
     }

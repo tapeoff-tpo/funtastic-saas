@@ -141,11 +141,10 @@ export async function PATCH(
         orderStatus: orders.status,
       })
       .from(claims)
-      .innerJoin(orders, eq(orders.id, claims.orderId))
+      .leftJoin(orders, eq(orders.id, claims.orderId))
       .where(and(
         eq(claims.id, id),
         eq(claims.userId, workspaceUserId),
-        eq(orders.userId, workspaceUserId),
       ))
       .limit(1)
 
@@ -153,7 +152,7 @@ export async function PATCH(
       return NextResponse.json({ error: '클레임을 찾을 수 없습니다.' }, { status: 404 })
     }
 
-    if (claim.claimType === 'cancel' && claim.orderStatus !== 'cancelled') {
+    if (claim.orderId && claim.orderStatus && claim.claimType === 'cancel' && claim.orderStatus !== 'cancelled') {
       if (!isValidTransition(claim.orderStatus, 'cancelled')) {
         return NextResponse.json({ error: '이 주문은 취소로 변경할 수 없는 상태입니다.' }, { status: 400 })
       }
@@ -187,7 +186,7 @@ export async function PATCH(
     return NextResponse.json({ error: '클레임을 찾을 수 없습니다.' }, { status: 404 })
   }
 
-  if (body.claimStatus === 'rejected' || body.claimStatus === 'withdrawn') {
+  if (updated[0].orderId && (body.claimStatus === 'rejected' || body.claimStatus === 'withdrawn')) {
     await db
       .update(orders)
       .set({ marketplaceStatus: null, updatedAt: new Date() })

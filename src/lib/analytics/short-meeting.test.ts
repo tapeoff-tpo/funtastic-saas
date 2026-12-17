@@ -248,6 +248,7 @@ describe('short meeting purchases', () => {
       chinaShipmentDate: null,
       chinaOrderDate: '2026-10-12',
       chinaOrderStatus: '검수',
+      stageQuantity: null,
     })
   })
 
@@ -279,7 +280,20 @@ describe('short meeting purchases', () => {
       { sku: 'A', status: 'completed', requestDate: null, outboundExpectedDate: '2026-11-05', rawData: {} },
       { sku: 'B', status: 'china_arrived', requestDate: null, outboundExpectedDate: '2026-10-30', rawData: {} },
     ], '2026-11-30')
-    expect(rows.get('A')).toEqual({ chinaShipmentDate: '2026-11-05, 2026-11-01', chinaOrderDate: null, chinaOrderStatus: null })
+    expect(rows.get('A')).toEqual({ chinaShipmentDate: '2026-11-05, 2026-11-01', chinaOrderDate: null, chinaOrderStatus: null, stageQuantity: null })
     expect(rows.get('B')).toBeUndefined()
+  })
+
+  it('uses purchase, received and latest outbound quantities for their respective stages', () => {
+    const rows = summarizeMeetingPurchases([
+      { sku: 'A', status: 'purchase_completed', requestDate: null, outboundExpectedDate: '2026-11-14', rawData: {}, requestedQuantity: 50, actualPurchaseQuantity: 40 },
+      { sku: 'B', status: 'china_arrived', requestDate: null, outboundExpectedDate: '2026-11-14', rawData: {}, requestedQuantity: 50, actualPurchaseQuantity: 40, chinaReceivedQuantity: 35 },
+      { sku: 'C', status: 'completed', requestDate: null, outboundExpectedDate: '2026-11-15', rawData: { outboundCompletedQuantity: 12 }, requestedQuantity: 50 },
+      { sku: 'C', status: 'completed', requestDate: null, outboundExpectedDate: '2026-11-15', rawData: { outboundCompletedQuantity: 8 }, requestedQuantity: 50 },
+      { sku: 'C', status: 'completed', requestDate: null, outboundExpectedDate: '2026-11-14', rawData: { outboundCompletedQuantity: 99 }, requestedQuantity: 50 },
+    ], '2026-11-17')
+    expect(rows.get('A')?.stageQuantity).toBe(40)
+    expect(rows.get('B')?.stageQuantity).toBe(35)
+    expect(rows.get('C')?.stageQuantity).toBe(20)
   })
 })

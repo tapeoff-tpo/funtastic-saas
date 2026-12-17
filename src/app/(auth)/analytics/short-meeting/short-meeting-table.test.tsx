@@ -68,7 +68,7 @@ describe('ShortMeetingTable', () => {
   })
 
   it('rounds displayed quantities to whole units, including negative values, without changing source values', () => {
-    const data = [{ ...rows[0], todayOutbound: 2.49, currentStock: 13.5, stockAfterOutbound: -1.5, averageDailyOutbound: 45.5, monthOutbound: 12.4, chinaStock: -0.2 }]
+    const data = [{ ...rows[0], todayOutbound: 2.49, currentStock: 13.5, stockAfterOutbound: -1.5, averageDailyOutbound: 45.5, monthOutbound: 12.4, stageQuantity: -0.2 }]
     render(<ShortMeetingTable rows={data} sheetStatus="available" />)
     const row = within(screen.getByRole('table')).getByText('A-01').closest('tr')!
     const cells = within(row).getAllByRole('cell')
@@ -116,13 +116,13 @@ describe('ShortMeetingTable', () => {
 
   it('sorts numeric values in both directions and places missing values last', () => {
     const moreRows: ShortMeetingRow[] = [
-      { ...rows[0], sku: 'A-01', chinaStock: 10 },
-      { ...rows[1], sku: 'B-02', chinaStock: 2 },
-      { ...rows[0], sku: 'C-03', chinaStock: null },
+      { ...rows[0], sku: 'A-01', stageQuantity: 10 },
+      { ...rows[1], sku: 'B-02', stageQuantity: 2 },
+      { ...rows[0], sku: 'C-03', stageQuantity: null },
     ]
     render(<ShortMeetingTable rows={moreRows} sheetStatus="available" />)
     const order = () => within(screen.getByRole('table')).getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell')[0].textContent)
-    const button = screen.getByRole('button', { name: '중국재고' })
+    const button = screen.getByRole('button', { name: '수량' })
     fireEvent.click(button)
     expect(order()).toEqual(['B-02', 'A-01', 'C-03'])
     expect(button.closest('th')).toHaveAttribute('aria-sort', 'ascending')

@@ -24,6 +24,7 @@ export interface ShortMeetingRow {
   stockStatus: 'out' | 'risk' | 'normal'
   outOfStock: string | null
   chinaStock: number | null
+  stageQuantity?: number | null
   chinaShipmentDate: string | null
   chinaOrderDate: string | null
   chinaOrderStatus: string | null
@@ -142,12 +143,15 @@ export async function buildShortMeetingSnapshot(userId: string, meetingDate: str
       status: purchaseRequestItems.status,
       requestDate: purchaseRequestItems.requestDate,
       outboundExpectedDate: purchaseRequestItems.outboundExpectedDate,
+      requestedQuantity: purchaseRequestItems.requestedQuantity,
+      actualPurchaseQuantity: purchaseRequestItems.actualPurchaseQuantity,
+      chinaReceivedQuantity: purchaseRequestItems.chinaReceivedQuantity,
       rawData: purchaseRequestItems.rawData,
       createdAt: purchaseRequestItems.createdAt,
     }).from(purchaseRequestItems).where(and(
       eq(purchaseRequestItems.userId, userId),
       inArray(purchaseRequestItems.sku, skus),
-      inArray(purchaseRequestItems.status, ['purchased', 'purchase_completed', 'inspecting', 'china_arrived', 'completed']),
+      inArray(purchaseRequestItems.status, ['purchased', 'purchase_completed', 'inspecting', 'china_arrived', 'outbound_requested', 'completed']),
     )),
     stockListPromise,
   ])
@@ -255,17 +259,21 @@ type MeetingPurchase = {
   outboundExpectedDate: string | null
   rawData: Record<string, unknown>
   createdAt?: Date | string
+  requestedQuantity?: number | null
+  actualPurchaseQuantity?: number | null
+  chinaReceivedQuantity?: number | null
 }
 
 type MeetingPurchaseSummary = {
   chinaShipmentDate: string | null
   chinaOrderDate: string | null
   chinaOrderStatus: string | null
+  stageQuantity: number | null
 }
 
 /** An unknown purchase date is retained: it is not demonstrably older than one month. */
 export function summarizeMeetingPurchases(rows: MeetingPurchase[], today: string): Map<string, MeetingPurchaseSummary> {
-  const groups = new Map<string, { shipmentDates: Set<string>; latestOrder: { date: string | null; row: MeetingPurchase } | null }>()
+  const groups = new Map<string, { shipmentDates: Set<string>; shipments: MeetingPurchase[]; latestOrder: { date: string | null; row: MeetingPurchase } | null }>()
   const cutoff = previousCalendarMonth(today)
   for (const row of rows) {
     const rawPurchaseDate = row.rawData?.purchaseDate
@@ -277,9 +285,9 @@ export function summarizeMeetingPurchases(rows: MeetingPurchase[], today: string
           ? row.outboundExpectedDate : null
     )
     if (row.status !== 'completed' && purchaseDate && purchaseDate <= cutoff) continue
-    const group = groups.get(row.sku) ?? { shipmentDates: new Set<string>(), latestOrder: null }
+    const group = groups.get(row.sku) ?? { shipmentDates: new Set<string>(), shipments: [], latestOrder: null }
     if (row.status === 'completed') {
-      if (row.outboundExpectedDate) group.shipmentDates.add(row.outboundExpectedDate)
+      if (row.outboundExpectedDate) { group.shipmentDates.add(row.outboundExpectedDate); group.shipments.push(row) }
     } else {
       const date = purchaseDate ?? (row.status === 'purchased' ? row.requestDate : null)
       const candidate = { date, row }
@@ -291,7 +299,22 @@ export function summarizeMeetingPurchases(rows: MeetingPurchase[], today: string
     chinaShipmentDate: Array.from(group.shipmentDates).sort().reverse().join(', ') || null,
     chinaOrderDate: group.latestOrder?.date ?? null,
     chinaOrderStatus: group.latestOrder ? PURCHASE_REQUEST_STATUS_LABELS[group.latestOrder.row.status] : null,
+    stageQuantity: meetingStageQuantity(group),
   }]))
+}
+
+function meetingStageQuantity(group: { shipmentDates: Set<string>; shipments: MeetingPurchase[]; latestOrder: { row: MeetingPurchase } | null }): number | null {
+  const latestDate = [...group.shipmentDates].sort().at(-1)
+  if (latestDate) {
+    const values = group.shipments.filter((row) => row.outboundExpectedDate === latestDate).map((row) => {
+      const value = row.rawData?.outboundCompletedQuantity
+      return value == null || value === '' ? row.chinaReceivedQuantity ?? row.actualPurchaseQuantity ?? row.requestedQuantity : Number(value)
+    })
+    return values.some((value) => value == null || !Number.isFinite(value)) ? null : values.reduce<number>((sum, value) => sum + Number(value), 0)
+  }
+  const row = group.latestOrder?.row
+  if (!row) return null
+  return row.status === 'china_arrived' ? row.chinaReceivedQuantity ?? row.actualPurchaseQuantity ?? row.requestedQuantity ?? null : row.actualPurchaseQuantity ?? row.requestedQuantity ?? null
 }
 
 /** Explicit business dates take priority; creation time and ID break ties deterministically. */
@@ -348,6 +371,7 @@ function toShortMeetingRow(row: ShortMeetingQueryRow, data: {
     stockStatus,
     outOfStock: null,
     chinaStock: data.chinaStock,
+    stageQuantity: data.purchase?.stageQuantity ?? null,
     chinaShipmentDate: data.purchase?.chinaShipmentDate ?? null,
     chinaOrderDate: data.purchase?.chinaOrderDate ?? null,
     chinaOrderStatus: data.purchase?.chinaOrderStatus ?? null,

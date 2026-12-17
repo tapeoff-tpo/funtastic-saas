@@ -13,8 +13,9 @@ import { ensurePurchaseFundDebitBackfill, voidUnpurchasedFundDebit } from '@/lib
 const path = '/purchasing/payment-flow'
 const amount = z.coerce.number().finite().min(0).max(1_000_000_000)
 const schema = z.object({
-  kind: z.enum(['opening', 'advance', 'remittance', 'direct_deposit']),
+  kind: z.enum(['opening', 'advance', 'remittance', 'direct_deposit', 'other']),
   amount,
+  direction: z.enum(['credit', 'debit']).optional(),
   openingDebt: amount.optional(),
   openingAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/).optional(),
   eventId: z.string().uuid(),
@@ -67,6 +68,7 @@ export async function saveSsjFundEvent(_state: ActionState, form: FormData): Pro
   if (!user) return { error: '로그인이 필요해요.' }
   const parsed = schema.safeParse({
     kind: form.get('kind'), amount: form.get('amount'), openingDebt: form.get('openingDebt') ?? undefined,
+    direction: form.get('direction') ?? undefined,
     openingAt: form.get('openingAt') ?? undefined, eventId: form.get('eventId'), memo: form.get('memo') ?? '',
   })
   if (!parsed.success || !String(form.get('amount') ?? '').trim()) return { error: '금액과 기준 시각을 확인해 주세요.' }
@@ -77,6 +79,9 @@ export async function saveSsjFundEvent(_state: ActionState, form: FormData): Pro
     if (!value.openingAt || !String(form.get('openingDebt') ?? '').trim()
       || !Number.isFinite(Date.parse(value.openingAt + '+09:00'))
       || Date.parse(value.openingAt + '+09:00') > Date.now()) return { error: '마감 시각과 미상환 선충전금을 확인해 주세요.' }
+  } else if (value.kind === 'other') {
+    if (!value.direction || value.amount < 0.01) return { error: '입금·차감 구분과 금액을 확인해 주세요.' }
+    if (!value.memo) return { error: '기타 거래 내용을 메모에 입력해 주세요.' }
   } else if (value.amount < 0.01) return { error: '금액을 확인해 주세요.' }
 
   try {
@@ -93,7 +98,8 @@ export async function saveSsjFundEvent(_state: ActionState, form: FormData): Pro
     }
     await addSsjFundEvent({
       userId: await getWorkspaceUserId(user.id), actorId: user.id, eventId: value.eventId,
-      amount: value.amount, kind: value.kind === 'direct_deposit' ? 'remittance' : value.kind, memo: value.memo || null,
+      amount: value.kind === 'other' && value.direction === 'debit' ? -value.amount : value.amount,
+      kind: value.kind === 'direct_deposit' ? 'remittance' : value.kind, memo: value.memo || null,
       openingAt: value.kind === 'opening' ? value.openingAt + '+09:00' : undefined,
       openingDebt: value.openingDebt,
       remittance,

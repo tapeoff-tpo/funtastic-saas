@@ -4,7 +4,7 @@ import { calculatePurchaseCosts } from './purchase-costs'
 import { calculateSsjDirectDeposit, calculateSsjRemittance, splitSsjDirectDeposit, type SsjDepositConversion } from './ssj-remittance'
 
 type Executor = Pick<typeof db, 'execute'>
-type Kind = 'opening' | 'advance' | 'remittance'
+type Kind = 'opening' | 'advance' | 'remittance' | 'other'
 type EventRow = {
   event_id: string
   kind: Kind
@@ -141,7 +141,7 @@ export async function getSsjFundData(userId: string, options: { useEcount?: bool
     directGrossCents?: number; directFeeCents?: number
   }>()
   for (const event of events) {
-    if (event.kind === 'opening') continue
+    if (event.kind === 'opening' || event.kind === 'other') continue
     const month = dayInKorea(event.occurred_at).slice(0, 7)
     const funding = fundingByMonth.get(month) ?? { month, remittanceKrw: 0, unknownRemittanceKrw: 0, advanceCents: 0 }
     const conversion = event.remittance_conversion

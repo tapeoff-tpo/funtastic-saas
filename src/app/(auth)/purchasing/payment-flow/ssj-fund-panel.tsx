@@ -159,6 +159,7 @@ function EventForm({ referenceRate, opening = false, unavailable = false, outsta
   }, {})
   const eventId = useRef<HTMLInputElement>(null)
   const isDirectDeposit = !opening && kind === 'direct_deposit'
+  const isOther = !opening && kind === 'other'
   const isRemittance = !opening && (kind === 'remittance' || isDirectDeposit)
   const appliedRate = calculateAppliedPurchaseExchangeRateKrw(referenceRate)
   const conversion = isRemittance && remittanceAmount !== '' && feePercent !== ''
@@ -178,8 +179,9 @@ function EventForm({ referenceRate, opening = false, unavailable = false, outsta
           <label className="block text-sm">거래 유형
             <select className={inputClass} name="kind" value={kind} onChange={(event) => setKind(event.target.value)}>
               <option value="advance">SSJ 선충전</option>
-              <option value="remittance">우리 회사 입금</option>
               <option value="direct_deposit">SSJ 정상입금</option>
+              <option value="remittance">우리 회사 입금</option>
+              <option value="other">기타</option>
             </select>
           </label>
         ) : (
@@ -193,7 +195,19 @@ function EventForm({ referenceRate, opening = false, unavailable = false, outsta
             </label>
           </>
         )}
-        {isRemittance ? (
+        {isOther ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-sm">계정 잔액 반영
+              <select name="direction" className={inputClass} defaultValue="credit">
+                <option value="credit">입금</option>
+                <option value="debit">차감</option>
+              </select>
+            </label>
+            <label className="block text-sm">금액 (元)
+              <input type="number" name="amount" min="0.01" max="1000000000" step="0.01" className={inputClass} required />
+            </label>
+          </div>
+        ) : isRemittance ? (
           <>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block text-sm">{isDirectDeposit ? 'SSJ 입금액 (元)' : '우리 회사 입금액 (원)'}
@@ -221,8 +235,8 @@ function EventForm({ referenceRate, opening = false, unavailable = false, outsta
             <input type="number" name="amount" min={opening ? '0' : '0.01'} step="0.01" className={inputClass} required />
           </label>
         )}
-        <label className="block text-sm">메모 (선택)
-          <textarea name="memo" rows={2} maxLength={500} className={inputClass} />
+        <label className="block text-sm">{isOther ? '메모' : '메모 (선택)'}
+          <textarea name="memo" required={isOther} rows={2} maxLength={500} className={inputClass} />
         </label>
         {state.error && <p role="alert" className="text-sm text-destructive">{state.error}</p>}
         {state.saved && !state.error && <p role="status" className="text-sm text-muted-foreground">거래를 등록했어요.</p>}
@@ -428,7 +442,7 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
                     <td className="py-2">{dateTime.format(new Date(event.occurredAt))}</td>
                     <td>{event.remittanceConversion
                       ? 'currency' in event.remittanceConversion ? 'SSJ 정상입금' : '우리 회사 입금'
-                      : ({ opening: '기초 정산', advance: 'SSJ 선충전', remittance: '우리 회사 송금' })[event.kind]}</td>
+                      : ({ opening: '기초 정산', advance: 'SSJ 선충전', remittance: '우리 회사 송금', other: '기타' })[event.kind]}</td>
                     <td className="whitespace-nowrap px-3 text-right tabular-nums">
                       {yuan(event.accountCents)}
                       {event.remittanceConversion && <span className="block text-xs text-muted-foreground">

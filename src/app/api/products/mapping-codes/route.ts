@@ -231,12 +231,12 @@ export async function GET(req: NextRequest) {
       createdAt: mappingCodes.createdAt,
       updatedAt: mappingCodes.updatedAt,
       sourcesCount: sql<number>`(
-        SELECT COUNT(*)::int FROM ${mappingSources}
-        WHERE ${mappingSources.mappingCodeId} = ${mappingCodes.id}
+        SELECT COUNT(*)::int FROM mapping_sources ms
+        WHERE ms.mapping_code_id = mapping_codes.id
       )`,
       componentsCount: sql<number>`(
-        SELECT COUNT(*)::int FROM ${mappingComponents}
-        WHERE ${mappingComponents.mappingCodeId} = ${mappingCodes.id}
+        SELECT COUNT(*)::int FROM mapping_components mcp
+        WHERE mcp.mapping_code_id = mapping_codes.id
       )`,
       sources: sql<Array<{
         marketplaceId: string
@@ -248,23 +248,23 @@ export async function GET(req: NextRequest) {
         createdAt: Date | null
       }>>`COALESCE((
         SELECT jsonb_agg(jsonb_build_object(
-          'marketplaceId', ${mappingSources.marketplaceId},
+          'marketplaceId', ms.marketplace_id,
           'marketplaceName', COALESCE((
             SELECT mcx.display_name
             FROM marketplace_connections mcx
-            WHERE mcx.user_id = ${mappingSources.userId}
-              AND mcx.marketplace_id = ${mappingSources.marketplaceId}
+            WHERE mcx.user_id = ms.user_id
+              AND mcx.marketplace_id = ms.marketplace_id
             ORDER BY mcx.updated_at DESC
             LIMIT 1
-          ), ${mappingSources.marketplaceId}),
-          'marketplaceProductId', ${mappingSources.marketplaceProductId},
-          'marketplaceOptionId', ${mappingSources.marketplaceOptionId},
-          'productNameSnapshot', ${mappingSources.productNameSnapshot},
-          'optionNameSnapshot', ${mappingSources.optionNameSnapshot},
-          'createdAt', ${mappingSources.createdAt}
-        ) ORDER BY ${mappingSources.marketplaceId}, ${mappingSources.marketplaceProductId}, ${mappingSources.marketplaceOptionId})
-        FROM ${mappingSources}
-        WHERE ${mappingSources.mappingCodeId} = ${mappingCodes.id}
+          ), ms.marketplace_id),
+          'marketplaceProductId', ms.marketplace_product_id,
+          'marketplaceOptionId', ms.marketplace_option_id,
+          'productNameSnapshot', ms.product_name_snapshot,
+          'optionNameSnapshot', ms.option_name_snapshot,
+          'createdAt', ms.created_at
+        ) ORDER BY ms.marketplace_id, ms.marketplace_product_id, ms.marketplace_option_id)
+        FROM mapping_sources ms
+        WHERE ms.mapping_code_id = mapping_codes.id
       ), '[]'::jsonb)`,
       components: sql<Array<{
         sku: string
@@ -273,23 +273,23 @@ export async function GET(req: NextRequest) {
         optionName: string | null
       }>>`COALESCE((
         SELECT jsonb_agg(jsonb_build_object(
-          'sku', ${mappingComponents.sku},
-          'quantity', ${mappingComponents.quantity},
+          'sku', mcp.sku,
+          'quantity', mcp.quantity,
           'productName', (
             SELECT MAX(i.product_name)
             FROM inventory i
-            WHERE i.user_id = mapping_components.user_id
-              AND i.sku = mapping_components.sku
+            WHERE i.user_id = mcp.user_id
+              AND i.sku = mcp.sku
           ),
           'optionName', (
             SELECT MAX(i.option_name)
             FROM inventory i
-            WHERE i.user_id = mapping_components.user_id
-              AND i.sku = mapping_components.sku
+            WHERE i.user_id = mcp.user_id
+              AND i.sku = mcp.sku
           )
-        ) ORDER BY ${mappingComponents.sku})
-        FROM ${mappingComponents}
-        WHERE ${mappingComponents.mappingCodeId} = ${mappingCodes.id}
+        ) ORDER BY mcp.sku)
+        FROM mapping_components mcp
+        WHERE mcp.mapping_code_id = mapping_codes.id
       ), '[]'::jsonb)`,
     })
     .from(mappingCodes)

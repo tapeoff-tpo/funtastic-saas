@@ -14,7 +14,7 @@ export const MARKETPLACE_LABELS: Record<string, string> = {
   'hyundai-hmall': '현대홈쇼핑', 'gs-shop': 'GS샵', esm: 'ESM',
   always: '올웨이즈', zigzag: '지그재그', 'toss-shopping': '토스쇼핑',
   ownerclan: '오너클랜', onchannel: '온채널', '10x10': '텐바이텐',
-  funtastic: '펀타스틱',
+  funtastic: '펀타스틱', 'funtastic-b2b': '펀타스틱B2B',
 }
 export const marketLabel = (id: string) => MARKETPLACE_LABELS[id] ?? id
 const EXACT_OPTION_ID = '__exact__'
@@ -963,6 +963,9 @@ export function EditDialog({ state, onChange, onClose, onSave, saving }: DialogP
                       className="rounded border px-1.5 py-1 text-xs"
                     >
                       <option value="">마켓</option>
+                      {s.marketplaceId && !MARKETPLACE_LABELS[s.marketplaceId] && (
+                        <option value={s.marketplaceId}>{s.marketplaceId}</option>
+                      )}
                       {Object.entries(MARKETPLACE_LABELS).map(([id, label]) => (
                         <option key={id} value={id}>{label}</option>
                       ))}

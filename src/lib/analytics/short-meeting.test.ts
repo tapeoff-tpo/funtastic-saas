@@ -71,7 +71,7 @@ describe('short meeting data assembly', () => {
       sku: 'A', todayOutbound: 4, currentStock: 10, stockAfterOutbound: 6,
       averageDailyOutbound: 30, monthOutbound: 17, stockStatus: 'risk',
       outOfStock: '일시품절', chinaStock: 13, chinaShipmentDate: '2026-11-08',
-      chinaOrderDate: '2026-11-05', chinaOrderStatus: '검수', location: 'A-1',
+      chinaOrderDate: '2026-11-05', chinaOrderStatus: '중국출고완료', location: 'A-1',
     })
     expect(data.rows[0]).toMatchObject({
       sku: 'B', stockAfterOutbound: -1, stockStatus: 'out', outOfStock: null,
@@ -94,7 +94,7 @@ describe('short meeting data assembly', () => {
     const unavailable = await getShortMeetingData('workspace-owner')
     expect(unavailable.sheetStatus).toBe('unavailable')
     expect(unavailable.rows.every((row) => row.outOfStock === null)).toBe(true)
-    expect(unavailable.rows.find((row) => row.sku === 'A')).toMatchObject({ chinaStock: 13, monthOutbound: 17, chinaOrderStatus: '검수' })
+    expect(unavailable.rows.find((row) => row.sku === 'A')).toMatchObject({ chinaStock: 13, monthOutbound: 17, chinaOrderStatus: '중국출고완료' })
   })
 
   it('does not fall back to unrelated SaaS orders when no file was applied for the selected date', async () => {
@@ -118,7 +118,7 @@ describe('short meeting data assembly', () => {
     expect(mocks.latestUpload).toHaveBeenLastCalledWith('workspace-owner', '2026-11-11', { round: 1 })
   })
 
-  it('uses the saved snapshot for each round without re-reading present stock, purchases, or sheet', async () => {
+  it('keeps saved stock while refreshing purchase details for each round', async () => {
     const snapshot = {
       rows: [{ sku: 'A', productName: '상품', optionName: '단품', todayOutbound: 4, currentStock: 12, stockAfterOutbound: 8, averageDailyOutbound: 30, monthOutbound: 7, stockStatus: 'normal', outOfStock: '품절', chinaStock: 5, chinaShipmentDate: null, chinaOrderDate: null, chinaOrderStatus: null, location: '-' }],
       sheetStatus: 'available', summary: { productCount: 1, todayOutbound: 4, outOfStockCount: 0, riskCount: 0 }, capturedAt: '2026-11-11T01:00:00.000Z',
@@ -126,7 +126,7 @@ describe('short meeting data assembly', () => {
     mocks.latestUpload.mockResolvedValueOnce({ fileName: 'morning.xlsx', rowCount: 1, appliedAt: '2026-11-11 01:00:00+00', rawAvailable: true, items: [], snapshot })
     const data = await getShortMeetingData('workspace-owner', '2026-11-11', '1')
     expect(mocks.latestUpload).toHaveBeenCalledWith('workspace-owner', '2026-11-11', { round: 1 })
-    expect(data).toMatchObject({ rows: snapshot.rows, sheetStatus: 'available', snapshotStatus: 'captured', snapshotAt: snapshot.capturedAt })
+    expect(data).toMatchObject({ rows: [{ ...snapshot.rows[0], chinaShipmentDate: '2026-11-08', chinaOrderStatus: '중국출고완료', chinaOrderDate: '2026-11-05' }], sheetStatus: 'available', snapshotStatus: 'captured', snapshotAt: snapshot.capturedAt })
     expect(mocks.execute).not.toHaveBeenCalled()
     expect(mocks.stockList).not.toHaveBeenCalled()
     expect(mocks.chinaInventory).not.toHaveBeenCalled()
@@ -280,7 +280,7 @@ describe('short meeting purchases', () => {
       { sku: 'A', status: 'completed', requestDate: null, outboundExpectedDate: '2026-11-05', rawData: {} },
       { sku: 'B', status: 'china_arrived', requestDate: null, outboundExpectedDate: '2026-10-30', rawData: {} },
     ], '2026-11-30')
-    expect(rows.get('A')).toEqual({ chinaShipmentDate: '2026-11-05, 2026-11-01', chinaOrderDate: null, chinaOrderStatus: null, stageQuantity: null })
+    expect(rows.get('A')).toEqual({ chinaShipmentDate: '2026-11-05, 2026-11-01', chinaOrderDate: null, chinaOrderStatus: '중국출고완료', stageQuantity: null })
     expect(rows.get('B')).toBeUndefined()
   })
 

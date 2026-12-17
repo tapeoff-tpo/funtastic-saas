@@ -67,8 +67,12 @@ export async function getShortMeetingData(userId: string, meetingDate = todayInS
   })
   if (!upload) return emptyShortMeetingData(meetingDate)
   const snapshot = upload.snapshot ?? await buildShortMeetingSnapshot(userId, meetingDate, upload.items)
+  const rows = upload.snapshot && snapshot.rows.length > 0
+    ? await refreshMeetingPurchaseDetails(userId, snapshot.rows)
+    : snapshot.rows
   return {
     ...snapshot,
+    rows,
     meetingDate,
     snapshotStatus: upload.snapshot ? 'captured' : 'live-legacy',
     snapshotAt: upload.snapshot?.capturedAt ?? null,
@@ -137,22 +141,7 @@ export async function buildShortMeetingSnapshot(userId: string, meetingDate: str
   const [outgoingBySku, chinaInventory, purchases, stockList] = await Promise.all([
     getSkuOutgoingMetrics(userId, skus, new Date(`${meetingDate}T12:00:00+09:00`)),
     getShortMeetingChinaInventory(userId),
-    db.select({
-      id: purchaseRequestItems.id,
-      sku: purchaseRequestItems.sku,
-      status: purchaseRequestItems.status,
-      requestDate: purchaseRequestItems.requestDate,
-      outboundExpectedDate: purchaseRequestItems.outboundExpectedDate,
-      requestedQuantity: purchaseRequestItems.requestedQuantity,
-      actualPurchaseQuantity: purchaseRequestItems.actualPurchaseQuantity,
-      chinaReceivedQuantity: purchaseRequestItems.chinaReceivedQuantity,
-      rawData: purchaseRequestItems.rawData,
-      createdAt: purchaseRequestItems.createdAt,
-    }).from(purchaseRequestItems).where(and(
-      eq(purchaseRequestItems.userId, userId),
-      inArray(purchaseRequestItems.sku, skus),
-      inArray(purchaseRequestItems.status, ['purchased', 'purchase_completed', 'inspecting', 'china_arrived', 'outbound_requested', 'completed']),
-    )),
+    loadMeetingPurchases(userId, skus),
     stockListPromise,
   ])
   const chinaStockBySku = new Map<string, number>()
@@ -186,6 +175,33 @@ export async function buildShortMeetingSnapshot(userId: string, meetingDate: str
 }
 
 export const getCachedShortMeetingData = getShortMeetingData
+
+async function loadMeetingPurchases(userId: string, skus: string[]) {
+  return db.select({
+    id: purchaseRequestItems.id,
+    sku: purchaseRequestItems.sku,
+    status: purchaseRequestItems.status,
+    requestDate: purchaseRequestItems.requestDate,
+    outboundExpectedDate: purchaseRequestItems.outboundExpectedDate,
+    requestedQuantity: purchaseRequestItems.requestedQuantity,
+    actualPurchaseQuantity: purchaseRequestItems.actualPurchaseQuantity,
+    chinaReceivedQuantity: purchaseRequestItems.chinaReceivedQuantity,
+    rawData: purchaseRequestItems.rawData,
+    createdAt: purchaseRequestItems.createdAt,
+  }).from(purchaseRequestItems).where(and(
+    eq(purchaseRequestItems.userId, userId),
+    inArray(purchaseRequestItems.sku, skus),
+    inArray(purchaseRequestItems.status, ['purchased', 'purchase_completed', 'inspecting', 'china_arrived', 'outbound_requested', 'completed']),
+  ))
+}
+
+async function refreshMeetingPurchaseDetails(userId: string, rows: ShortMeetingRow[]): Promise<ShortMeetingRow[]> {
+  const purchases = summarizeMeetingPurchases(await loadMeetingPurchases(userId, rows.map((row) => row.sku)), seoulToday())
+  return rows.map((row) => {
+    const purchase = purchases.get(row.sku)
+    return { ...row, stageQuantity: purchase?.stageQuantity ?? null, chinaShipmentDate: purchase?.chinaShipmentDate ?? null, chinaOrderDate: purchase?.chinaOrderDate ?? null, chinaOrderStatus: purchase?.chinaOrderStatus ?? null }
+  })
+}
 
 export function emptyShortMeetingData(meetingDate = todayInSeoul()): ShortMeetingData {
   return {
@@ -298,7 +314,7 @@ export function summarizeMeetingPurchases(rows: MeetingPurchase[], today: string
   return new Map(Array.from(groups, ([sku, group]) => [sku, {
     chinaShipmentDate: Array.from(group.shipmentDates).sort().reverse().join(', ') || null,
     chinaOrderDate: group.latestOrder?.date ?? null,
-    chinaOrderStatus: group.latestOrder ? PURCHASE_REQUEST_STATUS_LABELS[group.latestOrder.row.status] : null,
+    chinaOrderStatus: group.shipmentDates.size > 0 ? PURCHASE_REQUEST_STATUS_LABELS.completed : group.latestOrder ? PURCHASE_REQUEST_STATUS_LABELS[group.latestOrder.row.status] : null,
     stageQuantity: meetingStageQuantity(group),
   }]))
 }

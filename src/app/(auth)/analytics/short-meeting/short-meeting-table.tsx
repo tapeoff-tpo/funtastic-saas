@@ -120,7 +120,7 @@ export function ShortMeetingTable({ rows, sheetStatus, totalDetails, onProductSe
               {totalDetails && <Td>{roundQuantity(row, 'firstQuantity')}</Td>}{totalDetails && <Td>{roundQuantity(row, 'secondQuantity')}</Td>}
               <Td>{incomplete ? '확인 필요' : formatQuantity(row.todayOutbound)}</Td><Td>{totalDetails && row.inventoryKnown === false ? '확인 필요' : formatQuantity(row.currentStock)}</Td><Td className={!incomplete && (!totalDetails || row.inventoryKnown !== false) && row.stockAfterOutbound <= 0 ? 'font-semibold text-red-600' : ''}>{incomplete || (totalDetails && row.inventoryKnown === false) ? '확인 필요' : <>{formatQuantity(row.stockAfterOutbound)}{needsAverageReview(row) && <span className="block text-xs font-medium text-amber-700">평균 확인 필요</span>}</>}</Td><Td>{formatQuantity(row.averageDailyOutbound)}</Td><Td>{formatQuantity(row.monthOutbound)}</Td>
               <td className="whitespace-pre-line break-words px-0.5 py-2 [overflow-wrap:anywhere] sm:px-1">{sheetStatus === 'unavailable' ? <span className="text-amber-700">확인 불가</span> : row.outOfStock ? <span className="font-medium text-red-700">{row.outOfStock}</span> : null}</td>
-              <Td>{row.stageQuantity == null ? '확인 필요' : formatQuantity(row.stageQuantity)}</Td>
+              <Td>{row.stageQuantity == null ? '-' : formatQuantity(row.stageQuantity)}</Td>
               <td className="whitespace-pre-line break-words px-0.5 py-2 [overflow-wrap:anywhere] sm:px-1">{row.chinaShipmentDate || '-'}</td><td className="whitespace-pre-line break-words px-0.5 py-2 [overflow-wrap:anywhere] sm:px-1">{row.chinaOrderStatus || '-'}</td><td className="whitespace-pre-line break-words px-0.5 py-2 [overflow-wrap:anywhere] sm:px-1">{row.chinaOrderDate || '-'}</td>
             </tr>
           ))}
@@ -167,7 +167,7 @@ export function ShortMeetingTable({ rows, sheetStatus, totalDetails, onProductSe
               <MobileField label="평균 출고수량 (월평균)">{formatQuantity(row.averageDailyOutbound)}</MobileField>
               <MobileField label="당월 출고수량">{formatQuantity(row.monthOutbound)}</MobileField>
               <MobileField label="품절리스트">{sheetStatus === 'unavailable' ? <span className="text-amber-700">확인 불가</span> : row.outOfStock ? <span className="font-medium text-red-700">{row.outOfStock}</span> : null}</MobileField>
-              <MobileField label="수량">{row.stageQuantity == null ? '확인 필요' : formatQuantity(row.stageQuantity)}</MobileField>
+              <MobileField label="수량">{row.stageQuantity == null ? '-' : formatQuantity(row.stageQuantity)}</MobileField>
               <MobileField label="중국출고날짜">{row.chinaShipmentDate || '-'}</MobileField>
               <MobileField label="발주 상태">{row.chinaOrderStatus || '-'}</MobileField>
               <MobileField label="발주날짜">{row.chinaOrderDate || '-'}</MobileField>

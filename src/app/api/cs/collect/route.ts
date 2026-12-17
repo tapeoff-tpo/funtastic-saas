@@ -35,10 +35,7 @@ export async function POST(request: NextRequest) {
   const lookbackDays = Number.isFinite(Number(body.lookbackDays))
     ? Math.min(Math.max(Math.floor(Number(body.lookbackDays)), 1), 14)
     : 7
-  if (body.scope !== 'claims') {
-    return NextResponse.json({ error: '문의 수집 기능은 종료되었습니다.' }, { status: 410 })
-  }
-  const scope = 'claims' as const
+  const scope = body.scope === 'claims' || body.scope === 'inquiries' ? body.scope : 'all'
   const method = body.method === 'api' || body.method === 'rpa' ? body.method : 'all'
 
   const conditions: SQL[] = [
@@ -75,7 +72,7 @@ export async function POST(request: NextRequest) {
 
   const lockResult = await createCollectionJobLogsWithLock(targets.map(({ conn, csMethod }) => ({
     jobType: csMethod === 'rpa'
-      ? 'scrape-claims'
+      ? (scope === 'inquiries' ? 'scrape-inquiries' : 'scrape-claims')
       : 'cs-collection',
     marketplaceId: conn.marketplaceId,
     connectionId: conn.id,
@@ -95,7 +92,7 @@ export async function POST(request: NextRequest) {
     const jobLogId = lockResult.jobLogIds[index]
     if (!jobLogId) continue
     if (target.csMethod === 'rpa') {
-      const rpaJobType = 'scrape-claims'
+      const rpaJobType = scope === 'inquiries' ? 'scrape-inquiries' : 'scrape-claims'
       await getMarketplaceScrapeQueue().add(
         `manual-cs-${target.conn.marketplaceId}-${Date.now()}`,
         {

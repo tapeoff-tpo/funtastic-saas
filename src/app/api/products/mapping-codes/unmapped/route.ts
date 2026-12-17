@@ -116,7 +116,9 @@ export async function GET() {
                 AND ${sourceProductMatches(sql`ms`)})
             )
         )
-    GROUP BY o.marketplace_id, ${mappingItemId}
+    -- Repeating the SQL fragment creates distinct parameters, so PostgreSQL
+    -- cannot recognize the SELECT expression as the same grouping expression.
+    GROUP BY 1, 2
     ORDER BY occurrences DESC
     LIMIT 500
   `)

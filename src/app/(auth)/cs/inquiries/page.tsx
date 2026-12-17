@@ -1,7 +1,6 @@
 import { ManualRegistration } from '@/components/cs/manual-registration'
 import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
-import { CsCollectPanel } from '@/components/cs/cs-collect-panel'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCsTickets, type CsFilters, type CsTicket } from '@/lib/cs/queries'
@@ -49,24 +48,6 @@ export default async function CsInquiriesPage({
 
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <CsCollectPanel
-          buttonLabel="API 문의 수집"
-          runningLabel="API 수집 중..."
-          scope="inquiries"
-          method="api"
-          lookbackDays={7}
-          compact
-        />
-        <CsCollectPanel
-          buttonLabel="RPA 문의 수집"
-          runningLabel="RPA 수집 중..."
-          scope="inquiries"
-          method="rpa"
-          lookbackDays={7}
-          compact
-        />
-      </div>
       <ManualRegistration source="inquiry" />
       <CsWorkbench
         tickets={result.tickets.map(serializeTicket)}

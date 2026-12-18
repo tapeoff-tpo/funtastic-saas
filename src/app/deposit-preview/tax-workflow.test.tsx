@@ -238,11 +238,14 @@ it('shows same-name candidates and uses a unique PIN to distinguish them', async
     await screen.findByText('입금 내역 2건을 불러왔습니다.')
     fireEvent.click(screen.getByRole('button', { name: '자동 매칭' }))
     expect(await screen.findByText('새봄상사 · 자동')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '후보 1건' }))
+    expect(screen.queryByText('새봄상사(01234)', { selector: 'td' })).not.toBeInTheDocument()
     const row = screen.getByText('새봄상사', { selector: 'td' }).closest('tr')!
     expect(within(row).getByText(/매칭 후보 2곳/)).toBeVisible()
     fireEvent.click(within(row).getByRole('button', { name: /사업자 B/ }))
     fireEvent.click(within(row).getByRole('button', { name: '매칭 저장' }))
     const { matches } = JSON.parse(localStorage.getItem(key) ?? '{}')
+    expect(screen.getByRole('button', { name: '후보 0건' })).toBeVisible()
     expect(matches['same-name']).toMatchObject({ customer: 'B', mode: '수동' })
     expect(matches['with-pin']).toMatchObject({ customer: 'A', mode: '자동' })
   } finally {

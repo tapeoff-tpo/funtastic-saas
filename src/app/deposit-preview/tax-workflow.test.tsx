@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest'
 import { TaxWorkflow } from './tax-workflow'
 import { defaultDepositPeriod } from '@/lib/purchasing/deposit-period'
 
-it('lists newest deposits on refresh and applies saved rules only after automatic matching is clicked', async () => {
+it('lists newest deposits on refresh and ignores previously saved payer-name rules', async () => {
   const workspaceId = 'refresh-test'
   const customers = [{ id: 'customer-1', name: '가온유통', businessNo: '' }]
   const refreshDepositsAction = vi.fn().mockResolvedValue({
@@ -30,10 +30,10 @@ it('lists newest deposits on refresh and applies saved rules only after automati
     expect(screen.queryAllByText('가온유통 · 자동')).toHaveLength(0)
     expect(JSON.parse(localStorage.getItem(storageKey) ?? '{}').matches).toEqual({})
     fireEvent.click(screen.getByRole('button', { name: '자동 매칭' }))
-    expect(await screen.findByText('자동 매칭 2건을 반영했습니다.')).toBeVisible()
+    expect(await screen.findByText(/거래처를 확정하지 못했습니다/)).toBeVisible()
     expect(refreshDepositsAction).toHaveBeenCalledTimes(1)
     expect(refreshDepositsAction).toHaveBeenCalledWith(defaultDepositPeriod())
-    expect(screen.getAllByText('가온유통 · 자동')).toHaveLength(2)
+    expect(screen.queryAllByText('가온유통 · 자동')).toHaveLength(0)
   } finally {
     localStorage.removeItem(storageKey)
   }
@@ -60,7 +60,7 @@ it('searches within the deposit row and saves only the chosen active customer', 
     expect(screen.queryByRole('button', { name: /가온상사/ })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /가온유통.*PIN 01234/ }))
     expect(localStorage.getItem(key)).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '매칭·규칙 저장' }))
+    fireEvent.click(screen.getByRole('button', { name: '매칭 저장' }))
     expect(await screen.findByText('가온유통 · 수동')).toBeVisible()
     expect(JSON.parse(localStorage.getItem(key) ?? '{}').matches['search-row'].customer).toBe('active')
   } finally {
@@ -213,6 +213,38 @@ it('matches exact active names or PINs without stored rules and holds conflictin
     expect(screen.getByText('901234')).toBeVisible()
     expect(screen.queryByText('정산01234')).not.toBeInTheDocument()
     expect(rules).toEqual({})
+  } finally {
+    localStorage.removeItem(key)
+    sessionStorage.removeItem(key + ':deposits:preview')
+  }
+})
+
+it('shows same-name candidates and uses a unique PIN to distinguish them', async () => {
+  const workspaceId = 'same-business-name'
+  const key = 'funtastic-tax-workflow-preview-v1:b2b:' + workspaceId
+  const refreshDepositsAction = vi.fn().mockResolvedValue({
+    status: 'ready',
+    deposits: [
+      { id: 'same-name', payer: '새봄상사', day: '2026-12-15 10:00:00', amount: 10000 },
+      { id: 'with-pin', payer: '새봄상사(01234)', day: '2026-12-15 11:00:00', amount: 20000 },
+    ],
+  })
+  try {
+    render(<TaxWorkflow workspaceId={workspaceId} refreshDepositsAction={refreshDepositsAction} customers={[
+      { id: 'A', name: '새봄상사', businessNo: '사업자 A', b2bPin: '01234' },
+      { id: 'B', name: '새봄상사', businessNo: '사업자 B', b2bPin: '05678' },
+    ]} />)
+    fireEvent.click(screen.getByRole('button', { name: '입금 내역 새로고침' }))
+    await screen.findByText('입금 내역 2건을 불러왔습니다.')
+    fireEvent.click(screen.getByRole('button', { name: '자동 매칭' }))
+    expect(await screen.findByText('새봄상사 · 자동')).toBeVisible()
+    const row = screen.getByText('새봄상사', { selector: 'td' }).closest('tr')!
+    expect(within(row).getByText(/매칭 후보 2곳/)).toBeVisible()
+    fireEvent.click(within(row).getByRole('button', { name: /사업자 B/ }))
+    fireEvent.click(within(row).getByRole('button', { name: '매칭 저장' }))
+    const { matches } = JSON.parse(localStorage.getItem(key) ?? '{}')
+    expect(matches['same-name']).toMatchObject({ customer: 'B', mode: '수동' })
+    expect(matches['with-pin']).toMatchObject({ customer: 'A', mode: '자동' })
   } finally {
     localStorage.removeItem(key)
     sessionStorage.removeItem(key + ':deposits:preview')

@@ -29,7 +29,6 @@ const action = 'rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground 
 const koreaTime = new Intl.DateTimeFormat('ko-KR', {
   dateStyle: 'short', timeStyle: 'medium', timeZone: 'Asia/Seoul',
 })
-const payerKey = (payer: string) => 'IBK:' + payer.trim().normalize('NFC')
 const companyNameKey = (name: string) => name.normalize('NFC').replace(/\s+/g, '').toLocaleLowerCase()
 
 type DepositSnapshot = { deposits: Deposit[]; checkedAt: string; period: DepositPeriod }
@@ -84,6 +83,24 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
   const state = snapshot ?? (source ? { ...saved, deposits: source.deposits } : saved)
   const activeCustomers = useMemo(() => customers.filter((customer) => !customer.dormant), [customers])
   const activeIds = useMemo(() => new Set(activeCustomers.map((customer) => customer.id)), [activeCustomers])
+  const { customersByName, customersByPin } = useMemo(() => {
+    const customersByName = new Map<string, Set<string>>()
+    const customersByPin = new Map<string, Set<string>>()
+    for (const customer of activeCustomers) {
+      const name = companyNameKey(customer.name)
+      if (name) {
+        const ids = customersByName.get(name) ?? new Set<string>()
+        ids.add(customer.id)
+        customersByName.set(name, ids)
+      }
+      if (customer.b2bPin && /^\d{5}$/.test(customer.b2bPin)) {
+        const ids = customersByPin.get(customer.b2bPin) ?? new Set<string>()
+        ids.add(customer.id)
+        customersByPin.set(customer.b2bPin, ids)
+      }
+    }
+    return { customersByName, customersByPin }
+  }, [activeCustomers])
   const customerNames = useMemo(() => new Map(customers.map((customer) => [customer.id, customer.name])), [customers])
   const lastRefresh = depositSnapshot ? new Date(depositSnapshot.checkedAt) : null
   const [tab, setTab] = useState<'match' | 'monthly'>('match')
@@ -122,6 +139,23 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
     [customer.name, customer.contact, customer.businessNo].some((value) => value?.toLocaleLowerCase().includes(customerQuery)) ||
     (businessQuery && customer.businessNo.replace(/\D/g, '').includes(businessQuery)),
   ).slice(0, 10) : []
+  function matchingCandidates(payer: string) {
+    const pins = new Set<string>()
+    const payerName = payer.replace(/[0-9]+/g, (digits) => {
+      const ids = customersByPin.get(digits)
+      if (!ids) return digits
+      for (const id of ids) pins.add(id)
+      return ''
+    }).trim().replace(/[()[\]·:_-]+$/, '')
+    const names = new Set(customersByName.get(companyNameKey(payer)))
+    for (const id of customersByName.get(companyNameKey(payerName)) ?? []) names.add(id)
+    const [pin] = pins
+    const [name] = names
+    const customer = pins.size === 1 && (!names.size || names.has(pin))
+      ? pin : pins.size === 0 && names.size === 1 ? name : undefined
+    return { customer, candidates: [...new Set([...pins, ...names])] }
+  }
+
   const [selected, setSelected] = useState<Record<string, string>>({})
 
   async function refreshDeposits() {
@@ -202,7 +236,6 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
     if (!activeIds.has(customer)) return
     saveWorkflow({
       ...state,
-      rules: deposit.payer ? { ...state.rules, [payerKey(deposit.payer)]: customer } : state.rules,
       matches: { ...state.matches, [deposit.id]: { customer, mode: '수동', reviewed: false } },
     })
     setSelected((current) => ({ ...current, [deposit.id]: '' }))
@@ -221,45 +254,16 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
       setMatchMessage('조회한 입금이 모두 매칭되어 있습니다.')
       return
     }
-    const customersByName = new Map<string, Set<string>>()
-    const customersByPin = new Map<string, Set<string>>()
-    for (const customer of activeCustomers) {
-      const name = companyNameKey(customer.name)
-      if (name) {
-        const ids = customersByName.get(name) ?? new Set<string>()
-        ids.add(customer.id)
-        customersByName.set(name, ids)
-      }
-      if (customer.b2bPin && /^\d{5}$/.test(customer.b2bPin)) {
-        const ids = customersByPin.get(customer.b2bPin) ?? new Set<string>()
-        ids.add(customer.id)
-        customersByPin.set(customer.b2bPin, ids)
-      }
-    }
-
     const matches = { ...state.matches }
     let count = 0
     let ambiguous = 0
     for (const deposit of unmatched) {
       if (!deposit.payer) continue
-      const options = new Set(customersByName.get(companyNameKey(deposit.payer)))
-      const savedCustomer = state.rules[payerKey(deposit.payer)]
-      if (activeIds.has(savedCustomer)) options.add(savedCustomer)
-      const payerName = deposit.payer.replace(/[0-9]+/g, (digits) => {
-        const pinCustomers = customersByPin.get(digits)
-        if (!pinCustomers) return digits
-        for (const id of pinCustomers) options.add(id)
-        return ''
-      }).trim().replace(/[()[\]·:_-]+$/, '')
-      if (payerName !== deposit.payer) {
-        for (const id of customersByName.get(companyNameKey(payerName)) ?? []) options.add(id)
-      }
-      if (options.size > 1) {
-        ambiguous++
+      const { customer, candidates } = matchingCandidates(deposit.payer)
+      if (!customer) {
+        if (candidates.length > 1) ambiguous++
         continue
       }
-      const [customer] = options
-      if (!customer) continue
       matches[deposit.id] = { customer, mode: '자동', reviewed: false }
       count++
     }
@@ -392,11 +396,35 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
                 <tr><td colSpan={5} className="text-center text-muted-foreground">{appliedQuery || matchFilter !== 'all' ? '조회 조건에 맞는 입금 내역이 없습니다.' : '조회 기간에 입금 내역이 없습니다.'}</td></tr>
               )}{visibleDeposits.map((deposit) => {
                 const match = state.matches[deposit.id]
+                const suggestion = match ? null : matchingCandidates(deposit.payer)
                 return (
                   <tr key={deposit.id} className="border-t">
                     <td>{deposit.day}</td><td>{deposit.payer || "미기재"}</td><td>{money.format(deposit.amount)}</td>
                     <td>
                       {match && <div className="mb-1 font-medium">{customerNames.get(match.customer) ?? '거래처 확인 필요'} · {match.mode}</div>}
+                      {suggestion && !suggestion.customer && suggestion.candidates.length > 1 && (
+                        <div className="mb-2 rounded-md border bg-muted/40 p-2">
+                          <p className="text-xs font-medium">매칭 후보 {suggestion.candidates.length}곳 · 직접 확인</p>
+                          <ul className="mt-1 space-y-1">
+                            {suggestion.candidates.map((id) => {
+                              const candidate = customers.find((customer) => customer.id === id)
+                              if (!candidate) return null
+                              const details = [candidate.businessNo, candidate.contact, candidate.b2bPin && 'PIN ' + candidate.b2bPin].filter(Boolean)
+                              return (
+                                <li key={id}>
+                                  <button type="button" className={control} aria-pressed={selected[deposit.id] === id}
+                                    onClick={() => {
+                                      setSelected((current) => ({ ...current, [deposit.id]: id }))
+                                      setCustomerSearch(null)
+                                    }}>
+                                    {candidate.name}{details.length > 0 && ' · ' + details.join(' · ')}
+                                  </button>
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        </div>
+                      )}
                       <div className="flex flex-wrap items-start gap-2">
                         <div className="min-w-56">
                           <input
@@ -436,7 +464,7 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
                             ) : <p className="mt-1 text-xs text-muted-foreground">일치하는 활성 거래처가 없습니다.</p>
                           )}
                         </div>
-                        <button type="button" className={control + ' disabled:opacity-50'} disabled={!selected[deposit.id]} onClick={() => assign(deposit)}>매칭·규칙 저장</button>
+                        <button type="button" className={control + ' disabled:opacity-50'} disabled={!selected[deposit.id]} onClick={() => assign(deposit)}>매칭 저장</button>
                       </div>
                     </td>
                     <td>{deposit.salesMonth ? <label className="flex items-center gap-2">

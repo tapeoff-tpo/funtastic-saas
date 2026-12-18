@@ -842,7 +842,19 @@ export async function PurchasingOrdersView({
                       <SortHeader label="구입관리코드" column="purchaseManagementCode" {...sortHeaderProps} align="center" />
                     </th>
                   )}
-                  {isRequestedStatus ? null : <th data-purchase-column="purchase-info" className="min-w-[450px] whitespace-nowrap px-3 py-2 font-medium">구매 정보</th>}
+                  {isRequestedStatus ? null : (
+                    <th data-purchase-column="purchase-info" className="min-w-[450px] whitespace-nowrap px-3 py-2 font-medium"
+                      aria-sort={isMainOrders && status === 'purchased' && sort === 'requestDate' ? (order === 'asc' ? 'ascending' : 'descending') : undefined}>
+                      <div className="flex items-center gap-3">
+                        <span>구매 정보</span>
+                        {isMainOrders && status === 'purchased' && (
+                          <div className="border-l pl-3">
+                            <SortHeader label="발주요청 날짜" column="requestDate" {...sortHeaderProps} />
+                          </div>
+                        )}
+                      </div>
+                    </th>
+                  )}
                   {showPurchaseDateColumn && <th data-purchase-column="purchase-date" className="whitespace-nowrap px-3 py-2 text-center font-medium">구매날짜</th>}
                   {showPriceComparison && <th data-purchase-column="price" className="w-px whitespace-nowrap px-2 py-2 text-center font-medium">구매가격</th>}
                   {showPaymentControls ? <th data-purchase-column="payment" className="w-px whitespace-nowrap px-2 py-2 text-center font-medium">결제 상태 / 대량</th> : null}
@@ -1386,7 +1398,7 @@ function SortHeader({
   align?: 'left' | 'center' | 'right'
 }) {
   const nextOrder = currentSort === column && currentOrder === 'asc' ? 'desc' : 'asc'
-  const indicator = currentSort === column ? (currentOrder === 'asc' ? '↑' : '↓') : ''
+  const indicator = currentSort === column ? (currentOrder === 'asc' ? '↑' : '↓') : column === 'requestDate' ? '↕' : ''
   const href = purchaseOrdersHref({
     basePath,
     status,
@@ -1409,7 +1421,7 @@ function SortHeader({
       }`}
     >
       {label}
-      <span className="text-muted-foreground">{indicator}</span>
+      <span aria-hidden="true" className="text-muted-foreground">{indicator}</span>
     </Link>
   )
 }

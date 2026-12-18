@@ -3065,6 +3065,12 @@ export function purchaseRequestOrderBy(sort?: string, order?: string, fallbackEx
       return [direction(totalCostYuan), desc(purchaseRequestItems.createdAt)]
     case 'totalCostKrw':
       return [direction(totalCostKrw), desc(purchaseRequestItems.createdAt)]
+    case 'requestDate':
+      return [
+        sql`${direction(purchaseRequestItems.requestDate)} NULLS LAST`,
+        desc(purchaseRequestItems.createdAt),
+        asc(purchaseRequestItems.id),
+      ]
     case 'purchaseManagementCode':
       return [direction(purchaseRequestItems.purchaseManagementCode), desc(purchaseRequestItems.createdAt)]
     case 'buyerName':

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import {
   calculateBulkPaymentBalance,
   calculatePurchaseReviewTargetQuantity,
@@ -239,6 +240,9 @@ describe('purchase request ordering', () => {
     expect(purchaseRequestOrderBy('requestedQuantity', 'asc')).toHaveLength(2)
     expect(purchaseRequestOrderBy('productName', 'desc')).toHaveLength(3)
     expect(purchaseRequestOrderBy('totalCostKrw', 'asc')).toHaveLength(2)
+    const dialect = new PgDialect()
+    expect(dialect.sqlToQuery(purchaseRequestOrderBy('requestDate', 'asc')[0]).sql).toMatch(/request_date.*asc NULLS LAST/i)
+    expect(dialect.sqlToQuery(purchaseRequestOrderBy('requestDate', 'desc')[0]).sql).toMatch(/request_date.*desc NULLS LAST/i)
   })
 })
 

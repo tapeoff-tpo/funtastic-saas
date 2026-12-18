@@ -206,6 +206,12 @@ it('matches exact active names or PINs without stored rules and holds conflictin
     expect(Object.keys(matches)).toEqual(['name', 'pin'])
     expect(matches.name.customer).toBe('B')
     expect(matches.pin.customer).toBe('A')
+    fireEvent.click(screen.getByRole('button', { name: '매칭 완료 2건' }))
+    expect(screen.getByText('정산01234')).toBeVisible()
+    expect(screen.queryByText('901234')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '미매칭 3건' }))
+    expect(screen.getByText('901234')).toBeVisible()
+    expect(screen.queryByText('정산01234')).not.toBeInTheDocument()
     expect(rules).toEqual({})
   } finally {
     localStorage.removeItem(key)

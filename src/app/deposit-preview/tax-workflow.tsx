@@ -94,6 +94,7 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
   const [page, setPage] = useState(0)
   const [depositQuery, setDepositQuery] = useState('')
   const [appliedQuery, setAppliedQuery] = useState('')
+  const [matchFilter, setMatchFilter] = useState<'all' | 'matched' | 'unmatched'>('all')
   const orderedDeposits = useMemo(() => [...state.deposits].sort((a, b) => b.day.localeCompare(a.day)), [state.deposits])
   const month = selectedMonth || orderedDeposits[0]?.day.slice(0, 7) || '2026-12'
   const amountQuery = appliedQuery.replace(/[^0-9]/g, '')
@@ -101,7 +102,18 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
     deposit.payer.toLocaleLowerCase().includes(appliedQuery) ||
     (/^[\d,\s₩원]+$/.test(appliedQuery) && amountQuery !== '' && String(deposit.amount) === amountQuery),
   ) : orderedDeposits
-  const visibleDeposits = searchedDeposits.slice(page * 25, (page + 1) * 25)
+  const matchedCount = searchedDeposits.filter((deposit) => Boolean(state.matches[deposit.id])).length
+  const matchFilters = [
+    { value: 'all', label: '전체', count: searchedDeposits.length },
+    { value: 'matched', label: '매칭 완료', count: matchedCount },
+    { value: 'unmatched', label: '미매칭', count: searchedDeposits.length - matchedCount },
+  ] as const
+  const filteredDeposits = matchFilter === 'all' ? searchedDeposits : searchedDeposits.filter((deposit) =>
+    Boolean(state.matches[deposit.id]) === (matchFilter === 'matched'),
+  )
+  const lastPage = Math.max(0, Math.ceil(filteredDeposits.length / 25) - 1)
+  const currentPage = Math.min(page, lastPage)
+  const visibleDeposits = filteredDeposits.slice(currentPage * 25, (currentPage + 1) * 25)
   const customerQuery = customerSearch?.query.trim().toLocaleLowerCase() ?? ''
   const businessQuery = /^[\d\s-]+$/.test(customerQuery) ? customerQuery.replace(/\D/g, '') : ''
   const pinMatches = /^\d{5}$/.test(customerQuery)
@@ -364,11 +376,20 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
             </label>
             <button className={action + ' mt-2'} disabled={!paste.trim()} onClick={importSnapshot}>현재 탭에 가져오기</button>
           </details>}
+          <div role="group" aria-label="매칭 상태" className="flex flex-wrap gap-2">
+            {matchFilters.map(({ value, label, count }) => (
+              <button key={value} type="button" aria-pressed={matchFilter === value}
+                className={matchFilter === value ? action : control}
+                onClick={() => { setMatchFilter(value); setPage(0) }}>
+                {label} {count}건
+              </button>
+            ))}
+          </div>
           <div className="overflow-x-auto rounded-lg border">
             <table className="w-full whitespace-nowrap text-left text-sm [&_td]:p-3 [&_th]:p-3">
               <thead className="bg-muted/50"><tr><th scope="col" aria-sort="descending">입금일시 (최신순)</th><th>입금자</th><th>입금액</th><th>거래처 매칭</th><th>매출 확인</th></tr></thead>
-              <tbody>{(source?.status === 'ready' || appliedQuery) && !visibleDeposits.length && (
-                <tr><td colSpan={5} className="text-center text-muted-foreground">{appliedQuery ? '검색 조건에 맞는 입금 내역이 없습니다.' : '조회 기간에 입금 내역이 없습니다.'}</td></tr>
+              <tbody>{(source?.status === 'ready' || appliedQuery || matchFilter !== 'all') && !visibleDeposits.length && (
+                <tr><td colSpan={5} className="text-center text-muted-foreground">{appliedQuery || matchFilter !== 'all' ? '조회 조건에 맞는 입금 내역이 없습니다.' : '조회 기간에 입금 내역이 없습니다.'}</td></tr>
               )}{visibleDeposits.map((deposit) => {
                 const match = state.matches[deposit.id]
                 return (
@@ -428,7 +449,7 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
               })}</tbody>
             </table>
           </div>
-          {searchedDeposits.length > 25 && <nav aria-label="입금 목록 페이지" className="flex items-center gap-2 text-sm"><button className={control} disabled={page === 0} onClick={() => setPage(page - 1)}>이전</button><span>{page + 1} / {Math.ceil(searchedDeposits.length / 25)}</span><button className={control} disabled={(page + 1) * 25 >= searchedDeposits.length} onClick={() => setPage(page + 1)}>다음</button></nav>}
+          {filteredDeposits.length > 25 && <nav aria-label="입금 목록 페이지" className="flex items-center gap-2 text-sm"><button className={control} disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>이전</button><span>{currentPage + 1} / {Math.ceil(filteredDeposits.length / 25)}</span><button className={control} disabled={(currentPage + 1) * 25 >= filteredDeposits.length} onClick={() => setPage(currentPage + 1)}>다음</button></nav>}
         </>
       ) : (
         <>

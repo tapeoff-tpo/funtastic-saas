@@ -49,7 +49,7 @@ export async function updateClaimStatus(
         orderStatus: orders.status,
       })
       .from(claims)
-      .leftJoin(orders, eq(orders.id, claims.orderId))
+      .leftJoin(orders, and(eq(orders.id, claims.orderId), eq(orders.userId, workspaceUserId)))
       .where(and(
         eq(claims.id, claimId),
         eq(claims.userId, workspaceUserId),
@@ -58,6 +58,10 @@ export async function updateClaimStatus(
 
     if (!claim) {
       return { success: false, error: 'Claim not found or access denied' }
+    }
+
+    if (claim.orderId && !claim.orderStatus) {
+      return { success: false, error: '연결된 주문을 확인할 수 없습니다.' }
     }
 
     if (claim.orderId && claim.orderStatus && claim.claimType === 'cancel' && claim.orderStatus !== 'cancelled') {

@@ -7,7 +7,7 @@
 
 import { db } from '@/lib/db'
 import { claims, orders, orderItems } from '@/lib/db/schema'
-import { eq, and, desc, count, inArray } from 'drizzle-orm'
+import { eq, and, desc, count, inArray, sql } from 'drizzle-orm'
 import type { ClaimType, ClaimStatus } from './types'
 
 const DEFAULT_PAGE_SIZE = 50
@@ -22,7 +22,7 @@ export interface ClaimFilters {
 export interface ClaimWithOrder {
   // Claim fields
   id: string
-  orderId: string
+  orderId: string | null
   userId: string
   marketplaceId: string
   marketplaceClaimId: string
@@ -33,9 +33,9 @@ export interface ClaimWithOrder {
   createdAt: Date
   updatedAt: Date
   // Joined order fields
-  buyerName: string
-  recipientName: string
-  marketplaceOrderId: string
+  buyerName: string | null
+  recipientName: string | null
+  marketplaceOrderId: string | null
   // First item productName for context
   productName: string | null
 }
@@ -81,17 +81,17 @@ export async function getClaims(
       updatedAt: claims.updatedAt,
       buyerName: orders.buyerName,
       recipientName: orders.recipientName,
-      marketplaceOrderId: orders.marketplaceOrderId,
+      marketplaceOrderId: sql<string | null>`COALESCE(${orders.marketplaceOrderId}, ${claims.rawData}->>'marketplaceOrderId')`,
     })
     .from(claims)
-    .innerJoin(orders, eq(claims.orderId, orders.id))
+    .leftJoin(orders, eq(claims.orderId, orders.id))
     .where(whereClause)
     .orderBy(desc(claims.requestedAt))
     .limit(pageSize)
     .offset(offset)
 
   // Fetch first item productName per order (one query, then map)
-  const orderIds = claimRows.map((r) => r.orderId)
+  const orderIds = claimRows.map((r) => r.orderId).filter((id): id is string => Boolean(id))
   const productNameByOrderId = new Map<string, string>()
 
   if (orderIds.length > 0) {
@@ -127,14 +127,14 @@ export async function getClaims(
     buyerName: row.buyerName,
     recipientName: row.recipientName,
     marketplaceOrderId: row.marketplaceOrderId,
-    productName: productNameByOrderId.get(row.orderId) ?? null,
+    productName: row.orderId ? productNameByOrderId.get(row.orderId) ?? null : null,
   }))
 
   // Get total count
   const [countResult] = await db
     .select({ value: count(claims.id) })
     .from(claims)
-    .innerJoin(orders, eq(claims.orderId, orders.id))
+    .leftJoin(orders, eq(claims.orderId, orders.id))
     .where(whereClause)
 
   return {

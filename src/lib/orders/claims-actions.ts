@@ -49,11 +49,10 @@ export async function updateClaimStatus(
         orderStatus: orders.status,
       })
       .from(claims)
-      .innerJoin(orders, eq(orders.id, claims.orderId))
+      .leftJoin(orders, eq(orders.id, claims.orderId))
       .where(and(
         eq(claims.id, claimId),
         eq(claims.userId, workspaceUserId),
-        eq(orders.userId, workspaceUserId),
       ))
       .limit(1)
 
@@ -61,7 +60,7 @@ export async function updateClaimStatus(
       return { success: false, error: 'Claim not found or access denied' }
     }
 
-    if (claim.claimType === 'cancel' && claim.orderStatus !== 'cancelled') {
+    if (claim.orderId && claim.orderStatus && claim.claimType === 'cancel' && claim.orderStatus !== 'cancelled') {
       if (!isValidTransition(claim.orderStatus, 'cancelled')) {
         return { success: false, error: '이 주문은 취소로 변경할 수 없는 상태입니다.' }
       }
@@ -85,7 +84,7 @@ export async function updateClaimStatus(
     return { success: false, error: 'Claim not found or access denied' }
   }
 
-  if (status === 'rejected' || status === 'withdrawn') {
+  if (updated.orderId && (status === 'rejected' || status === 'withdrawn')) {
     await db
       .update(orders)
       .set({ marketplaceStatus: null, updatedAt: new Date() })

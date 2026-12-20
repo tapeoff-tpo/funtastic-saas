@@ -30,6 +30,7 @@ const CLAIM_STATUS_LABELS: Record<string, string> = {
   processing: '처리중',
   completed: '완료',
   rejected: '반려',
+  withdrawn: '철회',
 }
 
 const CLAIM_STATUS_STYLES: Record<string, string> = {
@@ -69,7 +70,7 @@ function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
   return (
     <tr className="border-b hover:bg-gray-50">
       {/* 마켓 */}
-      <td className="px-3 py-3 text-sm text-gray-700">{claim.marketplaceId}</td>
+      <td className="px-3 py-3 text-sm text-gray-700">{claim.marketplaceId}<br /><span className="text-xs text-gray-500">{claim.marketplaceClaimId}</span></td>
 
       {/* 주문번호 */}
       <td className="px-3 py-3 text-sm font-mono text-gray-600 max-w-[140px] truncate">
@@ -102,7 +103,7 @@ function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
             CLAIM_STATUS_STYLES[claim.claimStatus] ?? 'bg-gray-100 text-gray-700'
           }`}
         >
-          {isCancelClaim ? '취소' : CLAIM_STATUS_LABELS[claim.claimStatus] ?? claim.claimStatus}
+          {CLAIM_STATUS_LABELS[claim.claimStatus] ?? claim.claimStatus}
         </span>
       </td>
 

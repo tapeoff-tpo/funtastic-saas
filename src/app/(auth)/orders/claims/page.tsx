@@ -1,3 +1,4 @@
+import { ManualRegistration } from '@/components/cs/manual-registration'
 import { createClient } from '@/lib/auth/server'
 import { redirect } from 'next/navigation'
 import Link from 'next/link'
@@ -73,6 +74,8 @@ export default async function ClaimsPage({
           전체 {total.toLocaleString('ko-KR')}건의 클레임
         </p>
       </div>
+
+      <ManualRegistration source="claim" />
 
       {/* Claim type filter */}
       <div className="flex gap-2 border-b">

@@ -57,7 +57,7 @@ export async function getBlockedClaimOrderIds(orderIds: string[]): Promise<Set<s
       inArray(claims.claimStatus, [...ACTIVE_CLAIM_STATUSES]),
     ))
 
-  return new Set(rows.map((row) => row.orderId))
+  return new Set(rows.map((row) => row.orderId).filter((id): id is string => id !== null))
 }
 
 export async function getCombinedShipmentGroupIds(

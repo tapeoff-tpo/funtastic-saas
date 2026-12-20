@@ -1,50 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { NextRequest } from 'next/server'
-
-const mocks = vi.hoisted(() => ({ values: vi.fn(), returning: vi.fn(), insert: vi.fn(), auth: vi.fn(), permission: vi.fn() }))
-vi.mock('@/lib/auth/server', () => ({ createClient: async () => ({ auth: { getUser: mocks.auth } }) }))
-vi.mock('@/lib/auth/menu-access', () => ({ assertMenuEdit: mocks.permission }))
-vi.mock('@/lib/admin-accounts/queries', () => ({ getWorkspaceUserId: async () => 'workspace' }))
-vi.mock('@/lib/db', () => ({ db: { insert: mocks.insert } }))
-vi.mock('@/lib/db/schema', () => ({ claims: { id: 'claim' }, inquiries: { id: 'inquiry' } }))
+import { describe, expect, it } from 'vitest'
 import { POST } from './route'
 
-const base = { marketplaceId: 'mall', referenceId: 'ref', orderNumber: 'order', originalText: '원문', type: 'return', status: 'processing', source: 'claim' }
-function request(body: object) { return new NextRequest('http://localhost/api/cs/manual', { method: 'POST', body: JSON.stringify(body) }) }
-beforeEach(() => {
-  vi.clearAllMocks()
-  mocks.auth.mockResolvedValue({ data: { user: { id: 'actor' } } })
-  mocks.returning.mockResolvedValue([{ id: 'new' }])
-  mocks.insert.mockReturnValue({ values: mocks.values })
-  mocks.values.mockReturnValue({ onConflictDoNothing: () => ({ returning: mocks.returning }) })
-})
-describe('manual CS registration', () => {
-  it.each(['cancel', 'exchange', 'return'])('preserves an orderless %s claim without writing orders', async type => {
-    const response = await POST(request({ ...base, type }))
-    expect(response.status).toBe(201)
-    expect(mocks.insert).toHaveBeenCalledTimes(1)
-    expect(mocks.values).toHaveBeenCalledWith(expect.objectContaining({ userId: 'workspace', orderId: null, marketplaceId: 'mall', marketplaceClaimId: 'ref', claimType: type, claimStatus: 'processing', reason: '원문', rawData: expect.objectContaining({ marketplaceOrderId: 'order', originalText: '원문', originalStatus: 'processing' }) }))
-  })
-  it('preserves inquiry fields and answered status', async () => {
-    const response = await POST(request({ ...base, source: 'inquiry', type: 'online', status: 'completed' }))
-    expect(response.status).toBe(201)
-    expect(mocks.values).toHaveBeenCalledWith(expect.objectContaining({ marketplaceInquiryId: 'ref', marketplaceOrderId: 'order', question: '원문', inquiryType: 'online', answeredAt: expect.any(Date) }))
-  })
-  it('reports a database uniqueness conflict and validates inputs', async () => {
-    mocks.returning.mockResolvedValue([])
-    expect((await POST(request(base))).status).toBe(409)
-    expect((await POST(request({ ...base, orderNumber: ' ' }))).status).toBe(400)
-  })
-  it('requires authentication', async () => {
-    mocks.auth.mockResolvedValue({ data: { user: null } })
-    expect((await POST(request(base))).status).toBe(401)
-    expect(mocks.insert).not.toHaveBeenCalled()
-  })
-  it('rejects missing edit permission and null input without inserting', async () => {
-    mocks.permission.mockRejectedValueOnce(new Error('forbidden'))
-    await expect(POST(request(base))).rejects.toThrow('forbidden')
-    expect(mocks.insert).not.toHaveBeenCalled()
-    expect((await POST(request(null as unknown as object))).status).toBe(400)
-    expect(mocks.insert).not.toHaveBeenCalled()
+describe('manual registration pause', () => {
+  it('rejects registration while leaving existing records untouched', async () => {
+    const response = await POST()
+    expect(response.status).toBe(503)
+    expect(response.headers.get('cache-control')).toBe('no-store')
   })
 })

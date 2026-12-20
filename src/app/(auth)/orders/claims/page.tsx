@@ -1,4 +1,3 @@
-import { ManualRegistration } from '@/components/cs/manual-registration'
 import { createClient } from '@/lib/auth/server'
 import { redirect } from 'next/navigation'
 import Link from 'next/link'
@@ -75,7 +74,6 @@ export default async function ClaimsPage({
         </p>
       </div>
 
-      <ManualRegistration source="claim" />
 
       {/* Claim type filter */}
       <div className="flex gap-2 border-b">

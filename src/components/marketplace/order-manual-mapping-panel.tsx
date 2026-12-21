@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Layers, RefreshCw, Search, ShieldAlert, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Layers, PauseCircle, RefreshCw, Scissors, Search, ShieldAlert, X } from 'lucide-react'
 import type {
   ManualMappingCheckResult,
   ManualMappingConflict,
@@ -11,6 +11,7 @@ import type {
   UnmappedOrderItemView,
   UnmappedOrderListResult,
 } from '@/lib/orders/manual-mapping'
+import { PreMappingSetSplitModal } from './pre-mapping-set-split-modal'
 
 interface ProductSearchResult {
   id: string
@@ -41,7 +42,12 @@ const CONFLICT_CODE_LABELS: Record<ManualMappingConflict['code'], string> = {
   product_level_rule_conflict: '품번(opt="") 규칙 충돌',
   legacy_marketplace_conflict: '레거시 마켓ID 규칙',
   mapping_code_conflict: '기존 mapping_codes 충돌',
+  unconfirmed_set_held: '미확정 세트 보류',
+  set_split_parent_blocked: '세트 분리 원본 보호',
+  split_component_single_sku_only: '구성품 단품(1×1) 제한',
 }
+
+type WorkflowFilter = 'all' | 'unmapped' | 'split_component' | 'held_set' | 'conflict' | 'ready'
 
 function formatOptionKey(optionId: string): string {
   if (optionId === '') return '(품번 전체 / opt="")'
@@ -77,6 +83,7 @@ export function OrderManualMappingPanel({
   refreshTrigger = 0,
 }: OrderManualMappingPanelProps) {
   const [scope, setScope] = useState<'batch' | 'all'>(() => (batchOrderIds.length > 0 ? 'batch' : 'all'))
+  const [workflowFilter, setWorkflowFilter] = useState<WorkflowFilter>('all')
   const [marketplaceFilter, setMarketplaceFilter] = useState('')
   const [searchInput, setSearchInput] = useState('')
   const [appliedQuery, setAppliedQuery] = useState('')
@@ -84,11 +91,15 @@ export function OrderManualMappingPanel({
   const [error, setError] = useState<string | null>(null)
   const [data, setData] = useState<UnmappedOrderListResult | null>(null)
   const [selectedItem, setSelectedItem] = useState<UnmappedOrderItemView | null>(null)
+  const [splitTargetItem, setSplitTargetItem] = useState<UnmappedOrderItemView | null>(null)
+  const [holdTargetItem, setHoldTargetItem] = useState<UnmappedOrderItemView | null>(null)
+  const [holdBusyOrderId, setHoldBusyOrderId] = useState<string | null>(null)
   const [rematching, setRematching] = useState(false)
-  const [lastRematchBanner, setLastRematchBanner] = useState<{
+  const [statusBanner, setStatusBanner] = useState<{
+    tone: 'emerald' | 'indigo' | 'purple'
     title: string
-    summary: ManualMappingRematchSummary
     detail?: string
+    summary?: ManualMappingRematchSummary
   } | null>(null)
 
   const prevBatchKeyRef = useRef('')
@@ -158,7 +169,8 @@ export function OrderManualMappingPanel({
         setError(json.error ?? '재매칭 실행에 실패했습니다.')
         return
       }
-      setLastRematchBanner({
+      setStatusBanner({
+        tone: 'emerald',
         title: '매핑 가능 주문 재매칭 완료',
         summary: json,
       })
@@ -170,6 +182,41 @@ export function OrderManualMappingPanel({
     }
   }
 
+  const handleReleaseHold = async (item: UnmappedOrderItemView) => {
+    setHoldBusyOrderId(item.orderId)
+    setError(null)
+    try {
+      const res = await fetch('/api/orders/manual-mapping/set-hold', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ orderId: item.orderId, action: 'release' }),
+      })
+      const json = await res.json() as { error?: string }
+      if (!res.ok) {
+        setError(json.error ?? '미확정 세트 보류 해제에 실패했습니다.')
+        return
+      }
+      setStatusBanner({
+        tone: 'purple',
+        title: `미확정 세트 보류 해제 완료 (${item.marketplaceOrderId})`,
+        detail: '이제 세트 분리 또는 단품 수동 매핑을 진행할 수 있습니다.',
+      })
+      await loadUnmapped()
+    } catch {
+      setError('보류 해제 요청 중 네트워크 오류가 발생했습니다.')
+    } finally {
+      setHoldBusyOrderId(null)
+    }
+  }
+
+  const visibleItems = useMemo(() => {
+    const list = data?.items ?? []
+    if (workflowFilter === 'all') return list
+    if (workflowFilter === 'split_component') return list.filter((i) => i.setWorkflowState === 'split_component')
+    if (workflowFilter === 'held_set') return list.filter((i) => i.setWorkflowState === 'unconfirmed_set_hold')
+    return list.filter((i) => i.mappingState === workflowFilter)
+  }, [data?.items, workflowFilter])
+
   const summary = data?.summary
 
   if (!open) return null
@@ -180,7 +227,7 @@ export function OrderManualMappingPanel({
         <div>
           <div className="flex items-center gap-2">
             <Layers className="size-4 text-blue-600" />
-            <h2 className="text-sm font-semibold">미매핑 상품·옵션 수동 매핑</h2>
+            <h2 className="text-sm font-semibold">매핑 전 세트 분리 · 미매핑 상품·옵션 수동 매핑</h2>
             {summary && (
               <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
                 미매핑 {summary.totalUnmappedOrders}주문 / {summary.totalUnmappedItems}건
@@ -188,7 +235,7 @@ export function OrderManualMappingPanel({
             )}
           </div>
           <p className="mt-0.5 text-[11px] text-muted-foreground">
-            주문번호·원본 상품명·옵션명·수량만 표시되며 고객 개인정보(이름·연락처·주소)는 조회·노출하지 않습니다.
+            1단계: 세트 주문은 구성품·수량으로 먼저 분리(미확정은 보류) → 2단계: 분리된 구성품과 단품을 내부 SKU로 매핑·충돌 검사·재매칭 (고객 개인정보 미조회)
           </p>
         </div>
         <div className="flex items-center gap-1.5">
@@ -299,6 +346,10 @@ export function OrderManualMappingPanel({
           <div className="ml-auto flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
             <span>수동 매핑 필요 <strong className="text-foreground">{summary.needsManualMappingItems}</strong>건</span>
             <span>·</span>
+            <span>세트 구성품 <strong className="text-indigo-700">{summary.splitComponentItems}</strong>건</span>
+            <span>·</span>
+            <span>미확정 세트 보류 <strong className={summary.heldUnconfirmedSetOrders > 0 ? 'text-purple-700' : 'text-foreground'}>{summary.heldUnconfirmedSetOrders}</strong>주문</span>
+            <span>·</span>
             <span>충돌 감지 <strong className={summary.conflictItems > 0 ? 'text-red-600' : 'text-foreground'}>{summary.conflictItems}</strong>건</span>
             <span>·</span>
             <span>즉시 재매칭 가능 <strong className="text-emerald-700">{summary.readyToRematchOrders}</strong>주문</span>
@@ -306,37 +357,84 @@ export function OrderManualMappingPanel({
         )}
       </div>
 
-      {/* 최근 저장/재매칭 결과 배너 */}
-      {lastRematchBanner && (
-        <div className="border-b bg-emerald-50/70 px-4 py-2.5 text-xs">
+      {/* 단계별 상태 필터 */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b bg-white px-4 py-1.5 text-[11px]">
+        {(
+          [
+            { key: 'all', label: `전체 (${data?.items.length ?? 0})` },
+            { key: 'unmapped', label: `미매핑 (${summary?.needsManualMappingItems ?? 0})` },
+            { key: 'split_component', label: `세트 분리 구성품 (${summary?.splitComponentItems ?? 0})` },
+            { key: 'held_set', label: `미확정 세트 보류 (${summary?.heldUnconfirmedSetOrders ?? 0})` },
+            { key: 'conflict', label: `충돌 (${summary?.conflictItems ?? 0})` },
+            { key: 'ready', label: `재매칭 가능 (${summary?.readyToRematchOrders ?? 0})` },
+          ] as Array<{ key: WorkflowFilter; label: string }>
+        ).map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            onClick={() => setWorkflowFilter(tab.key)}
+            className={`rounded-full border px-2.5 py-0.5 font-medium transition-colors ${
+              workflowFilter === tab.key
+                ? 'border-blue-500 bg-blue-600 text-white'
+                : 'bg-slate-50 text-muted-foreground hover:bg-muted'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* 최근 저장/분리/보류 결과 배너 */}
+      {statusBanner && (
+        <div
+          className={`border-b px-4 py-2.5 text-xs ${
+            statusBanner.tone === 'indigo'
+              ? 'bg-indigo-50/70'
+              : statusBanner.tone === 'purple'
+                ? 'bg-purple-50/70'
+                : 'bg-emerald-50/70'
+          }`}
+        >
           <div className="flex items-start justify-between gap-2">
             <div className="space-y-1">
-              <div className="flex items-center gap-1.5 font-semibold text-emerald-900">
-                <CheckCircle2 className="size-3.5 text-emerald-600" />
-                {lastRematchBanner.title}
-                {lastRematchBanner.detail && (
-                  <span className="font-normal text-emerald-800">— {lastRematchBanner.detail}</span>
+              <div
+                className={`flex items-center gap-1.5 font-semibold ${
+                  statusBanner.tone === 'indigo'
+                    ? 'text-indigo-950'
+                    : statusBanner.tone === 'purple'
+                      ? 'text-purple-950'
+                      : 'text-emerald-900'
+                }`}
+              >
+                <CheckCircle2 className="size-3.5" />
+                {statusBanner.title}
+                {statusBanner.detail && (
+                  <span className="font-normal opacity-90">— {statusBanner.detail}</span>
                 )}
               </div>
-              <div className="flex flex-wrap items-center gap-3 text-[11px] text-emerald-900">
-                <span>재매칭 성공 <strong>{lastRematchBanner.summary.matchedOrders}</strong>주문</span>
-                <span>실패/충돌 <strong className={lastRematchBanner.summary.failedOrders > 0 ? 'text-red-700' : ''}>{lastRematchBanner.summary.failedOrders}</strong>주문</span>
-                <span>잔여 미매핑 <strong>{lastRematchBanner.summary.remainingUnmappedOrders}</strong>주문 ({lastRematchBanner.summary.remainingUnmappedItems}건)</span>
-              </div>
-              {lastRematchBanner.summary.failures.length > 0 && (
-                <ul className="mt-1 space-y-0.5 text-[11px] text-red-700">
-                  {lastRematchBanner.summary.failures.slice(0, 5).map((failure) => (
-                    <li key={failure.orderId}>
-                      주문 {failure.marketplaceOrderId}: {failure.reason}
-                    </li>
-                  ))}
-                </ul>
+              {statusBanner.summary && (
+                <>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-emerald-900">
+                    <span>재매칭 성공 <strong>{statusBanner.summary.matchedOrders}</strong>주문</span>
+                    <span>실패/충돌 <strong className={statusBanner.summary.failedOrders > 0 ? 'text-red-700' : ''}>{statusBanner.summary.failedOrders}</strong>주문</span>
+                    <span>잔여 미매핑 <strong>{statusBanner.summary.remainingUnmappedOrders}</strong>주문 ({statusBanner.summary.remainingUnmappedItems}건)</span>
+                  </div>
+                  {statusBanner.summary.failures.length > 0 && (
+                    <ul className="mt-1 space-y-0.5 text-[11px] text-red-700">
+                      {statusBanner.summary.failures.slice(0, 5).map((failure) => (
+                        <li key={failure.orderId}>
+                          주문 {failure.marketplaceOrderId}: {failure.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
               )}
             </div>
             <button
               type="button"
-              onClick={() => setLastRematchBanner(null)}
-              className="rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
+              onClick={() => setStatusBanner(null)}
+              className="rounded p-0.5 text-muted-foreground hover:bg-black/5"
               aria-label="결과 배너 닫기"
             >
               <X className="size-3.5" />
@@ -352,123 +450,308 @@ export function OrderManualMappingPanel({
       )}
 
       {/* 미매핑 테이블 */}
-      <div className="max-h-[420px] overflow-auto">
+      <div className="max-h-[460px] overflow-auto">
         {loading && !data ? (
           <div className="py-10 text-center text-xs text-muted-foreground">
             미매핑 상품·옵션 목록을 조회하는 중...
           </div>
-        ) : !data || data.items.length === 0 ? (
+        ) : !data || visibleItems.length === 0 ? (
           <div className="py-10 text-center text-xs text-muted-foreground">
-            {scope === 'batch' && batchOrderIds.length > 0
-              ? '방금 업로드한 주문에 미매핑 건이 없습니다.'
-              : '현재 미매핑 상태의 신규 주문이 없습니다.'}
+            {workflowFilter !== 'all'
+              ? '선택한 상태에 해당하는 주문이 없습니다.'
+              : scope === 'batch' && batchOrderIds.length > 0
+                ? '방금 업로드한 주문에 미매핑 건이 없습니다.'
+                : '현재 미매핑 상태의 신규 주문이 없습니다.'}
           </div>
         ) : (
           <table className="w-full text-left text-xs">
             <thead className="sticky top-0 z-[1] border-b bg-muted/60 text-[11px] text-muted-foreground">
               <tr>
-                <th className="w-24 px-3 py-2 font-medium">상태</th>
+                <th className="w-28 px-3 py-2 font-medium">상태</th>
                 <th className="w-28 px-2 py-2 font-medium">쇼핑몰</th>
                 <th className="w-40 px-2 py-2 font-medium">주문번호</th>
-                <th className="w-36 px-2 py-2 font-medium">마켓 상품코드</th>
-                <th className="px-2 py-2 font-medium">원본 상품명 / 옵션명</th>
+                <th className="w-40 px-2 py-2 font-medium">매핑 상품코드</th>
+                <th className="px-2 py-2 font-medium">상품명 / 옵션명 / 세트 출처</th>
                 <th className="w-16 px-2 py-2 text-right font-medium">수량</th>
-                <th className="w-20 px-2 py-2 text-center font-medium">동일키</th>
-                <th className="w-24 px-3 py-2 text-right font-medium">매핑</th>
+                <th className="w-16 px-2 py-2 text-center font-medium">동일키</th>
+                <th className="w-56 px-3 py-2 text-right font-medium">세트 분리 · 매핑</th>
               </tr>
             </thead>
             <tbody className="divide-y">
-              {data.items.map((item) => (
-                <tr key={item.orderItemId} className="hover:bg-blue-50/30">
-                  <td className="px-3 py-2 align-top">
-                    {item.mappingState === 'conflict' ? (
-                      <span className="inline-flex items-center gap-1 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-medium text-red-700">
-                        <ShieldAlert className="size-3" />
-                        충돌 감지
-                      </span>
-                    ) : item.mappingState === 'ready' ? (
-                      <span className="inline-flex items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
-                        재매칭 가능
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
-                        미매핑
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-2 py-2 align-top">
-                    <div className="font-medium">{item.marketplaceName}</div>
-                    <div className="text-[10px] text-muted-foreground">{formatOrderedAt(item.orderedAt)}</div>
-                  </td>
-                  <td className="px-2 py-2 align-top font-mono text-[11px]">
-                    <div className="truncate" title={item.marketplaceOrderId}>{item.marketplaceOrderId}</div>
-                  </td>
-                  <td className="px-2 py-2 align-top font-mono text-[11px]">
-                    <div className="truncate" title={item.derivedProductId || item.marketplaceItemId || '-'}>
-                      {item.derivedProductId || item.marketplaceItemId || '-'}
-                    </div>
-                    {item.sku && item.sku !== item.derivedProductId && (
-                      <div className="truncate text-[10px] text-muted-foreground">SKU: {item.sku}</div>
-                    )}
-                  </td>
-                  <td className="px-2 py-2 align-top">
-                    <div className="font-medium text-foreground">{item.productName}</div>
-                    {item.optionText ? (
-                      <div className="mt-0.5 text-[11px] text-muted-foreground">옵션: {item.optionText}</div>
-                    ) : (
-                      <div className="mt-0.5 text-[11px] text-muted-foreground">옵션 없음</div>
-                    )}
-                    {item.preflightConflicts.length > 0 && (
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {item.preflightConflicts.map((conflict, idx) => (
-                          <span
-                            key={`${conflict.code}-${idx}`}
-                            className={`rounded px-1.5 py-0.5 text-[10px] ${
-                              conflict.severity === 'blocking'
-                                ? 'bg-red-50 text-red-700 ring-1 ring-red-200'
-                                : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
-                            }`}
-                            title={conflict.message}
-                          >
-                            {CONFLICT_CODE_LABELS[conflict.code]}
+              {visibleItems.map((item) => {
+                const isSplitComponent = item.setWorkflowState === 'split_component'
+                const isHeldSet = item.setWorkflowState === 'unconfirmed_set_hold'
+                return (
+                  <tr
+                    key={item.orderItemId}
+                    className={
+                      isHeldSet
+                        ? 'bg-purple-50/40 hover:bg-purple-50/70'
+                        : isSplitComponent
+                          ? 'bg-indigo-50/20 hover:bg-indigo-50/40'
+                          : 'hover:bg-blue-50/30'
+                    }
+                  >
+                    <td className="px-3 py-2 align-top">
+                      <div className="flex flex-col items-start gap-1">
+                        {isHeldSet ? (
+                          <span className="inline-flex items-center gap-1 rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-semibold text-purple-800">
+                            <PauseCircle className="size-3" />
+                            미확정 세트 보류
                           </span>
-                        ))}
+                        ) : item.mappingState === 'conflict' ? (
+                          <span className="inline-flex items-center gap-1 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-medium text-red-700">
+                            <ShieldAlert className="size-3" />
+                            충돌 감지
+                          </span>
+                        ) : item.mappingState === 'ready' ? (
+                          <span className="inline-flex items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
+                            재매칭 가능
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                            미매핑
+                          </span>
+                        )}
+                        {isSplitComponent && item.splitInfo && (
+                          <span className="inline-flex items-center rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-800">
+                            세트 구성품 ({item.splitInfo.partIndex}/{item.splitInfo.totalComponents})
+                          </span>
+                        )}
+                        {item.setSuspect && (
+                          <span className="inline-flex items-center rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-medium text-sky-800">
+                            세트 확인 권장
+                          </span>
+                        )}
                       </div>
-                    )}
-                  </td>
-                  <td className="px-2 py-2 text-right align-top font-semibold tabular-nums">
-                    {item.quantity}
-                  </td>
-                  <td className="px-2 py-2 text-center align-top tabular-nums text-muted-foreground">
-                    {item.relatedOrderCount}주문
-                  </td>
-                  <td className="px-3 py-2 text-right align-top">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedItem(item)}
-                      className={`rounded-md border px-2.5 py-1 text-[11px] font-medium ${
-                        item.mappingState === 'conflict'
-                          ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
-                          : 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
-                      }`}
-                    >
-                      {item.mappingState === 'conflict' ? '충돌 확인' : '수동 매핑'}
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td className="px-2 py-2 align-top">
+                      <div className="font-medium">{item.marketplaceName}</div>
+                      <div className="text-[10px] text-muted-foreground">{formatOrderedAt(item.orderedAt)}</div>
+                    </td>
+                    <td className="px-2 py-2 align-top font-mono text-[11px]">
+                      <div className="truncate" title={item.marketplaceOrderId}>{item.marketplaceOrderId}</div>
+                    </td>
+                    <td className="px-2 py-2 align-top font-mono text-[11px]">
+                      <div className="truncate" title={item.derivedProductId || item.marketplaceItemId || '-'}>
+                        {item.derivedProductId || item.marketplaceItemId || '-'}
+                      </div>
+                      {item.sku && item.sku !== item.derivedProductId && (
+                        <div className="truncate text-[10px] text-muted-foreground">SKU: {item.sku}</div>
+                      )}
+                    </td>
+                    <td className="px-2 py-2 align-top">
+                      <div className="font-medium text-foreground">{item.productName}</div>
+                      {item.optionText ? (
+                        <div className="mt-0.5 text-[11px] text-muted-foreground">옵션: {item.optionText}</div>
+                      ) : (
+                        <div className="mt-0.5 text-[11px] text-muted-foreground">옵션 없음</div>
+                      )}
+                      {isSplitComponent && item.splitInfo && (
+                        <div className="mt-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] text-indigo-900">
+                          원본: {item.splitInfo.sourceProductName} ({item.splitInfo.sourceSetQuantity}세트) × 단위 {item.splitInfo.unitQuantity}개 → <strong>{item.splitInfo.expandedQuantity}개</strong>
+                          {item.splitInfo.skuHint && (
+                            <span className="ml-1.5 font-mono text-indigo-700">[힌트: {item.splitInfo.skuHint}]</span>
+                          )}
+                        </div>
+                      )}
+                      {isHeldSet && item.holdInfo && (
+                        <div className="mt-1 rounded bg-purple-100/70 px-1.5 py-0.5 text-[10px] text-purple-900">
+                          보류 사유: {item.holdInfo.reason || '구성품 미확정'} (추측·단품 매핑 차단됨)
+                        </div>
+                      )}
+                      {item.preflightConflicts.length > 0 && !isHeldSet && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {item.preflightConflicts.map((conflict, idx) => (
+                            <span
+                              key={`${conflict.code}-${idx}`}
+                              className={`rounded px-1.5 py-0.5 text-[10px] ${
+                                conflict.severity === 'blocking'
+                                  ? 'bg-red-50 text-red-700 ring-1 ring-red-200'
+                                  : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
+                              }`}
+                              title={conflict.message}
+                            >
+                              {CONFLICT_CODE_LABELS[conflict.code]}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-2 py-2 text-right align-top font-semibold tabular-nums">
+                      {item.quantity}
+                    </td>
+                    <td className="px-2 py-2 text-center align-top tabular-nums text-muted-foreground">
+                      {item.relatedOrderCount}주문
+                    </td>
+                    <td className="px-3 py-2 text-right align-top">
+                      <div className="flex flex-wrap items-center justify-end gap-1">
+                        {isHeldSet ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setSplitTargetItem(item)}
+                              className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-indigo-50 px-2 py-1 text-[11px] font-medium text-indigo-800 hover:bg-indigo-100"
+                            >
+                              <Scissors className="size-3" />
+                              구성 확정·분리
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleReleaseHold(item)}
+                              disabled={holdBusyOrderId === item.orderId}
+                              className="rounded-md border border-purple-200 bg-white px-2 py-1 text-[11px] font-medium text-purple-800 hover:bg-purple-50 disabled:opacity-50"
+                            >
+                              {holdBusyOrderId === item.orderId ? '해제 중...' : '보류 해제'}
+                            </button>
+                          </>
+                        ) : isSplitComponent ? (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedItem(item)}
+                            className={`rounded-md border px-2.5 py-1 text-[11px] font-medium ${
+                              item.mappingState === 'conflict'
+                                ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+                                : 'border-indigo-300 bg-indigo-600 text-white hover:bg-indigo-700'
+                            }`}
+                          >
+                            {item.mappingState === 'conflict' ? '충돌 확인' : '구성품 매핑'}
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setSplitTargetItem(item)}
+                              className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
+                              title="매핑 전 세트 구성품 확인/입력 및 분리"
+                            >
+                              <Scissors className="size-3" />
+                              세트 분리
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setHoldTargetItem(item)}
+                              className="rounded-md border border-purple-200 bg-purple-50 px-2 py-1 text-[11px] font-medium text-purple-700 hover:bg-purple-100"
+                              title="세트 구성이 미확정이면 단품 매핑 대신 보류"
+                            >
+                              미확정 보류
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedItem(item)}
+                              className={`rounded-md border px-2 py-1 text-[11px] font-medium ${
+                                item.mappingState === 'conflict'
+                                  ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+                                  : 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
+                              }`}
+                            >
+                              {item.mappingState === 'conflict' ? '충돌 확인' : '수동 매핑'}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         )}
       </div>
 
+      {/* 원본 보존 완료 (매핑 전 세트 분리 이력) */}
+      {data && data.splitParents && data.splitParents.length > 0 && (
+        <div className="border-t bg-slate-50/80 px-4 py-3 text-xs">
+          <div className="mb-2 flex items-center justify-between">
+            <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+              <CheckCircle2 className="size-3.5 text-emerald-600" />
+              원본 보존 완료 (매핑 전 세트 분리됨 · {data.splitParents.length}주문)
+            </div>
+            <span className="text-[11px] text-muted-foreground">
+              업로드 원본 주문/품목은 덮어쓰기·삭제 없이 보존되며 재분리 및 후처리 중복 전개가 차단됩니다.
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            {data.splitParents.map((parent) => (
+              <div
+                key={parent.orderId}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-white px-3 py-2 text-[11px]"
+              >
+                <div>
+                  <span className="mr-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">
+                    {parent.marketplaceName}
+                  </span>
+                  <span className="font-mono font-medium">{parent.marketplaceOrderId}</span>
+                  <span className="mx-1.5 text-muted-foreground">·</span>
+                  <span className="font-semibold text-foreground">{parent.productName}</span>
+                  {parent.optionText && <span className="text-muted-foreground"> ({parent.optionText})</span>}
+                  <span className="ml-1.5 font-semibold text-indigo-800">원본 {parent.quantity}세트 보존</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {parent.components.map((comp) => (
+                    <span
+                      key={comp.childOrderId}
+                      className={`rounded px-2 py-0.5 text-[10px] font-medium ${
+                        comp.mapped
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {comp.componentName} {comp.expandedQuantity}개 ({comp.mapped ? '매핑완료' : '매핑대기'})
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {splitTargetItem && (
+        <PreMappingSetSplitModal
+          item={splitTargetItem}
+          onClose={() => setSplitTargetItem(null)}
+          onCommitted={async (committed) => {
+            setStatusBanner({
+              tone: 'indigo',
+              title: `매핑 전 세트 분리 확정 (${committed.sourceMarketplaceOrderId} · 원본 ${committed.sourceSetQuantity}세트 보존)`,
+              detail: committed.children.map((c) => `${c.componentName} ${c.expandedQuantity}개`).join(' + '),
+            })
+            await loadUnmapped()
+          }}
+          onHeld={async (reason) => {
+            setStatusBanner({
+              tone: 'purple',
+              title: `미확정 세트 보류 완료 (${splitTargetItem.marketplaceOrderId})`,
+              detail: reason,
+            })
+            await loadUnmapped()
+          }}
+        />
+      )}
+
+      {holdTargetItem && (
+        <UnconfirmedSetHoldModal
+          item={holdTargetItem}
+          onClose={() => setHoldTargetItem(null)}
+          onHeld={async (reason) => {
+            setStatusBanner({
+              tone: 'purple',
+              title: `미확정 세트 보류 완료 (${holdTargetItem.marketplaceOrderId})`,
+              detail: `${reason} — 단품 매핑/재매칭이 차단됩니다.`,
+            })
+            await loadUnmapped()
+          }}
+        />
+      )}
+
       {selectedItem && (
         <ManualMappingEditorModal
           item={selectedItem}
-          batchOrderIds={batchOrderIds}
           onClose={() => setSelectedItem(null)}
           onSaved={async (saved) => {
-            setLastRematchBanner({
+            setStatusBanner({
+              tone: 'emerald',
               title: saved.action === 'attached'
                 ? `기존 매핑코드(${saved.mappingCode.code})에 연결 및 재매칭 완료`
                 : `신규 매핑코드(${saved.mappingCode.code}) 저장 및 재매칭 완료`,
@@ -483,22 +766,135 @@ export function OrderManualMappingPanel({
   )
 }
 
+function UnconfirmedSetHoldModal({
+  item,
+  onClose,
+  onHeld,
+}: {
+  item: UnmappedOrderItemView
+  onClose: () => void
+  onHeld: (reason: string) => Promise<void>
+}) {
+  const [reason, setReason] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSubmitting(true)
+    setError(null)
+    try {
+      const res = await fetch('/api/orders/manual-mapping/set-hold', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          orderId: item.orderId,
+          action: 'hold',
+          reason: reason.trim() || '세트 구성품 미확정 (확인 후 분리 필요)',
+        }),
+      })
+      const json = await res.json() as { reason?: string; error?: string }
+      if (!res.ok) {
+        setError(json.error ?? '미확정 세트 보류 처리에 실패했습니다.')
+        return
+      }
+      await onHeld(json.reason ?? '세트 구성품 미확정')
+      onClose()
+    } catch {
+      setError('보류 요청 중 네트워크 오류가 발생했습니다.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4"
+      onClick={() => !submitting && onClose()}
+    >
+      <form
+        onSubmit={(e) => void handleSubmit(e)}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md overflow-hidden rounded-xl border bg-background shadow-2xl"
+      >
+        <div className="flex items-center justify-between border-b bg-purple-50 px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <PauseCircle className="size-4 text-purple-700" />
+            <h3 className="text-sm font-semibold text-purple-950">미확정 세트 보류 처리</h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={submitting}
+            className="rounded p-1 text-muted-foreground hover:bg-muted"
+            aria-label="닫기"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+        <div className="space-y-3 p-5 text-xs">
+          <div className="rounded border bg-muted/20 p-2.5 text-[11px]">
+            <div className="font-mono text-muted-foreground">{item.marketplaceOrderId}</div>
+            <div className="mt-0.5 font-semibold text-foreground">{item.productName}</div>
+            {item.optionText && <div className="text-muted-foreground">옵션: {item.optionText}</div>}
+          </div>
+          <p className="text-[11px] text-purple-900">
+            구성이 확인되지 않은 세트 주문을 추측하거나 단품으로 매핑하지 않고 <strong>미확정 세트 보류</strong> 상태로 보관합니다. 보류 중에는 단품 매핑과 자동 재매칭이 차단됩니다.
+          </p>
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-foreground">보류 사유 (선택)</label>
+            <input
+              type="text"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="예: 구성품 수량 확인 필요"
+              disabled={submitting}
+              className="w-full rounded border bg-white px-2.5 py-1.5 text-xs"
+            />
+          </div>
+          {error && (
+            <div className="rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
+              {error}
+            </div>
+          )}
+        </div>
+        <div className="flex items-center justify-end gap-2 border-t bg-muted/20 px-5 py-3 text-xs">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={submitting}
+            className="rounded-md border bg-white px-3 py-1.5 font-medium hover:bg-muted disabled:opacity-50"
+          >
+            취소
+          </button>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="rounded-md bg-purple-700 px-3.5 py-1.5 font-medium text-white hover:bg-purple-800 disabled:opacity-50"
+          >
+            {submitting ? '보류 처리 중...' : '미확정 세트 보류'}
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
 function ManualMappingEditorModal({
   item,
-  batchOrderIds,
   onClose,
   onSaved,
 }: {
   item: UnmappedOrderItemView
-  batchOrderIds: string[]
   onClose: () => void
   onSaved: (result: ManualMappingSaveResult) => Promise<void>
 }) {
+  const isSplitComponent = item.setWorkflowState === 'split_component'
   const [matchMode, setMatchMode] = useState<ManualMappingMatchMode>('option')
   const [mappingName, setMappingName] = useState(item.productName)
   const [requestedCode, setRequestedCode] = useState('')
   const [note, setNote] = useState('')
-  const [skuQuery, setSkuQuery] = useState('')
+  const [skuQuery, setSkuQuery] = useState(item.splitInfo?.skuHint ?? '')
   const [skuResults, setSkuResults] = useState<ProductSearchResult[]>([])
   const [searching, setSearching] = useState(false)
   const [searched, setSearched] = useState(false)
@@ -518,7 +914,7 @@ function ManualMappingEditorModal({
     return () => clearTimeout(timer)
   }, [])
 
-  const runSkuSearch = useCallback(async (q: string) => {
+  const runSkuSearch = useCallback(async (q: string, autoPickExactSku?: string | null) => {
     const trimmed = q.trim()
     if (!trimmed) {
       setSkuResults([])
@@ -536,12 +932,31 @@ function ManualMappingEditorModal({
         return
       }
       const json = await res.json() as { results?: ProductSearchResult[] }
-      setSkuResults(json.results ?? [])
+      const results = json.results ?? []
+      setSkuResults(results)
       setSearched(true)
+      if (autoPickExactSku) {
+        const exact = results.find((r) => r.internalSku.trim().toLowerCase() === autoPickExactSku.trim().toLowerCase())
+        if (exact) {
+          setComponents((prev) => (prev.length > 0 ? prev : [{
+            sku: exact.internalSku,
+            quantity: 1,
+            productName: exact.name,
+            optionName: exact.optionHint ?? exact.optionName ?? null,
+          }]))
+        }
+      }
     } finally {
       setSearching(false)
     }
   }, [])
+
+  useEffect(() => {
+    const hint = item.splitInfo?.skuHint?.trim()
+    if (hint) {
+      void runSkuSearch(hint, hint)
+    }
+  }, [item.splitInfo?.skuHint, runSkuSearch])
 
   const handleQueryChange = (value: string) => {
     setSkuQuery(value)
@@ -592,6 +1007,14 @@ function ManualMappingEditorModal({
   const addComponent = (product: ProductSearchResult) => {
     setSaveError(null)
     setComponents((prev) => {
+      if (isSplitComponent) {
+        return [{
+          sku: product.internalSku,
+          quantity: 1,
+          productName: product.name,
+          optionName: product.optionHint ?? product.optionName ?? null,
+        }]
+      }
       const idx = prev.findIndex((c) => c.sku === product.internalSku)
       if (idx >= 0) {
         return prev.map((c, i) => (i === idx ? { ...c, quantity: c.quantity + 1 } : c))
@@ -609,6 +1032,7 @@ function ManualMappingEditorModal({
   }
 
   const updateComponentQty = (sku: string, rawQty: number) => {
+    if (isSplitComponent) return
     const nextQty = Number.isFinite(rawQty) ? Math.max(1, Math.min(10000, Math.floor(rawQty))) : 1
     setComponents((prev) => prev.map((c) => (c.sku === sku ? { ...c, quantity: nextQty } : c)))
   }
@@ -641,7 +1065,7 @@ function ManualMappingEditorModal({
           note: note.trim() || null,
           components: components.map((c) => ({ sku: c.sku, quantity: c.quantity })),
           rematch: true,
-          rematchOrderIds: Array.from(new Set([item.orderId, ...item.relatedOrderIds, ...batchOrderIds])),
+          rematchOrderIds: Array.from(new Set([item.orderId, ...item.relatedOrderIds])),
         }),
       })
       const json = await res.json() as ManualMappingSaveResult & {
@@ -709,11 +1133,21 @@ function ManualMappingEditorModal({
           <div className="space-y-3 text-xs">
             <div className="rounded-lg border bg-muted/20 p-3">
               <div className="mb-2 flex items-center justify-between">
-                <span className="font-semibold text-foreground">대상 미매핑 상품</span>
+                <span className="font-semibold text-foreground">
+                  {isSplitComponent ? '세트 분리 구성품 대상' : '대상 미매핑 상품'}
+                </span>
                 <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-800">
                   {item.marketplaceName}
                 </span>
               </div>
+              {isSplitComponent && item.splitInfo && (
+                <div className="mb-2 rounded border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[10px] text-indigo-900">
+                  원본 세트: <strong>{item.splitInfo.sourceProductName}</strong> ({item.splitInfo.sourceSetQuantity}세트) × 단위 {item.splitInfo.unitQuantity}개 = <strong>{item.splitInfo.expandedQuantity}개</strong>
+                  <div className="mt-0.5 text-indigo-800">
+                    이미 전개된 구성품이므로 중복 곱셈 방지를 위해 단품 SKU 1종(수량 1)으로 매핑합니다.
+                  </div>
+                </div>
+              )}
               <dl className="space-y-1.5 text-[11px]">
                 <div className="flex justify-between gap-2">
                   <dt className="text-muted-foreground">주문번호</dt>
@@ -970,7 +1404,9 @@ function ManualMappingEditorModal({
                       )}
                     </div>
                     <span className="text-[10px] text-blue-800">
-                      단품은 1개, 세트는 여러 SKU를 추가하고 수량을 지정하세요
+                      {isSplitComponent
+                        ? '세트 분리 구성품은 단품 SKU 1종(수량 1)으로 지정하세요 (이중 곱셈 방지)'
+                        : '단품 SKU를 선택하세요. 세트 주문은 목록의 "세트 분리"를 먼저 진행해 주세요'}
                     </span>
                   </div>
 
@@ -997,12 +1433,12 @@ function ManualMappingEditorModal({
                             <input
                               type="number"
                               min={1}
-                              max={10000}
+                              max={isSplitComponent ? 1 : 10000}
                               value={component.quantity}
                               onChange={(e) => updateComponentQty(component.sku, Number.parseInt(e.target.value, 10))}
-                              disabled={saving}
+                              disabled={saving || isSplitComponent}
                               aria-label={`${component.sku} 구성 수량`}
-                              className="w-14 rounded border px-1.5 py-1 text-right text-xs font-semibold tabular-nums text-foreground"
+                              className="w-14 rounded border px-1.5 py-1 text-right text-xs font-semibold tabular-nums text-foreground disabled:bg-muted/50"
                             />
                           </label>
                           <div className="text-right text-[10px] tabular-nums text-muted-foreground">
@@ -1101,14 +1537,16 @@ function ManualMappingEditorModal({
                                   {product.availableStock ?? '-'}
                                 </td>
                                 <td className="px-2.5 py-1.5 text-center">
-                                  <button
-                                    type="button"
-                                    onClick={() => addComponent(product)}
-                                    disabled={saving}
-                                    className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
-                                  >
-                                    {selectedEntry ? `+1 (${selectedEntry.quantity})` : '추가'}
-                                  </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => addComponent(product)}
+                                      disabled={saving}
+                                      className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                                    >
+                                      {isSplitComponent
+                                        ? (selectedEntry ? '선택됨' : '선택')
+                                        : (selectedEntry ? `+1 (${selectedEntry.quantity})` : '추가')}
+                                    </button>
                                 </td>
                               </tr>
                             )

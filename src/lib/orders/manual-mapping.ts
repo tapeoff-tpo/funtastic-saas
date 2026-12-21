@@ -27,6 +27,17 @@ import {
   type MappingSource,
 } from './mapping-match'
 import { usesSkuMappingKey } from './mapping-key-marketplaces'
+import {
+  getPreMappingSetHoldMeta,
+  getPreMappingSetSplitComponentMeta,
+  getPreMappingSetSplitParentMeta,
+  isPreMappingSetComponent,
+  isPreMappingSetHeld,
+  isPreMappingSetSourceParent,
+  isSetComponentProductKey,
+  looksLikeSetProduct,
+  type PreMappingSetSplitComponentMeta,
+} from './pre-mapping-set-split-meta'
 
 type DbExecutor = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0]
 
@@ -95,6 +106,9 @@ export type ManualMappingConflictCode =
   | 'product_level_rule_conflict'
   | 'legacy_marketplace_conflict'
   | 'mapping_code_conflict'
+  | 'unconfirmed_set_held'
+  | 'set_split_parent_blocked'
+  | 'split_component_single_sku_only'
 
 export interface ManualMappingComponentInput {
   sku: string
@@ -210,6 +224,30 @@ export interface ManualMappingSaveResult {
   rematch: ManualMappingRematchSummary
 }
 
+export interface PreservedSplitParentView {
+  orderId: string
+  orderItemId: string
+  marketplaceId: string
+  marketplaceName: string
+  marketplaceOrderId: string
+  orderedAt: string
+  productName: string
+  optionText: string | null
+  quantity: number
+  splitAt: string
+  components: Array<{
+    index: number
+    componentName: string
+    optionText: string | null
+    unitQuantity: number
+    expandedQuantity: number
+    skuHint: string | null
+    childOrderId: string
+    childOrderItemId: string
+    mapped: boolean
+  }>
+}
+
 export interface UnmappedOrderItemView {
   orderId: string
   orderItemId: string
@@ -225,7 +263,27 @@ export interface UnmappedOrderItemView {
   derivedProductId: string
   derivedOptionId: string
   hasOptionText: boolean
-  mappingState: 'unmapped' | 'conflict' | 'ready'
+  mappingState: 'unmapped' | 'conflict' | 'ready' | 'held_set'
+  setWorkflowState: 'normal' | 'split_component' | 'unconfirmed_set_hold'
+  setSuspect: boolean
+  splitInfo: Pick<
+    PreMappingSetSplitComponentMeta,
+    | 'sourceOrderId'
+    | 'sourceMarketplaceOrderId'
+    | 'sourceProductName'
+    | 'sourceOptionText'
+    | 'sourceSetQuantity'
+    | 'partIndex'
+    | 'totalComponents'
+    | 'unitQuantity'
+    | 'expandedQuantity'
+    | 'skuHint'
+    | 'componentProductKey'
+  > | null
+  holdInfo: {
+    reason: string | null
+    heldAt: string
+  } | null
   relatedOrderCount: number
   relatedOrderIds: string[]
   preflightConflicts: ManualMappingConflict[]
@@ -239,8 +297,12 @@ export interface UnmappedOrderListResult {
     needsManualMappingItems: number
     conflictItems: number
     groupedKeysCount: number
+    heldUnconfirmedSetOrders: number
+    splitComponentItems: number
+    splitSourceOrders: number
   }
   items: UnmappedOrderItemView[]
+  splitParents: PreservedSplitParentView[]
   marketplaces: Array<{
     marketplaceId: string
     marketplaceName: string
@@ -621,6 +683,8 @@ async function findMatchingUnmappedOrdersForSource(
       eq(orders.status, 'new'),
       isNull(orders.mappedAt),
       eq(orders.marketplaceId, source.marketplaceId),
+      sql`COALESCE(${orders.rawData}->'preMappingSetSplit'->>'role', '') <> 'source-parent'`,
+      sql`COALESCE(${orders.rawData}->'preMappingSetHold'->>'status', '') <> 'held'`,
     ))
 
   const syntheticSource: MappingSource = {
@@ -662,6 +726,52 @@ async function inspectManualMappingConflictsWithExecutor(
   const resolvedSource = resolveManualMappingSource(input)
   const conflicts: ManualMappingConflict[] = []
   const { normalized: normalizedComponents, errors: componentErrors } = normalizeComponentInputs(input.components)
+
+  // Check pre-mapping set split / hold guards on the target orderItem (if provided)
+  let targetIsSplitComponent = isSetComponentProductKey(resolvedSource.marketplaceProductId)
+  if (input.orderItemId?.trim()) {
+    const [targetItemRow] = await executor
+      .select({
+        rawData: orders.rawData,
+      })
+      .from(orderItems)
+      .innerJoin(orders, eq(orders.id, orderItems.orderId))
+      .where(and(
+        eq(orders.userId, userId),
+        eq(orderItems.id, input.orderItemId.trim()),
+      ))
+      .limit(1)
+
+    if (targetItemRow) {
+      if (isPreMappingSetSourceParent(targetItemRow.rawData)) {
+        conflicts.push({
+          code: 'set_split_parent_blocked',
+          severity: 'blocking',
+          message: '이미 매핑 전 세트 분리된 원본 주문은 직접 매핑할 수 없습니다. 생성된 구성품 주문을 매핑해 주세요.',
+        })
+      } else if (isPreMappingSetHeld(targetItemRow.rawData)) {
+        conflicts.push({
+          code: 'unconfirmed_set_held',
+          severity: 'blocking',
+          message: '미확정 세트 보류 상태의 주문은 추측하거나 단품으로 매핑할 수 없습니다. 세트 구성을 확정·분리하거나 보류를 해제해 주세요.',
+        })
+      } else if (isPreMappingSetComponent(targetItemRow.rawData)) {
+        targetIsSplitComponent = true
+      }
+    }
+  }
+
+  if (
+    targetIsSplitComponent
+    && normalizedComponents.length > 0
+    && (normalizedComponents.length > 1 || normalizedComponents[0].quantity > 1)
+  ) {
+    conflicts.push({
+      code: 'split_component_single_sku_only',
+      severity: 'blocking',
+      message: '이미 세트 분리로 수량이 전개된 구성품 주문은 이중 곱셈 방지를 위해 단품 SKU 1종(수량 1)으로만 매핑할 수 있습니다.',
+    })
+  }
 
   if (!resolvedSource.marketplaceId || !resolvedSource.marketplaceProductId) {
     conflicts.push({
@@ -1243,6 +1353,7 @@ async function countRemainingUnmapped(
       eq(orders.userId, userId),
       eq(orders.status, 'new'),
       isNull(orders.mappedAt),
+      sql`COALESCE(${orders.rawData}->'preMappingSetSplit'->>'role', '') <> 'source-parent'`,
     ))
 
   return {
@@ -1358,6 +1469,24 @@ export async function safeRematchOrders(
     const items = rowsByOrderId.get(orderId) ?? []
     const marketplaceOrderId = orderNoById.get(orderId) ?? orderId
     let orderFailureReason: string | null = null
+
+    if (items.length > 0 && isPreMappingSetSourceParent(items[0].rawData)) {
+      failures.push({
+        orderId,
+        marketplaceOrderId,
+        reason: '매핑 전 세트 분리 완료된 원본 주문입니다. 분리된 구성품 주문을 매핑해 주세요.',
+      })
+      continue
+    }
+
+    if (items.length > 0 && isPreMappingSetHeld(items[0].rawData)) {
+      failures.push({
+        orderId,
+        marketplaceOrderId,
+        reason: '미확정 세트 보류 상태의 주문은 단품으로 재매칭할 수 없습니다. 세트 구성을 확정·분리하거나 보류를 해제해 주세요.',
+      })
+      continue
+    }
 
     for (const item of items) {
       const candidateIds = Array.from(new Set(
@@ -1701,7 +1830,10 @@ export async function listUnmappedOrderItemsForCollect(
   ]
 
   if (filterOrderIds.length > 0) {
-    whereParts.push(inArray(orders.id, filterOrderIds))
+    whereParts.push(or(
+      inArray(orders.id, filterOrderIds),
+      sql`(${orders.rawData}->'preMappingSetSplit'->>'sourceOrderId') IN (${sql.join(filterOrderIds.map((id) => sql`${id}`), sql`, `)})`,
+    )!)
   }
   if (trimmedMarket) {
     whereParts.push(eq(orders.marketplaceId, trimmedMarket))
@@ -1717,35 +1849,101 @@ export async function listUnmappedOrderItemsForCollect(
     )!)
   }
 
-  // Select ONLY non-PII columns (no buyer/recipient name, phone, address, or deliveryMessage)
-  const rawRows = await db
-    .select({
-      orderId: orders.id,
-      orderItemId: orderItems.id,
-      marketplaceId: orders.marketplaceId,
-      marketplaceOrderId: orders.marketplaceOrderId,
-      orderedAt: orders.orderedAt,
-      rawData: orders.rawData,
-      marketplaceItemId: orderItems.marketplaceItemId,
-      sku: orderItems.sku,
-      productName: orderItems.productName,
-      optionText: orderItems.optionText,
-      quantity: orderItems.quantity,
-    })
-    .from(orders)
-    .innerJoin(orderItems, eq(orderItems.orderId, orders.id))
-    .where(and(...whereParts))
-    .orderBy(desc(orders.collectedAt), desc(orders.orderedAt), desc(orders.id))
-    .limit(limit)
+  const activeWhereParts = [
+    ...whereParts,
+    sql`COALESCE(${orders.rawData}->'preMappingSetSplit'->>'role', '') <> 'source-parent'`,
+  ]
+  const splitParentWhereParts = [
+    ...whereParts,
+    sql`COALESCE(${orders.rawData}->'preMappingSetSplit'->>'role', '') = 'source-parent'`,
+  ]
 
-  const totalCounts = await db
-    .select({
-      ordersCount: sql<number>`COUNT(DISTINCT ${orders.id})::int`,
-      itemsCount: sql<number>`COUNT(${orderItems.id})::int`,
-    })
-    .from(orders)
-    .innerJoin(orderItems, eq(orderItems.orderId, orders.id))
-    .where(and(...whereParts))
+  // Select ONLY non-PII columns (no buyer/recipient name, phone, address, or deliveryMessage)
+  const [rawRows, splitParentRawRows, totalCounts] = await Promise.all([
+    db
+      .select({
+        orderId: orders.id,
+        orderItemId: orderItems.id,
+        marketplaceId: orders.marketplaceId,
+        marketplaceOrderId: orders.marketplaceOrderId,
+        orderedAt: orders.orderedAt,
+        rawData: orders.rawData,
+        marketplaceItemId: orderItems.marketplaceItemId,
+        sku: orderItems.sku,
+        productName: orderItems.productName,
+        optionText: orderItems.optionText,
+        quantity: orderItems.quantity,
+      })
+      .from(orders)
+      .innerJoin(orderItems, eq(orderItems.orderId, orders.id))
+      .where(and(...activeWhereParts))
+      .orderBy(desc(orders.collectedAt), desc(orders.orderedAt), desc(orders.id))
+      .limit(limit),
+    db
+      .select({
+        orderId: orders.id,
+        orderItemId: orderItems.id,
+        marketplaceId: orders.marketplaceId,
+        marketplaceOrderId: orders.marketplaceOrderId,
+        orderedAt: orders.orderedAt,
+        rawData: orders.rawData,
+        productName: orderItems.productName,
+        optionText: orderItems.optionText,
+        quantity: orderItems.quantity,
+      })
+      .from(orders)
+      .innerJoin(orderItems, eq(orderItems.orderId, orders.id))
+      .where(and(...splitParentWhereParts))
+      .orderBy(desc(orders.updatedAt), desc(orders.id))
+      .limit(100),
+    db
+      .select({
+        ordersCount: sql<number>`COUNT(DISTINCT ${orders.id})::int`,
+        itemsCount: sql<number>`COUNT(${orderItems.id})::int`,
+      })
+      .from(orders)
+      .innerJoin(orderItems, eq(orderItems.orderId, orders.id))
+      .where(and(...activeWhereParts)),
+  ])
+
+  const allChildOrderIds = Array.from(new Set(
+    splitParentRawRows.flatMap((row) => getPreMappingSetSplitParentMeta(row.rawData)?.childOrderIds ?? []),
+  ))
+  const childStatusRows = allChildOrderIds.length > 0
+    ? await db
+        .select({ id: orders.id, mappedAt: orders.mappedAt })
+        .from(orders)
+        .where(and(eq(orders.userId, userId), inArray(orders.id, allChildOrderIds)))
+    : []
+  const childMappedById = new Map(childStatusRows.map((row) => [row.id, Boolean(row.mappedAt)]))
+
+  const splitParents: PreservedSplitParentView[] = splitParentRawRows.flatMap((row) => {
+    const meta = getPreMappingSetSplitParentMeta(row.rawData)
+    if (!meta) return []
+    return [{
+      orderId: row.orderId,
+      orderItemId: row.orderItemId,
+      marketplaceId: row.marketplaceId,
+      marketplaceName: getMarketplaceDisplayName(row.marketplaceId, row.rawData),
+      marketplaceOrderId: row.marketplaceOrderId,
+      orderedAt: row.orderedAt instanceof Date ? row.orderedAt.toISOString() : String(row.orderedAt),
+      productName: row.productName,
+      optionText: row.optionText,
+      quantity: row.quantity,
+      splitAt: meta.splitAt,
+      components: (meta.components ?? []).map((comp) => ({
+        index: comp.index,
+        componentName: comp.componentName,
+        optionText: comp.optionText ?? null,
+        unitQuantity: comp.unitQuantity,
+        expandedQuantity: comp.expandedQuantity,
+        skuHint: comp.skuHint ?? null,
+        childOrderId: comp.childOrderId,
+        childOrderItemId: comp.childOrderItemId,
+        mapped: childMappedById.get(comp.childOrderId) ?? false,
+      })),
+    }]
+  })
 
   const totalUnmappedOrders = totalCounts[0]?.ordersCount ?? 0
   const totalUnmappedItems = totalCounts[0]?.itemsCount ?? 0
@@ -1759,8 +1957,12 @@ export async function listUnmappedOrderItemsForCollect(
         needsManualMappingItems: 0,
         conflictItems: 0,
         groupedKeysCount: 0,
+        heldUnconfirmedSetOrders: 0,
+        splitComponentItems: 0,
+        splitSourceOrders: splitParents.length,
       },
       items: [],
+      splitParents,
       marketplaces: [],
     }
   }
@@ -1893,8 +2095,10 @@ export async function listUnmappedOrderItemsForCollect(
   }
 
   const readyOrderIds = new Set<string>()
+  const heldOrderIds = new Set<string>()
   let needsManualMappingItems = 0
   let conflictItems = 0
+  let splitComponentItems = 0
   const marketplaceCounts = new Map<string, { marketplaceId: string; marketplaceName: string; count: number }>()
 
   const items: UnmappedOrderItemView[] = derivedRows.map((row) => {
@@ -1905,6 +2109,19 @@ export async function listUnmappedOrderItemsForCollect(
       marketplaceName: row.marketplaceName,
       count: 1,
     })
+
+    const splitComponentMeta = getPreMappingSetSplitComponentMeta(row.rawData)
+    const holdMeta = getPreMappingSetHoldMeta(row.rawData)
+    const isHeldSet = isPreMappingSetHeld(row.rawData)
+    const setWorkflowState: UnmappedOrderItemView['setWorkflowState'] = splitComponentMeta
+      ? 'split_component'
+      : isHeldSet
+        ? 'unconfirmed_set_hold'
+        : 'normal'
+
+    if (splitComponentMeta) {
+      splitComponentItems += 1
+    }
 
     const preflightConflicts: ManualMappingConflict[] = []
 
@@ -1919,9 +2136,19 @@ export async function listUnmappedOrderItemsForCollect(
           row.productName,
         )
 
-    let mappingState: 'unmapped' | 'conflict' | 'ready' = 'unmapped'
+    let mappingState: UnmappedOrderItemView['mappingState'] = 'unmapped'
 
-    if (matchedCodeId === '__direct_sku__') {
+    if (isHeldSet) {
+      mappingState = 'held_set'
+      heldOrderIds.add(row.orderId)
+      preflightConflicts.push({
+        code: 'unconfirmed_set_held',
+        severity: 'blocking',
+        message: holdMeta?.reason
+          ? `미확정 세트 보류 (${holdMeta.reason}) — 단품 매핑/추측 차단`
+          : '미확정 세트 보류 — 구성 확정·분리 전 단품 매핑 차단',
+      })
+    } else if (matchedCodeId === '__direct_sku__') {
       mappingState = 'ready'
       readyOrderIds.add(row.orderId)
     } else if (matchedCodeId) {
@@ -2041,6 +2268,29 @@ export async function listUnmappedOrderItemsForCollect(
       derivedOptionId: row.derivedOptionId,
       hasOptionText: Boolean(row.optionText?.trim()),
       mappingState,
+      setWorkflowState,
+      setSuspect: setWorkflowState === 'normal' && looksLikeSetProduct(row.productName, row.optionText),
+      splitInfo: splitComponentMeta
+        ? {
+            sourceOrderId: splitComponentMeta.sourceOrderId,
+            sourceMarketplaceOrderId: splitComponentMeta.sourceMarketplaceOrderId,
+            sourceProductName: splitComponentMeta.sourceProductName,
+            sourceOptionText: splitComponentMeta.sourceOptionText,
+            sourceSetQuantity: splitComponentMeta.sourceSetQuantity,
+            partIndex: splitComponentMeta.partIndex,
+            totalComponents: splitComponentMeta.totalComponents,
+            unitQuantity: splitComponentMeta.unitQuantity,
+            expandedQuantity: splitComponentMeta.expandedQuantity,
+            skuHint: splitComponentMeta.skuHint,
+            componentProductKey: splitComponentMeta.componentProductKey,
+          }
+        : null,
+      holdInfo: isHeldSet && holdMeta
+        ? {
+            reason: holdMeta.reason ?? null,
+            heldAt: holdMeta.heldAt,
+          }
+        : null,
       relatedOrderCount: relatedOrderIds.length,
       relatedOrderIds,
       preflightConflicts,
@@ -2055,8 +2305,12 @@ export async function listUnmappedOrderItemsForCollect(
       needsManualMappingItems,
       conflictItems,
       groupedKeysCount: orderIdsByGroupKey.size,
+      heldUnconfirmedSetOrders: heldOrderIds.size,
+      splitComponentItems,
+      splitSourceOrders: splitParents.length,
     },
     items,
+    splitParents,
     marketplaces: [...marketplaceCounts.values()].sort((a, b) => b.count - a.count),
   }
 }
@@ -2070,6 +2324,8 @@ export async function listAllUnmappedOrderIds(userId: string, limit = 500): Prom
       eq(orders.status, 'new'),
       isNull(orders.mappedAt),
       ne(orders.marketplaceOrderId, ''),
+      sql`COALESCE(${orders.rawData}->'preMappingSetSplit'->>'role', '') <> 'source-parent'`,
+      sql`COALESCE(${orders.rawData}->'preMappingSetHold'->>'status', '') <> 'held'`,
     ))
     .orderBy(desc(orders.collectedAt), desc(orders.id))
     .limit(limit)

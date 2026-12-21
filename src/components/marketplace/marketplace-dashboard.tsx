@@ -590,9 +590,9 @@ export function MarketplaceDashboard({ connections, importTemplates: initialImpo
                 ? 'border-amber-400 bg-amber-100 text-amber-900'
                 : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
             }`}
-            title="주문수집 화면에서 미매핑 상품·옵션을 직접 단품/세트 매핑 및 재매칭"
+            title="매핑 전 세트 분리·미확정 세트 보류·수동 SKU 매핑 및 재매칭"
           >
-            미매핑 수동 매핑
+            세트 분리 · 수동 매핑
           </button>
         </div>
       </div>
@@ -1985,7 +1985,7 @@ function OrderConfirmationExcelUpload({
                     <div className="space-y-2.5 rounded-md border border-amber-200 bg-amber-50/50 p-3.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-amber-950">
-                          업로드 후 매핑 현황 (고객 개인정보 제외)
+                          업로드 후 세트 분리 · 매핑 현황 (고객 개인정보 제외)
                         </span>
                         <div className="flex flex-wrap items-center gap-2 text-[11px]">
                           <span className="rounded bg-white px-2 py-0.5 text-emerald-700 ring-1 ring-emerald-200">
@@ -1999,6 +1999,9 @@ function OrderConfirmationExcelUpload({
                           </span>
                         </div>
                       </div>
+                      <p className="text-[11px] text-amber-900">
+                        세트 주문은 매핑 전에 먼저 구성품과 수량으로 분리(미확정은 보류)한 뒤 분리된 구성품을 매핑해 주세요.
+                      </p>
 
                       {postImportRematch && (
                         <div className="rounded border border-emerald-200 bg-white px-3 py-2 text-[11px] text-emerald-900">
@@ -2074,7 +2077,7 @@ function OrderConfirmationExcelUpload({
                     onClick={openManualMappingFromResult}
                     className="rounded-md bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700"
                   >
-                    미매핑 상품·옵션 바로 매핑하기
+                    세트 분리 · 수동 매핑 열기
                   </button>
                   <Link
                     href="/orders?status=new"

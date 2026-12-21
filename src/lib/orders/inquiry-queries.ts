@@ -67,6 +67,7 @@ export async function upsertInquiries(
           rawData: item.rawData,
           updatedAt: sql`NOW()`,
         },
+        setWhere: sql`coalesce(${inquiries.rawData}->>'source', '') <> 'manual'`,
       })
       .returning({
         id: inquiries.id,
@@ -77,7 +78,7 @@ export async function upsertInquiries(
     const row = result[0]
     if (row && row.createdAt.getTime() === row.updatedAt.getTime()) {
       inserted++
-    } else {
+    } else if (row) {
       updated++
     }
   }

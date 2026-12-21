@@ -1758,6 +1758,7 @@ export async function upsertClaim(
     .from(orders)
     .where(
       and(
+        eq(orders.userId, userId),
         eq(orders.marketplaceId, claim.marketplaceId),
         eq(orders.marketplaceOrderId, claim.marketplaceOrderId)
       )
@@ -1770,26 +1771,19 @@ export async function upsertClaim(
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
       .where(
         and(
+          eq(orders.userId, userId),
           eq(orders.marketplaceId, claim.marketplaceId),
           eq(orderItems.marketplaceItemId, claim.marketplaceClaimId)
         )
       )
       .limit(1)
 
-    if (!itemMatchedOrder) {
-      console.warn(
-        `[OrderCollector] Skipping claim ${claim.marketplaceClaimId}: ` +
-          `no matching order found for ${claim.marketplaceOrderId}`
-      )
-      return false
-    }
-
-    matchingOrders.push(itemMatchedOrder)
+    if (itemMatchedOrder) matchingOrders.push(itemMatchedOrder)
   }
 
-  const orderId = matchingOrders[0].id
+  const orderId = matchingOrders[0]?.id ?? null
 
-  await db
+  const changed = await db
     .insert(claims)
     .values({
       orderId,
@@ -1799,7 +1793,7 @@ export async function upsertClaim(
       claimType: claim.claimType,
       claimStatus: claim.claimStatus,
       reason: claim.reason,
-      rawData: claim.rawData,
+      rawData: { ...claim.rawData, marketplaceOrderId: claim.marketplaceOrderId },
       requestedAt: claim.requestedAt,
     })
     .onConflictDoUpdate({
@@ -1810,7 +1804,9 @@ export async function upsertClaim(
         rawData: claim.rawData,
         updatedAt: new Date(),
       },
+      setWhere: sql`coalesce(${claims.rawData}->>'source', '') <> 'manual-cs'`,
     })
+    .returning({ id: claims.id })
 
-  return true
+  return changed.length > 0
 }

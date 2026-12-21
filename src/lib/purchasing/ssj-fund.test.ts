@@ -258,3 +258,23 @@ it('subtracts confirmed bulk payments in Ecount mode and replaces same-order est
     rawFiles.mockRestore()
   }
 })
+
+it.each([
+  ['86', 60_000, 0, 6_000_000, 6_950_858],
+  ['88', 150_000, 2_049_142, 12_950_858, 0],
+])('applies a company USD remittance to advances first (%s)', async (tail, openingDebt, remainingDebt, repayment, credit) => {
+  const userId = event(tail)
+  await addSsjFundEvent({ ...actor, userId, eventId: event('90'), kind: 'opening', amount: 100, openingDebt })
+  const incoming = {
+    ...actor, userId, eventId: event('91'), kind: 'remittance' as const, amount: 26_904_000,
+    remittance: { usdRates: { krwPerUsd: 1345.20, cnyPerUsd: 6.6857, chinaFeeCny: 200 }, feePercent: 3 },
+  }
+  await addSsjFundEvent(incoming)
+  await addSsjFundEvent(incoming)
+  const data = await getSsjFundData(userId)
+  expect(data).toMatchObject({ debtCents: remainingDebt, balanceCents: 10_000 + credit })
+  expect(data.events.find(({ id }) => id === incoming.eventId)).toMatchObject({
+    accountCents: credit, debtCents: repayment, remittanceConversion: { netCents: 12_950_858 },
+  })
+  expect(data.monthlyFunding[0].remittanceKrw).toBe(26_904_000)
+})

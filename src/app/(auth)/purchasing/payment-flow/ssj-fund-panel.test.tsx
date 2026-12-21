@@ -63,7 +63,7 @@ it.each([false, true])('previews a won deposit (local preview: %s)', async (prev
     const details = await screen.findByRole('dialog', { name: '우리 회사 입금 상세' })
     expect(within(details).getByText('1,345.20')).toBeVisible()
     expect(within(details).getByText('6.6857')).toBeVisible()
-    expect(within(details).getByText('129,508.58 元')).toBeVisible()
+    expect(within(details).getByText('계정 입금액').nextElementSibling).toHaveTextContent('129,508.58 元')
   }
 })
 

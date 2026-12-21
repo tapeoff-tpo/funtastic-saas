@@ -173,6 +173,8 @@ function CompanyRemittanceDetails({ event }: { event: SsjEvent }) {
       ['업체 수수료율', conversion.feePercent + '%'],
       ['업체 수수료', yuan(conversion.feeCents)],
     ] : []),
+    ...(conversion ? [['수수료 차감 후', yuan(conversion.netCents)]] : []),
+    ['선충전금 상환액', yuan(event.debtCents)],
     ['계정 입금액', yuan(event.accountCents)],
     ...(event.memo ? [['메모', event.memo]] : []),
   ]
@@ -233,14 +235,15 @@ function EventForm({ opening = false, unavailable = false, onPreviewSave, outsta
     ? isDirectDeposit ? calculateSsjDirectDeposit(Number(remittanceAmount), Number(feePercent))
       : rates ? calculateSsjUsdRemittance(Number(remittanceAmount), rates, Number(feePercent)) : null
     : null
+  const repayment = conversion ? splitSsjDirectDeposit(conversion.netCents, outstandingAdvanceCents) : null
   const [state, action, pending] = useActionState<Awaited<ReturnType<typeof saveSsjFundEvent>>, FormData>(async (previous, form) => {
     if (onPreviewSave) {
-      if (form.get('kind') !== 'remittance' || !conversion || !('usdCents' in conversion) || conversion.netCents <= 0) {
+      if (form.get('kind') !== 'remittance' || !conversion || !('usdCents' in conversion) || conversion.netCents <= 0 || !repayment) {
         return { error: '미리보기에서 우리 회사 입금 금액을 확인해 주세요.' }
       }
       const id = crypto.randomUUID()
       onPreviewSave({
-        id, kind: 'remittance', accountCents: conversion.netCents, debtCents: 0,
+        id, kind: 'remittance', accountCents: repayment.accountCents, debtCents: repayment.repaidCents,
         occurredAt: new Date().toISOString(), memo: String(form.get('memo') ?? '').trim() || null,
         remittanceConversion: conversion,
       })
@@ -294,8 +297,6 @@ function EventForm({ opening = false, unavailable = false, onPreviewSave, outsta
     }
   }
 
-  const repayment = isDirectDeposit && conversion
-    ? splitSsjDirectDeposit(conversion.netCents, outstandingAdvanceCents) : null
   return (
     <form action={action} onSubmit={() => {
       if (onPreviewSave) return
@@ -410,7 +411,7 @@ function EventForm({ opening = false, unavailable = false, onPreviewSave, outsta
               )}
               <dt>수수료 차감 전</dt><dd className="text-right">{conversion ? yuan(conversion.grossCents) : '—'}</dd>
               <dt>수수료</dt><dd className="text-right">{conversion ? yuan(conversion.feeCents) : '—'}</dd>
-              {isDirectDeposit && <><dt>선충전금 상환액</dt><dd className="text-right">{repayment ? yuan(repayment.repaidCents) : '—'}</dd></>}
+              <dt>선충전금 상환액</dt><dd className="text-right">{repayment ? yuan(repayment.repaidCents) : '—'}</dd>
               <dt className="font-semibold">계정 입금액</dt><dd className="text-right font-semibold">
                 {conversion ? yuan(repayment?.accountCents ?? conversion.netCents) : '—'}
               </dd>
@@ -476,15 +477,19 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
   const monthlyPayments = data.monthlyPayments ?? []
   const visiblePayments = showAllPaymentMonths ? monthlyPayments : monthlyPayments.filter((payment) => payment.month === month)
   const unpaid = pendingTotal(data.pending)
-  const remittance = unpaid !== null && data.balanceCents !== null && data.debtCents !== null
-    ? data.debtCents + Math.max(0, unpaid - data.balanceCents) : null
+  const balanceCents = data.balanceCents === null ? null
+    : previewEvents.reduce((balance, event) => balance + event.accountCents, data.balanceCents)
+  const debtCents = data.debtCents === null ? null
+    : previewEvents.reduce((debt, event) => debt - event.debtCents, data.debtCents)
+  const remittance = unpaid !== null && balanceCents !== null && debtCents !== null
+    ? debtCents + Math.max(0, unpaid - balanceCents) : null
   const cards = [
     {
-      label: '현재 계정 잔액', value: data.balanceCents, detail: data.calculationBasis === 'ecount' ? 'Ecount 로우데이터 · SSJ 등록 거래' : '1688 계정 기준',
+      label: '현재 계정 잔액', value: balanceCents, detail: data.calculationBasis === 'ecount' ? 'Ecount 로우데이터 · SSJ 등록 거래' : '1688 계정 기준',
       canRecheck: data.calculationBasis !== 'ecount' && data.unknownDebits > 0,
       provisional: data.unknownDebits > 0,
     },
-    { label: 'SSJ 선충전금', value: data.debtCents, detail: '미상환 금액' },
+    { label: 'SSJ 선충전금', value: debtCents, detail: '미상환 금액' },
     { label: '송금 필요 금액', value: remittance, detail: 'SSJ 상환액 + 전체 미결제 부족분', provisional: data.unknownDebits > 0 },
   ]
   return (
@@ -612,7 +617,7 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
         <details className="justify-self-end max-w-md">
           <summary className="ml-auto w-fit cursor-pointer rounded-md border px-3 py-2 text-sm font-medium hover:bg-muted">거래 내용 입력</summary>
           <div className="mt-3 rounded-md border p-3">
-            <EventForm unavailable={!data.openingAt} outstandingAdvanceCents={data.debtCents ?? 0}
+            <EventForm unavailable={!data.openingAt} outstandingAdvanceCents={debtCents ?? 0}
               onPreviewSave={preview ? (event) => {
                 setPreviewEvents((events) => [event, ...events])
                 setSelectedMonth(koreaDate.format(new Date(event.occurredAt)).slice(0, 7))

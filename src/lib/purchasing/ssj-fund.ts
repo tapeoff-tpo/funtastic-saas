@@ -240,7 +240,7 @@ export async function addSsjFundEvent(input: {
     if (input.kind === 'remittance' && (!conversion || conversion.netCents <= 0)) {
       throw new Error('계정에 반영할 입금액을 확인해 주세요.')
     }
-    const repayment = conversion && 'currency' in conversion
+    const repayment = conversion && ('currency' in conversion || 'usdCents' in conversion)
       ? splitSsjDirectDeposit(conversion.netCents, outstandingAdvanceCents(events)) : null
     const account = repayment?.accountCents ?? conversion?.netCents ?? cents(input.amount)
     const debt = input.kind === 'opening' ? cents(input.openingDebt ?? 0)

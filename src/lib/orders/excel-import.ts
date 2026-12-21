@@ -13,6 +13,10 @@ import {
   type OrderImportMapping,
 } from './excel-import-fields'
 import { formatExcelDateCell } from './import-date'
+import {
+  isSabangnetOrderConfirmationWorkbook,
+  parseSabangnetOrderConfirmationWorkbook,
+} from './sabangnet-order-confirmation-excel'
 
 /** Map of Korean header names to internal field keys */
 const HEADER_MAP: Record<string, string> = {
@@ -85,6 +89,13 @@ export interface ParsedOrderRow {
   marketplaceItemId?: string
   deliveryMessage?: string
   shippingFee?: number
+  marketplaceId?: string
+  marketplaceName?: string
+  marketplaceAccount?: string
+  sabangnetOrderNumber?: string
+  sabangnetProductCode?: string
+  sabangnetProductName?: string
+  importFormat?: 'sabangnet-order-confirmation'
 }
 
 export interface ParseError {
@@ -95,6 +106,7 @@ export interface ParseError {
 export interface ParseResult {
   rows: ParsedOrderRow[]
   errors: ParseError[]
+  detectedFormat?: 'sabangnet-order-confirmation'
 }
 
 /**
@@ -113,6 +125,10 @@ export async function parseOrderExcel(
 
   if (workbook.worksheets.length === 0) {
     return { rows: [], errors: [{ row: 0, message: '시트를 찾을 수 없습니다' }] }
+  }
+
+  if (isSabangnetOrderConfirmationWorkbook(workbook)) {
+    return parseSabangnetOrderConfirmationWorkbook(workbook)
   }
 
   const colMap: Record<string, number> = {}

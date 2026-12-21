@@ -566,6 +566,7 @@ export function MarketplaceDashboard({ connections, importTemplates: initialImpo
           >
             엑셀양식관리
           </button>
+          <OrderConfirmationExcelUpload />
         </div>
       </div>
 
@@ -1588,5 +1589,310 @@ function ResultRow({ log, now }: { log: JobLogResult & { displayName: string }, 
         )}
       </div>
     </div>
+  )
+}
+
+interface OrderConfirmationPreviewResponse {
+  dryRun: boolean
+  detectedFormat?: string | null
+  totalOrders?: number
+  totalItems?: number
+  wouldInsertOrders?: number
+  wouldInsertItems?: number
+  skippedOrders?: number
+  skippedItems?: number
+  inserted?: number
+  insertedItems?: number
+  skipped?: number
+  mappingSummary?: {
+    mappedItems: number
+    unmappedItems: number
+    conflictItems: number
+    mappedOrders: number
+    partialMappedOrders: number
+    unmappedOrders: number
+    conflictOrders: number
+    setItems: number
+  }
+  marketplaces?: Array<{
+    marketplaceId: string
+    marketplaceName: string
+    orders: number
+    items: number
+    wouldInsertOrders: number
+    skippedOrders: number
+    mappedItems: number
+    unmappedItems: number
+    conflictItems: number
+    setItems: number
+  }>
+  errors?: Array<{ row: number; message: string }>
+  error?: string
+}
+
+function OrderConfirmationExcelUpload() {
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [preview, setPreview] = useState<OrderConfirmationPreviewResponse | null>(null)
+  const [importResult, setImportResult] = useState<OrderConfirmationPreviewResponse | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [committing, setCommitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const closeModal = () => {
+    if (loading || committing) return
+    setSelectedFile(null)
+    setPreview(null)
+    setImportResult(null)
+    setError(null)
+  }
+
+  const runPreview = async (file: File) => {
+    setSelectedFile(file)
+    setPreview(null)
+    setImportResult(null)
+    setError(null)
+    setLoading(true)
+
+    try {
+      const formData = new FormData()
+      formData.append('file', file)
+      formData.append('marketplaceId', 'auto')
+      formData.append('dryRun', 'true')
+
+      const res = await fetch('/api/orders/import', { method: 'POST', body: formData })
+      const data = await res.json() as OrderConfirmationPreviewResponse
+      if (!res.ok) {
+        setError(data.error || '파일 미리보기에 실패했습니다')
+      } else {
+        setPreview(data)
+      }
+    } catch {
+      setError('미리보기 요청 중 네트워크 오류가 발생했습니다')
+    } finally {
+      setLoading(false)
+      if (inputRef.current) inputRef.current.value = ''
+    }
+  }
+
+  const runCommit = async () => {
+    if (!selectedFile) return
+    setCommitting(true)
+    setError(null)
+
+    try {
+      const formData = new FormData()
+      formData.append('file', selectedFile)
+      formData.append('marketplaceId', 'auto')
+
+      const res = await fetch('/api/orders/import', { method: 'POST', body: formData })
+      const data = await res.json() as OrderConfirmationPreviewResponse
+      if (!res.ok) {
+        setError(data.error || '주문 등록에 실패했습니다')
+      } else {
+        setImportResult(data)
+      }
+    } catch {
+      setError('주문 등록 중 네트워크 오류가 발생했습니다')
+    } finally {
+      setCommitting(false)
+    }
+  }
+
+  const showModal = Boolean(selectedFile)
+
+  return (
+    <>
+      <input
+        ref={inputRef}
+        type="file"
+        accept=".xlsx"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          if (file) runPreview(file)
+        }}
+      />
+      <button
+        type="button"
+        onClick={() => inputRef.current?.click()}
+        className="rounded-md border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
+        title="사방넷 주문서확정관리 다운로드 엑셀(.xlsx) 미리보기 및 신규 주문 등록"
+      >
+        주문서확정관리 엑셀
+      </button>
+
+      {showModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={closeModal}
+        >
+          <div
+            className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border bg-background shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b px-5 py-4">
+              <div>
+                <h2 className="text-base font-semibold">주문서확정관리 엑셀 업로드</h2>
+                <p className="mt-0.5 text-xs text-muted-foreground">{selectedFile?.name}</p>
+              </div>
+              <button
+                type="button"
+                onClick={closeModal}
+                disabled={loading || committing}
+                className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+                aria-label="닫기"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 text-xs">
+              {loading && (
+                <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
+                  <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-muted-foreground border-t-transparent" />
+                  엑셀 구조 및 기존 매핑 사전 검증 중...
+                </div>
+              )}
+
+              {error && (
+                <div className="rounded-md border border-red-200 bg-red-50 p-3 text-red-700">
+                  {error}
+                </div>
+              )}
+
+              {preview && !importResult && (
+                <>
+                  <div className="rounded-md border border-blue-200 bg-blue-50/60 px-3 py-2 text-[11px] text-blue-800">
+                    신규(new) 상태로만 등록되며 기존 주문 덮어쓰기, CJ 택배 등록, 판매처 외부 API 호출은 실행되지 않습니다.
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <div className="rounded-md border bg-muted/20 p-2.5">
+                      <div className="text-[11px] text-muted-foreground">전체 대상</div>
+                      <div className="mt-0.5 text-sm font-semibold">
+                        {preview.totalOrders ?? 0}주문 / {preview.totalItems ?? 0}건
+                      </div>
+                    </div>
+                    <div className="rounded-md border bg-emerald-50/60 p-2.5">
+                      <div className="text-[11px] text-emerald-700">신규 등록 예정</div>
+                      <div className="mt-0.5 text-sm font-semibold text-emerald-800">
+                        {preview.wouldInsertOrders ?? 0}주문 / {preview.wouldInsertItems ?? 0}건
+                      </div>
+                    </div>
+                    <div className="rounded-md border bg-muted/20 p-2.5">
+                      <div className="text-[11px] text-muted-foreground">중복 스킵 예정</div>
+                      <div className="mt-0.5 text-sm font-semibold">
+                        {preview.skippedOrders ?? 0}주문 / {preview.skippedItems ?? 0}건
+                      </div>
+                    </div>
+                    <div className="rounded-md border bg-amber-50/60 p-2.5">
+                      <div className="text-[11px] text-amber-800">사전 매핑 가능</div>
+                      <div className="mt-0.5 text-sm font-semibold text-amber-900">
+                        {preview.mappingSummary?.mappedItems ?? 0}건 (미매핑 {preview.mappingSummary?.unmappedItems ?? 0}건)
+                      </div>
+                    </div>
+                  </div>
+
+                  {preview.mappingSummary && (
+                    <div className="rounded-md border bg-muted/10 p-3 text-[11px] text-muted-foreground">
+                      주문 기준 매핑 예상: 전체 매핑 {preview.mappingSummary.mappedOrders}주문 · 부분 매핑{' '}
+                      {preview.mappingSummary.partialMappedOrders}주문 · 미매핑 {preview.mappingSummary.unmappedOrders}주문 · 충돌{' '}
+                      {preview.mappingSummary.conflictOrders}주문 · 세트/복수구성 품목 {preview.mappingSummary.setItems}건
+                    </div>
+                  )}
+
+                  {preview.marketplaces && preview.marketplaces.length > 0 && (
+                    <div className="overflow-hidden rounded-md border">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="border-b bg-muted/40 text-muted-foreground">
+                          <tr>
+                            <th className="px-2.5 py-1.5 font-medium">쇼핑몰</th>
+                            <th className="px-2.5 py-1.5 text-right font-medium">주문/건수</th>
+                            <th className="px-2.5 py-1.5 text-right font-medium">매핑 가능</th>
+                            <th className="px-2.5 py-1.5 text-right font-medium">미매핑</th>
+                            <th className="px-2.5 py-1.5 text-right font-medium">중복 스킵</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {preview.marketplaces.map((row) => (
+                            <tr key={row.marketplaceId}>
+                              <td className="px-2.5 py-1.5 font-medium">{row.marketplaceName}</td>
+                              <td className="px-2.5 py-1.5 text-right">
+                                {row.orders} / {row.items}
+                              </td>
+                              <td className="px-2.5 py-1.5 text-right text-emerald-700">{row.mappedItems}</td>
+                              <td className="px-2.5 py-1.5 text-right text-amber-700">{row.unmappedItems}</td>
+                              <td className="px-2.5 py-1.5 text-right text-muted-foreground">{row.skippedOrders}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {preview.errors && preview.errors.length > 0 && (
+                    <div className="rounded-md border border-red-200 bg-red-50 p-3 text-red-700">
+                      <p className="font-medium">파싱 오류 {preview.errors.length}건</p>
+                      <ul className="mt-1 max-h-28 space-y-0.5 overflow-y-auto text-[11px]">
+                        {preview.errors.slice(0, 10).map((err, idx) => (
+                          <li key={idx}>
+                            {err.row > 0 ? `행 ${err.row}: ` : ''}
+                            {err.message}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {importResult && (
+                <div className="space-y-3 rounded-md border border-emerald-200 bg-emerald-50/50 p-4">
+                  <p className="text-sm font-semibold text-emerald-800">신규 주문 등록 완료</p>
+                  <p className="text-xs text-emerald-900">
+                    신규 등록: {importResult.inserted ?? 0}주문 ({importResult.insertedItems ?? 0}건) · 중복 스킵:{' '}
+                    {importResult.skipped ?? 0}주문 ({importResult.skippedItems ?? 0}건)
+                  </p>
+                  {importResult.errors && importResult.errors.length > 0 && (
+                    <p className="text-xs text-red-600">오류 {importResult.errors.length}건 발생</p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t bg-muted/20 px-5 py-3">
+              <button
+                type="button"
+                onClick={closeModal}
+                disabled={loading || committing}
+                className="rounded-md border bg-white px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50"
+              >
+                닫기
+              </button>
+              {importResult ? (
+                <Link
+                  href="/orders?status=new"
+                  className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+                >
+                  신규 주문·매핑 화면으로 이동
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={runCommit}
+                  disabled={loading || committing || !preview || (preview.wouldInsertOrders ?? 0) === 0}
+                  className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                >
+                  {committing
+                    ? '등록 중...'
+                    : `신규 주문 등록 (${preview?.wouldInsertOrders ?? 0}주문 / ${preview?.wouldInsertItems ?? 0}건)`}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   )
 }

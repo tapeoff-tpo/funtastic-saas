@@ -39,7 +39,7 @@ const SABANGNET_MALL_NAMES_BY_MARKETPLACE: Record<string, string[]> = {
   domesin: ['도매의신'],
   elevenst: ['11번가'],
   esm: ['ESM옥션', 'ESM지마켓'],
-  'funtastic-b2b': ['펀타스틱B2B'],
+  'funtastic-b2b': ['펀타스틱B2B', '펀타스틱 B2B'],
   'gs-shop': ['GS shop', 'GS샵'],
   'hyundai-hmall': ['현대홈쇼핑', '현대홈쇼핑(3)'],
   'kakao-gift': ['카카오선물하기', '카카오톡선물하기'],
@@ -50,7 +50,7 @@ const SABANGNET_MALL_NAMES_BY_MARKETPLACE: Record<string, string[]> = {
   onchannel: ['온채널'],
   ownerclan: ['오너클랜'],
   specialoffer: ['스페셜오퍼'],
-  ssgmall: ['SSG'],
+  ssgmall: ['SSG', 'SSG.COM'],
   'manual-NUQyoT': ['펀타스틱 퍼스트몰'],
   tobizon: ['토비즈온', '투비즈온'],
   'toss-shopping': ['토스쇼핑'],
@@ -491,11 +491,11 @@ export function buildOrderWhereClause(filters: OrderFilters): SQL[] {
     OR LOWER(COALESCE(${orders.rawData}->>'source', '')) IN ('saas', 'order-excel', 'saas-excel')
     OR LOWER(COALESCE(${orders.rawData}->>'source', '')) LIKE 'saas-%'
   )`
-  // Review-imported orders still need to move through the fulfillment workflow after mapping.
+  // Review and order-confirmation imports still need to move through the workflow after mapping.
   // Keep only legacy Sabangnet imports in the mapping archive.
   const isMappingArchiveOrder = and(
     isSabangnetOrderSource,
-    sql`LOWER(COALESCE(${orders.rawData}->>'source', '')) <> 'sabangnet-review'`,
+    sql`LOWER(COALESCE(${orders.rawData}->>'source', '')) NOT IN ('sabangnet-review', 'sabangnet-order-confirmation')`,
     isNotNull(orders.mappedAt),
   )!
   const hasSabangnetSibling = sql`EXISTS (

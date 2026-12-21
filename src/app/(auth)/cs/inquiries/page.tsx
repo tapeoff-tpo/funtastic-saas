@@ -1,8 +1,12 @@
 import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { CsCollectPanel } from '@/components/cs/cs-collect-panel'
+import { ManualRegistration } from '@/components/cs/manual-registration'
 import { getCurrentUser } from '@/lib/auth/current-user'
+import { getUserMenuAccess } from '@/lib/auth/menu-access'
+import { canEditMenu } from '@/lib/auth/menu-permissions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
+import { isManualCsRegistrationPaused } from '@/lib/cs/manual-registration-config'
 import { getCsTickets, type CsFilters, type CsTicket } from '@/lib/cs/queries'
 import { CsWorkbench, type SerializableCsTicket } from '../cs-workbench'
 
@@ -31,6 +35,8 @@ export default async function CsInquiriesPage({
   if (!user) redirect('/login')
 
   const workspaceUserId = await getWorkspaceUserId(user.id)
+  const access = await getUserMenuAccess(user.id, user)
+  const showManualRegistration = !isManualCsRegistrationPaused() && canEditMenu(access, '/cs/inquiries')
   const params = await searchParams
   const page = Number(asString(params.page) ?? '1')
 
@@ -66,6 +72,7 @@ export default async function CsInquiriesPage({
           compact
         />
       </div>
+      {showManualRegistration && <ManualRegistration source="inquiry" />}
       <CsWorkbench
         tickets={result.tickets.map(serializeTicket)}
         stats={result.stats}

@@ -30,6 +30,7 @@ const CLAIM_STATUS_LABELS: Record<string, string> = {
   processing: '처리중',
   completed: '완료',
   rejected: '반려',
+  withdrawn: '철회',
 }
 
 const CLAIM_STATUS_STYLES: Record<string, string> = {
@@ -37,6 +38,7 @@ const CLAIM_STATUS_STYLES: Record<string, string> = {
   processing: 'bg-blue-100 text-blue-700',
   completed: 'bg-green-100 text-green-700',
   rejected: 'bg-red-100 text-red-700',
+  withdrawn: 'bg-gray-100 text-gray-600',
 }
 
 function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
@@ -69,15 +71,19 @@ function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
   return (
     <tr className="border-b hover:bg-gray-50">
       {/* 마켓 */}
-      <td className="px-3 py-3 text-sm text-gray-700">{claim.marketplaceId}</td>
+      <td className="px-3 py-3 text-sm text-gray-700">
+        {claim.marketplaceId}
+        <br />
+        <span className="text-xs text-gray-500">{claim.marketplaceClaimId}</span>
+      </td>
 
       {/* 주문번호 */}
       <td className="px-3 py-3 text-sm font-mono text-gray-600 max-w-[140px] truncate">
-        {claim.marketplaceOrderId}
+        {claim.marketplaceOrderId ?? '-'}
       </td>
 
       {/* 구매자 */}
-      <td className="px-3 py-3 text-sm">{claim.buyerName}</td>
+      <td className="px-3 py-3 text-sm">{claim.buyerName ?? '-'}</td>
 
       {/* 상품명 */}
       <td data-no-translate className="px-3 py-3 text-sm text-gray-700 max-w-[180px] truncate">
@@ -102,7 +108,7 @@ function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
             CLAIM_STATUS_STYLES[claim.claimStatus] ?? 'bg-gray-100 text-gray-700'
           }`}
         >
-          {isCancelClaim ? '취소' : CLAIM_STATUS_LABELS[claim.claimStatus] ?? claim.claimStatus}
+          {CLAIM_STATUS_LABELS[claim.claimStatus] ?? claim.claimStatus}
         </span>
       </td>
 

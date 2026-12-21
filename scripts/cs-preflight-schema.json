@@ -1,0 +1,1665 @@
+{
+  "cols": [
+    {
+      "tbl": "company_settings",
+      "name": "bank_account",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "company_settings",
+      "name": "business_item",
+      "type": "character varying(200)",
+      "required": true,
+      "def": "''::character varying"
+    },
+    {
+      "tbl": "company_settings",
+      "name": "business_registration_number",
+      "type": "character varying(30)",
+      "required": true,
+      "def": "''::character varying"
+    },
+    {
+      "tbl": "company_settings",
+      "name": "business_type",
+      "type": "character varying(200)",
+      "required": true,
+      "def": "''::character varying"
+    },
+    {
+      "tbl": "company_settings",
+      "name": "representative_name",
+      "type": "character varying(100)",
+      "required": true,
+      "def": "''::character varying"
+    },
+    {
+      "tbl": "inventory_month_end_imports",
+      "name": "as_of_date",
+      "type": "date",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_imports",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "inventory_month_end_imports",
+      "name": "reference_month",
+      "type": "character varying(7)",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_imports",
+      "name": "row_count",
+      "type": "integer",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_imports",
+      "name": "source_file_name",
+      "type": "text",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_imports",
+      "name": "source_hash",
+      "type": "character varying(64)",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_imports",
+      "name": "user_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "name": "available_stock",
+      "type": "integer",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "def": "gen_random_uuid()"
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "name": "monthly_incoming",
+      "type": "integer",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "name": "monthly_outgoing",
+      "type": "integer",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "name": "option_name",
+      "type": "character varying(200)",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "name": "packaging_unit",
+      "type": "character varying(200)",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "name": "product_name",
+      "type": "text",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "name": "reference_month",
+      "type": "character varying(7)",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "name": "reserved_stock",
+      "type": "integer",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "name": "sector_code",
+      "type": "character varying(100)",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "name": "sku",
+      "type": "character varying(100)",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "name": "total_stock",
+      "type": "integer",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "name": "updated_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "name": "user_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "name": "warehouse_zone",
+      "type": "character varying(100)",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_issue_attachments",
+      "name": "content_type",
+      "type": "character varying(160)",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_issue_attachments",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "purchase_inspection_issue_attachments",
+      "name": "file_data",
+      "type": "bytea",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_issue_attachments",
+      "name": "file_name",
+      "type": "text",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_issue_attachments",
+      "name": "file_size",
+      "type": "integer",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_issue_attachments",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "def": "gen_random_uuid()"
+    },
+    {
+      "tbl": "purchase_inspection_issue_attachments",
+      "name": "issue_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_issue_attachments",
+      "name": "user_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_issues",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "purchase_inspection_issues",
+      "name": "created_by_user_id",
+      "type": "uuid",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_issues",
+      "name": "description",
+      "type": "text",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_issues",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "def": "gen_random_uuid()"
+    },
+    {
+      "tbl": "purchase_inspection_issues",
+      "name": "purchase_request_item_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_issues",
+      "name": "updated_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "purchase_inspection_issues",
+      "name": "user_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_label_files",
+      "name": "content_type",
+      "type": "text",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_label_files",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "purchase_inspection_label_files",
+      "name": "file_name",
+      "type": "text",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_label_files",
+      "name": "file_size",
+      "type": "integer",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_label_files",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_label_files",
+      "name": "kind",
+      "type": "text",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_label_files",
+      "name": "object_key",
+      "type": "text",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_label_files",
+      "name": "sku",
+      "type": "text",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_label_files",
+      "name": "uploaded_by",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "purchase_inspection_label_files",
+      "name": "user_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "address",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "business_registration_number",
+      "type": "character varying(100)",
+      "required": true,
+      "def": "''::character varying"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "client_group",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "client_name",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "contact_name",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "contact_phone",
+      "type": "character varying(200)",
+      "required": true,
+      "def": "''::character varying"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "created_by_user_id",
+      "type": "uuid",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "delivery_message",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "funtastic_id",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "def": "gen_random_uuid()"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "memo",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "recipient_name",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "recipient_phone",
+      "type": "character varying(200)",
+      "required": true,
+      "def": "''::character varying"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "recipient_title",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "representative_name",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "tax_invoice_email",
+      "type": "character varying(320)",
+      "required": true,
+      "def": "''::character varying"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "updated_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "updated_by_user_id",
+      "type": "uuid",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quote_clients",
+      "name": "user_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "quote_items",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "quote_items",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "def": "gen_random_uuid()"
+    },
+    {
+      "tbl": "quote_items",
+      "name": "note",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_items",
+      "name": "option_name",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_items",
+      "name": "product_id",
+      "type": "uuid",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quote_items",
+      "name": "product_name",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_items",
+      "name": "quantity",
+      "type": "integer",
+      "required": true,
+      "def": "1"
+    },
+    {
+      "tbl": "quote_items",
+      "name": "quote_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "quote_items",
+      "name": "sale_item_id",
+      "type": "uuid",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quote_items",
+      "name": "sku",
+      "type": "character varying(100)",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quote_items",
+      "name": "sort_order",
+      "type": "integer",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "quote_items",
+      "name": "unit_cost_snapshot",
+      "type": "numeric(14,2)",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "quote_items",
+      "name": "unit_price",
+      "type": "numeric(14,2)",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "quote_items",
+      "name": "updated_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "quote_items",
+      "name": "user_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "quote_items",
+      "name": "vat_included",
+      "type": "boolean",
+      "required": true,
+      "def": "false"
+    },
+    {
+      "tbl": "quote_sale_attachments",
+      "name": "content_type",
+      "type": "character varying(160)",
+      "required": true,
+      "def": "'application/octet-stream'::character varying"
+    },
+    {
+      "tbl": "quote_sale_attachments",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "quote_sale_attachments",
+      "name": "created_by_user_id",
+      "type": "uuid",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quote_sale_attachments",
+      "name": "file_data",
+      "type": "bytea",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "quote_sale_attachments",
+      "name": "file_name",
+      "type": "text",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "quote_sale_attachments",
+      "name": "file_size",
+      "type": "integer",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "quote_sale_attachments",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "def": "gen_random_uuid()"
+    },
+    {
+      "tbl": "quote_sale_attachments",
+      "name": "sale_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "quote_sale_attachments",
+      "name": "user_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "quote_sale_items",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "quote_sale_items",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "def": "gen_random_uuid()"
+    },
+    {
+      "tbl": "quote_sale_items",
+      "name": "note",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_sale_items",
+      "name": "option_name",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_sale_items",
+      "name": "product_id",
+      "type": "uuid",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quote_sale_items",
+      "name": "product_name",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_sale_items",
+      "name": "quantity",
+      "type": "integer",
+      "required": true,
+      "def": "1"
+    },
+    {
+      "tbl": "quote_sale_items",
+      "name": "sale_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "quote_sale_items",
+      "name": "sku",
+      "type": "character varying(100)",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quote_sale_items",
+      "name": "sort_order",
+      "type": "integer",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "quote_sale_items",
+      "name": "unit_cost_snapshot",
+      "type": "numeric(14,2)",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "quote_sale_items",
+      "name": "unit_price",
+      "type": "numeric(14,2)",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "quote_sale_items",
+      "name": "updated_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "quote_sale_items",
+      "name": "user_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "quote_sale_items",
+      "name": "vat_included",
+      "type": "boolean",
+      "required": true,
+      "def": "false"
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "client_id",
+      "type": "character varying(160)",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "contact_name",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "created_by_user_id",
+      "type": "uuid",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "customer_id",
+      "type": "uuid",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "customer_name",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "details",
+      "type": "jsonb",
+      "required": true,
+      "def": "'{}'::jsonb"
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "gross_profit",
+      "type": "numeric(14,2)",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "def": "gen_random_uuid()"
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "memo",
+      "type": "text",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "payment_date",
+      "type": "date",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "payment_status",
+      "type": "character varying(30)",
+      "required": true,
+      "def": "'unpaid'::character varying"
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "sale_date",
+      "type": "date",
+      "required": true,
+      "def": "CURRENT_DATE"
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "sale_number",
+      "type": "character varying(80)",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "shipping_date",
+      "type": "date",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "shipping_status",
+      "type": "character varying(30)",
+      "required": true,
+      "def": "'pending'::character varying"
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "status",
+      "type": "character varying(30)",
+      "required": true,
+      "def": "'pending'::character varying"
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "subtotal_amount",
+      "type": "numeric(14,2)",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "total_amount",
+      "type": "numeric(14,2)",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "total_cost",
+      "type": "numeric(14,2)",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "updated_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "updated_by_user_id",
+      "type": "uuid",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "user_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "quote_sales",
+      "name": "vat_amount",
+      "type": "numeric(14,2)",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "quotes",
+      "name": "client_id",
+      "type": "character varying(160)",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "quotes",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "quotes",
+      "name": "created_by_user_id",
+      "type": "uuid",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quotes",
+      "name": "customer_id",
+      "type": "uuid",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quotes",
+      "name": "details",
+      "type": "jsonb",
+      "required": true,
+      "def": "'{}'::jsonb"
+    },
+    {
+      "tbl": "quotes",
+      "name": "id",
+      "type": "uuid",
+      "required": true,
+      "def": "gen_random_uuid()"
+    },
+    {
+      "tbl": "quotes",
+      "name": "intro",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quotes",
+      "name": "issue_date",
+      "type": "date",
+      "required": true,
+      "def": "CURRENT_DATE"
+    },
+    {
+      "tbl": "quotes",
+      "name": "last_printed_at",
+      "type": "timestamp with time zone",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quotes",
+      "name": "notes",
+      "type": "jsonb",
+      "required": true,
+      "def": "'[]'::jsonb"
+    },
+    {
+      "tbl": "quotes",
+      "name": "print_count",
+      "type": "integer",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "quotes",
+      "name": "quote_number",
+      "type": "character varying(80)",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quotes",
+      "name": "recipient",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quotes",
+      "name": "recipient_title",
+      "type": "text",
+      "required": true,
+      "def": "''::text"
+    },
+    {
+      "tbl": "quotes",
+      "name": "sale_id",
+      "type": "uuid",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quotes",
+      "name": "subtotal_amount",
+      "type": "numeric(14,2)",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "quotes",
+      "name": "supplier_snapshot",
+      "type": "jsonb",
+      "required": true,
+      "def": "'{}'::jsonb"
+    },
+    {
+      "tbl": "quotes",
+      "name": "total_amount",
+      "type": "numeric(14,2)",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "quotes",
+      "name": "updated_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "quotes",
+      "name": "updated_by_user_id",
+      "type": "uuid",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "quotes",
+      "name": "user_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "quotes",
+      "name": "vat_amount",
+      "type": "numeric(14,2)",
+      "required": true,
+      "def": "0"
+    },
+    {
+      "tbl": "ssj_fund_bulk_payments",
+      "name": "amount_cents",
+      "type": "bigint",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "ssj_fund_bulk_payments",
+      "name": "paid_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "ssj_fund_bulk_payments",
+      "name": "purchase_key",
+      "type": "text",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "ssj_fund_bulk_payments",
+      "name": "workspace_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "name": "account_cents",
+      "type": "bigint",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "clock_timestamp()"
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "name": "created_by",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "name": "debt_cents",
+      "type": "bigint",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "name": "event_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "name": "kind",
+      "type": "text",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "name": "memo",
+      "type": "text",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "name": "occurred_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "name": "opening_unpaid_keys",
+      "type": "jsonb",
+      "required": true,
+      "def": "'[]'::jsonb"
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "name": "remittance_conversion",
+      "type": "jsonb",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "name": "voided_at",
+      "type": "timestamp with time zone",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "name": "voided_by",
+      "type": "uuid",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "name": "workspace_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "user_menu_permissions",
+      "name": "allowed_menus",
+      "type": "jsonb",
+      "required": false,
+      "def": null
+    },
+    {
+      "tbl": "user_menu_permissions",
+      "name": "can_delete_purchases",
+      "type": "boolean",
+      "required": true,
+      "def": "false"
+    },
+    {
+      "tbl": "user_menu_permissions",
+      "name": "new_products_read_only",
+      "type": "boolean",
+      "required": true,
+      "def": "false"
+    },
+    {
+      "tbl": "user_menu_permissions",
+      "name": "read_only_menus",
+      "type": "text[]",
+      "required": true,
+      "def": "ARRAY[]::text[]"
+    },
+    {
+      "tbl": "user_menu_permissions",
+      "name": "updated_at",
+      "type": "timestamp with time zone",
+      "required": true,
+      "def": "now()"
+    },
+    {
+      "tbl": "user_menu_permissions",
+      "name": "updated_by",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    },
+    {
+      "tbl": "user_menu_permissions",
+      "name": "user_id",
+      "type": "uuid",
+      "required": true,
+      "def": null
+    }
+  ],
+  "con": [
+    {
+      "tbl": "inventory_month_end_imports",
+      "type": "c",
+      "def": "CHECK (reference_month::text ~ '^20[0-9]{2}-(0[1-9]|1[0-2])$'::text)"
+    },
+    {
+      "tbl": "inventory_month_end_imports",
+      "type": "c",
+      "def": "CHECK (row_count >= 0)"
+    },
+    {
+      "tbl": "inventory_month_end_imports",
+      "type": "p",
+      "def": "PRIMARY KEY (user_id, reference_month)"
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "type": "f",
+      "def": "FOREIGN KEY (user_id, reference_month) REFERENCES inventory_month_end_imports(user_id, reference_month)"
+    },
+    {
+      "tbl": "inventory_month_end_stock",
+      "type": "p",
+      "def": "PRIMARY KEY (id)"
+    },
+    {
+      "tbl": "purchase_inspection_issue_attachments",
+      "type": "c",
+      "def": "CHECK (file_size > 0)"
+    },
+    {
+      "tbl": "purchase_inspection_issue_attachments",
+      "type": "f",
+      "def": "FOREIGN KEY (issue_id) REFERENCES purchase_inspection_issues(id) ON DELETE CASCADE"
+    },
+    {
+      "tbl": "purchase_inspection_issue_attachments",
+      "type": "p",
+      "def": "PRIMARY KEY (id)"
+    },
+    {
+      "tbl": "purchase_inspection_issues",
+      "type": "c",
+      "def": "CHECK (length(btrim(description)) > 0)"
+    },
+    {
+      "tbl": "purchase_inspection_issues",
+      "type": "f",
+      "def": "FOREIGN KEY (purchase_request_item_id) REFERENCES purchase_request_items(id) ON DELETE CASCADE"
+    },
+    {
+      "tbl": "purchase_inspection_issues",
+      "type": "p",
+      "def": "PRIMARY KEY (id)"
+    },
+    {
+      "tbl": "purchase_inspection_label_files",
+      "type": "c",
+      "def": "CHECK (kind = ANY (ARRAY['quality'::text, 'barcode'::text]))"
+    },
+    {
+      "tbl": "purchase_inspection_label_files",
+      "type": "p",
+      "def": "PRIMARY KEY (id)"
+    },
+    {
+      "tbl": "quote_clients",
+      "type": "p",
+      "def": "PRIMARY KEY (id)"
+    },
+    {
+      "tbl": "quote_items",
+      "type": "c",
+      "def": "CHECK (quantity >= 0)"
+    },
+    {
+      "tbl": "quote_items",
+      "type": "c",
+      "def": "CHECK (unit_cost_snapshot >= 0::numeric)"
+    },
+    {
+      "tbl": "quote_items",
+      "type": "c",
+      "def": "CHECK (unit_price >= 0::numeric)"
+    },
+    {
+      "tbl": "quote_items",
+      "type": "f",
+      "def": "FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL"
+    },
+    {
+      "tbl": "quote_items",
+      "type": "f",
+      "def": "FOREIGN KEY (quote_id) REFERENCES quotes(id) ON DELETE CASCADE"
+    },
+    {
+      "tbl": "quote_items",
+      "type": "f",
+      "def": "FOREIGN KEY (sale_item_id) REFERENCES quote_sale_items(id) ON DELETE SET NULL"
+    },
+    {
+      "tbl": "quote_items",
+      "type": "p",
+      "def": "PRIMARY KEY (id)"
+    },
+    {
+      "tbl": "quote_sale_attachments",
+      "type": "c",
+      "def": "CHECK (file_size > 0)"
+    },
+    {
+      "tbl": "quote_sale_attachments",
+      "type": "f",
+      "def": "FOREIGN KEY (sale_id) REFERENCES quote_sales(id) ON DELETE CASCADE"
+    },
+    {
+      "tbl": "quote_sale_attachments",
+      "type": "p",
+      "def": "PRIMARY KEY (id)"
+    },
+    {
+      "tbl": "quote_sale_items",
+      "type": "c",
+      "def": "CHECK (quantity >= 0)"
+    },
+    {
+      "tbl": "quote_sale_items",
+      "type": "c",
+      "def": "CHECK (unit_cost_snapshot >= 0::numeric)"
+    },
+    {
+      "tbl": "quote_sale_items",
+      "type": "c",
+      "def": "CHECK (unit_price >= 0::numeric)"
+    },
+    {
+      "tbl": "quote_sale_items",
+      "type": "f",
+      "def": "FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL"
+    },
+    {
+      "tbl": "quote_sale_items",
+      "type": "f",
+      "def": "FOREIGN KEY (sale_id) REFERENCES quote_sales(id) ON DELETE CASCADE"
+    },
+    {
+      "tbl": "quote_sale_items",
+      "type": "p",
+      "def": "PRIMARY KEY (id)"
+    },
+    {
+      "tbl": "quote_sales",
+      "type": "c",
+      "def": "CHECK (subtotal_amount >= 0::numeric)"
+    },
+    {
+      "tbl": "quote_sales",
+      "type": "c",
+      "def": "CHECK (total_amount >= 0::numeric)"
+    },
+    {
+      "tbl": "quote_sales",
+      "type": "c",
+      "def": "CHECK (total_cost >= 0::numeric)"
+    },
+    {
+      "tbl": "quote_sales",
+      "type": "c",
+      "def": "CHECK (vat_amount >= 0::numeric)"
+    },
+    {
+      "tbl": "quote_sales",
+      "type": "f",
+      "def": "FOREIGN KEY (customer_id) REFERENCES quote_clients(id) ON DELETE SET NULL"
+    },
+    {
+      "tbl": "quote_sales",
+      "type": "p",
+      "def": "PRIMARY KEY (id)"
+    },
+    {
+      "tbl": "quotes",
+      "type": "c",
+      "def": "CHECK (print_count >= 0)"
+    },
+    {
+      "tbl": "quotes",
+      "type": "c",
+      "def": "CHECK (subtotal_amount >= 0::numeric)"
+    },
+    {
+      "tbl": "quotes",
+      "type": "c",
+      "def": "CHECK (total_amount >= 0::numeric)"
+    },
+    {
+      "tbl": "quotes",
+      "type": "c",
+      "def": "CHECK (vat_amount >= 0::numeric)"
+    },
+    {
+      "tbl": "quotes",
+      "type": "f",
+      "def": "FOREIGN KEY (customer_id) REFERENCES quote_clients(id) ON DELETE SET NULL"
+    },
+    {
+      "tbl": "quotes",
+      "type": "f",
+      "def": "FOREIGN KEY (sale_id) REFERENCES quote_sales(id) ON DELETE SET NULL"
+    },
+    {
+      "tbl": "quotes",
+      "type": "p",
+      "def": "PRIMARY KEY (id)"
+    },
+    {
+      "tbl": "ssj_fund_bulk_payments",
+      "type": "c",
+      "def": "CHECK (amount_cents >= 0)"
+    },
+    {
+      "tbl": "ssj_fund_bulk_payments",
+      "type": "p",
+      "def": "PRIMARY KEY (workspace_id, purchase_key)"
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "type": "c",
+      "def": "CHECK (debt_cents >= 0 AND debt_cents <= '100000000000'::bigint)"
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "type": "p",
+      "def": "PRIMARY KEY (workspace_id, event_id)"
+    },
+    {
+      "tbl": "user_menu_permissions",
+      "type": "c",
+      "def": "CHECK (allowed_menus IS NULL OR jsonb_typeof(allowed_menus) = 'array'::text)"
+    },
+    {
+      "tbl": "user_menu_permissions",
+      "type": "f",
+      "def": "FOREIGN KEY (user_id) REFERENCES user_profiles(id) ON DELETE CASCADE"
+    },
+    {
+      "tbl": "user_menu_permissions",
+      "type": "p",
+      "def": "PRIMARY KEY (user_id)"
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "type": "c",
+      "def": "CHECK (account_cents >=\nCASE\n    WHEN kind = 'other'::text THEN '-100000000000'::bigint\n    ELSE 0::bigint\nEND AND account_cents <= '100000000000'::bigint)"
+    },
+    {
+      "tbl": "ssj_fund_events",
+      "type": "c",
+      "def": "CHECK (kind = ANY (ARRAY['opening'::text, 'advance'::text, 'remittance'::text, 'other'::text]))"
+    }
+  ],
+  "idx": [
+    {
+      "name": "claims_marketplace_unique",
+      "def": "CREATE UNIQUE INDEX claims_marketplace_unique ON public.claims USING btree (marketplace_id, marketplace_claim_id)"
+    },
+    {
+      "name": "inventory_month_end_user_month_sku_idx",
+      "def": "CREATE INDEX inventory_month_end_user_month_sku_idx ON public.inventory_month_end_stock USING btree (user_id, reference_month, sku)"
+    },
+    {
+      "name": "outbound_reflection_applied_user_sku_date_idx",
+      "def": "CREATE INDEX outbound_reflection_applied_user_sku_date_idx ON public.outbound_reflection_lines USING btree (user_id, sku, shipment_date) WHERE ((reflection_status)::text = 'applied'::text)"
+    },
+    {
+      "name": "purchase_inspection_issue_attachments_issue_created_idx",
+      "def": "CREATE INDEX purchase_inspection_issue_attachments_issue_created_idx ON public.purchase_inspection_issue_attachments USING btree (issue_id, created_at)"
+    },
+    {
+      "name": "purchase_inspection_issues_user_item_created_idx",
+      "def": "CREATE INDEX purchase_inspection_issues_user_item_created_idx ON public.purchase_inspection_issues USING btree (user_id, purchase_request_item_id, created_at DESC)"
+    },
+    {
+      "name": "purchase_inspection_label_files_sku_idx",
+      "def": "CREATE INDEX purchase_inspection_label_files_sku_idx ON public.purchase_inspection_label_files USING btree (user_id, sku, kind, created_at DESC, id DESC)"
+    },
+    {
+      "name": "quote_clients_user_business_registration_idx",
+      "def": "CREATE INDEX quote_clients_user_business_registration_idx ON public.quote_clients USING btree (user_id, business_registration_number)"
+    },
+    {
+      "name": "quote_clients_user_name_idx",
+      "def": "CREATE INDEX quote_clients_user_name_idx ON public.quote_clients USING btree (user_id, client_name)"
+    },
+    {
+      "name": "quote_items_product_idx",
+      "def": "CREATE INDEX quote_items_product_idx ON public.quote_items USING btree (product_id)"
+    },
+    {
+      "name": "quote_items_quote_sort_idx",
+      "def": "CREATE INDEX quote_items_quote_sort_idx ON public.quote_items USING btree (quote_id, sort_order, created_at)"
+    },
+    {
+      "name": "quote_items_sale_item_idx",
+      "def": "CREATE INDEX quote_items_sale_item_idx ON public.quote_items USING btree (sale_item_id)"
+    },
+    {
+      "name": "quote_items_user_sku_idx",
+      "def": "CREATE INDEX quote_items_user_sku_idx ON public.quote_items USING btree (user_id, sku)"
+    },
+    {
+      "name": "quote_sale_attachments_sale_created_idx",
+      "def": "CREATE INDEX quote_sale_attachments_sale_created_idx ON public.quote_sale_attachments USING btree (sale_id, created_at)"
+    },
+    {
+      "name": "quote_sale_attachments_user_sale_idx",
+      "def": "CREATE INDEX quote_sale_attachments_user_sale_idx ON public.quote_sale_attachments USING btree (user_id, sale_id)"
+    },
+    {
+      "name": "quote_sale_items_product_idx",
+      "def": "CREATE INDEX quote_sale_items_product_idx ON public.quote_sale_items USING btree (product_id)"
+    },
+    {
+      "name": "quote_sale_items_sale_sort_idx",
+      "def": "CREATE INDEX quote_sale_items_sale_sort_idx ON public.quote_sale_items USING btree (sale_id, sort_order, created_at)"
+    },
+    {
+      "name": "quote_sale_items_user_sku_idx",
+      "def": "CREATE INDEX quote_sale_items_user_sku_idx ON public.quote_sale_items USING btree (user_id, sku)"
+    },
+    {
+      "name": "quote_sales_user_client_id_unique",
+      "def": "CREATE UNIQUE INDEX quote_sales_user_client_id_unique ON public.quote_sales USING btree (user_id, client_id)"
+    },
+    {
+      "name": "quote_sales_user_customer_idx",
+      "def": "CREATE INDEX quote_sales_user_customer_idx ON public.quote_sales USING btree (user_id, customer_id)"
+    },
+    {
+      "name": "quote_sales_user_date_updated_idx",
+      "def": "CREATE INDEX quote_sales_user_date_updated_idx ON public.quote_sales USING btree (user_id, sale_date DESC, updated_at DESC)"
+    },
+    {
+      "name": "quote_sales_user_sale_number_unique",
+      "def": "CREATE UNIQUE INDEX quote_sales_user_sale_number_unique ON public.quote_sales USING btree (user_id, sale_number) WHERE ((sale_number IS NOT NULL) AND (btrim((sale_number)::text) <> ''::text))"
+    },
+    {
+      "name": "quote_sales_user_status_idx",
+      "def": "CREATE INDEX quote_sales_user_status_idx ON public.quote_sales USING btree (user_id, status, updated_at DESC)"
+    },
+    {
+      "name": "quotes_sale_idx",
+      "def": "CREATE INDEX quotes_sale_idx ON public.quotes USING btree (sale_id)"
+    },
+    {
+      "name": "quotes_user_client_id_unique",
+      "def": "CREATE UNIQUE INDEX quotes_user_client_id_unique ON public.quotes USING btree (user_id, client_id)"
+    },
+    {
+      "name": "quotes_user_customer_idx",
+      "def": "CREATE INDEX quotes_user_customer_idx ON public.quotes USING btree (user_id, customer_id)"
+    },
+    {
+      "name": "quotes_user_issue_updated_idx",
+      "def": "CREATE INDEX quotes_user_issue_updated_idx ON public.quotes USING btree (user_id, issue_date DESC, updated_at DESC)"
+    },
+    {
+      "name": "quotes_user_quote_number_unique",
+      "def": "CREATE UNIQUE INDEX quotes_user_quote_number_unique ON public.quotes USING btree (user_id, quote_number) WHERE ((quote_number IS NOT NULL) AND (btrim((quote_number)::text) <> ''::text))"
+    },
+    {
+      "name": "quotes_user_sale_idx",
+      "def": "CREATE INDEX quotes_user_sale_idx ON public.quotes USING btree (user_id, sale_id, updated_at DESC)"
+    },
+    {
+      "name": "ssj_fund_one_opening",
+      "def": "CREATE UNIQUE INDEX ssj_fund_one_opening ON public.ssj_fund_events USING btree (workspace_id) WHERE (kind = 'opening'::text)"
+    }
+  ]
+}

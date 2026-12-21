@@ -296,7 +296,6 @@ export const claims = pgTable(
   {
     id: uuid('id').defaultRandom().primaryKey(),
     orderId: uuid('order_id')
-      .notNull()
       .references(() => orders.id),
     userId: uuid('user_id').notNull(),
     marketplaceId: varchar('marketplace_id', { length: 50 }).notNull(),

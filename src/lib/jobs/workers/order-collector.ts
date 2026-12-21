@@ -1752,12 +1752,13 @@ export async function upsertClaim(
   claim: NormalizedClaim,
   userId: string
 ): Promise<boolean> {
-  // Look up orderId from marketplace order ID
+  // Look up orderId from marketplace order ID within the same workspace
   const matchingOrders = await db
     .select({ id: orders.id })
     .from(orders)
     .where(
       and(
+        eq(orders.userId, userId),
         eq(orders.marketplaceId, claim.marketplaceId),
         eq(orders.marketplaceOrderId, claim.marketplaceOrderId)
       )
@@ -1770,26 +1771,20 @@ export async function upsertClaim(
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
       .where(
         and(
+          eq(orders.userId, userId),
           eq(orders.marketplaceId, claim.marketplaceId),
           eq(orderItems.marketplaceItemId, claim.marketplaceClaimId)
         )
       )
       .limit(1)
 
-    if (!itemMatchedOrder) {
-      console.warn(
-        `[OrderCollector] Skipping claim ${claim.marketplaceClaimId}: ` +
-          `no matching order found for ${claim.marketplaceOrderId}`
-      )
-      return false
-    }
-
-    matchingOrders.push(itemMatchedOrder)
+    if (itemMatchedOrder) matchingOrders.push(itemMatchedOrder)
   }
 
-  const orderId = matchingOrders[0].id
+  const orderId = matchingOrders[0]?.id ?? null
+  const enrichedRawData = { ...claim.rawData, marketplaceOrderId: claim.marketplaceOrderId }
 
-  await db
+  const changed = await db
     .insert(claims)
     .values({
       orderId,
@@ -1799,7 +1794,7 @@ export async function upsertClaim(
       claimType: claim.claimType,
       claimStatus: claim.claimStatus,
       reason: claim.reason,
-      rawData: claim.rawData,
+      rawData: enrichedRawData,
       requestedAt: claim.requestedAt,
     })
     .onConflictDoUpdate({
@@ -1807,10 +1802,15 @@ export async function upsertClaim(
       set: {
         claimStatus: claim.claimStatus,
         reason: claim.reason,
-        rawData: claim.rawData,
+        rawData: enrichedRawData,
         updatedAt: new Date(),
       },
+      setWhere: and(
+        eq(claims.userId, userId),
+        sql`coalesce(${claims.rawData}->>'source', '') <> 'manual-cs'`,
+      ),
     })
+    .returning({ id: claims.id })
 
-  return true
+  return changed.length > 0
 }

@@ -262,12 +262,12 @@ export async function getCsTickets(
       requestedAt: claims.requestedAt,
       updatedAt: claims.updatedAt,
       internalNo: orders.internalNo,
-      marketplaceOrderId: orders.marketplaceOrderId,
+      marketplaceOrderId: sql<string | null>`COALESCE(${orders.marketplaceOrderId}, ${claims.rawData}->>'marketplaceOrderId')`,
       buyerName: orders.buyerName,
       recipientName: orders.recipientName,
     })
     .from(claims)
-    .innerJoin(orders, eq(claims.orderId, orders.id))
+    .leftJoin(orders, eq(claims.orderId, orders.id))
     .where(eq(claims.userId, userId))
     .orderBy(desc(claims.requestedAt))
     .limit(300)
@@ -297,7 +297,7 @@ export async function getCsTickets(
 
   const orderIds = Array.from(
     new Set([
-      ...claimRows.map((row) => row.orderId),
+      ...claimRows.map((row) => row.orderId).filter((id): id is string => Boolean(id)),
       ...inquiryRows.map((row) => row.orderId).filter((id): id is string => Boolean(id)),
     ]),
   )
@@ -349,14 +349,14 @@ export async function getCsTickets(
       type,
       typeLabel: CLAIM_TYPE_LABELS[type] ?? type,
       marketplaceId: row.marketplaceId,
-      marketplaceName: marketplaceNameByOrderId.get(row.orderId) ?? marketplaceName(row.marketplaceId),
+      marketplaceName: (row.orderId ? marketplaceNameByOrderId.get(row.orderId) : null) ?? marketplaceName(row.marketplaceId),
       marketplaceReferenceId: row.marketplaceClaimId,
       orderId: row.orderId,
       internalNo: row.internalNo,
       marketplaceOrderId: row.marketplaceOrderId,
       buyerName: row.buyerName,
       recipientName: row.recipientName,
-      productName: productNameByOrderId.get(row.orderId) ?? null,
+      productName: row.orderId ? productNameByOrderId.get(row.orderId) ?? null : null,
       requestedAt: row.requestedAt,
       updatedAt: row.updatedAt,
       needsLogistics,

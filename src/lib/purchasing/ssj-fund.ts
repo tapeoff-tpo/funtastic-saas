@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { calculatePurchaseCosts } from './purchase-costs'
-import { calculateSsjDirectDeposit, calculateSsjRemittance, splitSsjDirectDeposit, type SsjDepositConversion } from './ssj-remittance'
+import { calculateSsjEventConversion, splitSsjDirectDeposit, type SsjDepositConversion, type SsjRemittanceInput } from './ssj-remittance'
 
 type Executor = Pick<typeof db, 'execute'>
 type Kind = 'opening' | 'advance' | 'remittance' | 'other'
@@ -221,7 +221,7 @@ export type SsjFundData = Awaited<ReturnType<typeof getSsjFundData>>
 export async function addSsjFundEvent(input: {
   userId: string; actorId: string; eventId: string; kind: Kind; amount: number;
   openingDebt?: number; openingAt?: string; memo: string | null
-  remittance?: { referenceRate: number; feePercent: number } | { currency: 'CNY'; feePercent: number }
+  remittance?: SsjRemittanceInput
 }) {
   return db.transaction(async (tx) => {
     if (input.kind === 'opening') {
@@ -235,9 +235,7 @@ export async function addSsjFundEvent(input: {
       throw new Error(input.kind === 'opening' ? '이미 기초 정산값이 등록됐어요.' : '기초 정산값을 먼저 등록해 주세요.')
     }
     const conversion = input.kind === 'remittance' && input.remittance
-      ? 'currency' in input.remittance
-        ? calculateSsjDirectDeposit(input.amount, input.remittance.feePercent)
-        : calculateSsjRemittance(input.amount, input.remittance.referenceRate, input.remittance.feePercent)
+      ? calculateSsjEventConversion(input.amount, input.remittance)
       : null
     if (input.kind === 'remittance' && (!conversion || conversion.netCents <= 0)) {
       throw new Error('계정에 반영할 입금액을 확인해 주세요.')

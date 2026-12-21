@@ -26,24 +26,45 @@ it('allows retrying missing debits from the account balance card', async () => {
   expect(await screen.findByText('재확인했어요. 아래 건은 차감액 확인이 더 필요해요.')).toBeVisible()
 })
 
-it('previews the fee and net yuan credited from a won deposit', () => {
+it.each([false, true])('previews a won deposit (local preview: %s)', async (preview) => {
   render(<SsjFundPanel
     data={{
       openingAt: '2026-11-30T07:00:00.000Z', asOf: '2026-12-04', balanceCents: 0,
       debtCents: 0, unknownDebits: 0, pending: [], monthlyFunding: [], events: [],
     }}
     rate={{ rate: 200, source: 'fallback', date: null }}
-    canManage
+    preview={preview}
+    canManage={!preview}
   />)
   screen.getByText('거래 내용 입력').closest('details')?.setAttribute('open', '')
   fireEvent.change(screen.getByLabelText('거래 유형'), { target: { value: 'remittance' } })
-  fireEvent.change(screen.getByLabelText('우리 회사 입금액 (원)'), { target: { value: '2100000' } })
+  fireEvent.change(screen.getByLabelText('원화 송금 원금 (원)'), { target: { value: '26904000' } })
   expect(screen.getByRole('button', { name: '거래 등록' })).toBeDisabled()
-  fireEvent.change(screen.getByLabelText('수수료율 (%)'), { target: { value: '1.5' } })
-  expect(screen.getByText('수수료 차감 전').nextElementSibling).toHaveTextContent('10,000.00 元')
-  expect(screen.getByText('수수료', { exact: true }).nextElementSibling).toHaveTextContent('150.00 元')
-  expect(screen.getByText('계정 입금액').nextElementSibling).toHaveTextContent('9,850.00 元')
-  expect(screen.getByRole('button', { name: '거래 등록' })).toBeEnabled()
+  fireEvent.change(screen.getByLabelText('송금 원금 (USD)'), { target: { value: '20000' } })
+  fireEvent.change(screen.getByLabelText('중국 환전 입금액 (元)'), { target: { value: '133514' } })
+  fireEvent.change(screen.getByLabelText('중국 측 수수료 (元)'), { target: { value: '200' } })
+  fireEvent.change(screen.getByLabelText('업체 수수료율 (%)'), { target: { value: '3' } })
+  expect(screen.getByText('수수료 차감 전').nextElementSibling).toHaveTextContent('133,514.00 元')
+  expect(screen.getByText('수수료', { exact: true }).nextElementSibling).toHaveTextContent('4,005.42 元')
+  expect(screen.getByText('한국 송금환율 (원/USD)').nextElementSibling).toHaveTextContent('1,345.20')
+  expect(screen.getByText('중국 적용 환율 (元/USD)').nextElementSibling).toHaveTextContent('6.6857')
+  expect(screen.getByText('계정 입금액').nextElementSibling).toHaveTextContent('129,508.58 元')
+  const register = screen.getByRole('button', { name: '거래 등록' })
+  expect(register).toBeEnabled()
+  if (preview) {
+    fireEvent.change(screen.getByLabelText('메모 (선택)'), { target: { value: '테스트 송금' } })
+    fireEvent.click(register)
+    const row = await screen.findByRole('row', { name: /우리 회사 입금.*129,508.58.*테스트 송금/ })
+    expect(row).toHaveTextContent('26,904,000')
+    expect(row).toHaveTextContent('4,005.42')
+    expect(within(row).getByRole('cell', { name: '1,345.20' })).toBeVisible()
+    expect(within(row).getByRole('cell', { name: '6.6857' })).toBeVisible()
+    fireEvent.click(within(row).getByRole('button', { name: '우리 회사 입금' }))
+    const details = await screen.findByRole('dialog', { name: '우리 회사 입금 상세' })
+    expect(within(details).getByText('1,345.20')).toBeVisible()
+    expect(within(details).getByText('6.6857')).toBeVisible()
+    expect(within(details).getByText('129,508.58 元')).toBeVisible()
+  }
 })
 
 it('keeps the regular transaction sections visible before the opening balance is set', () => {

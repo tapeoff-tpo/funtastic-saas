@@ -3,10 +3,10 @@
 import { useActionState, useRef, useState } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import type { CnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
-import { calculateAppliedPurchaseExchangeRateKrw } from '@/lib/purchasing/purchase-costs'
 import type { SsjFundData } from '@/lib/purchasing/ssj-fund'
-import { calculateSsjDirectDeposit, calculateSsjRemittance, splitSsjDirectDeposit } from '@/lib/purchasing/ssj-remittance'
+import { calculateSsjDirectDeposit, calculateSsjUsdRemittance, splitSsjDirectDeposit } from '@/lib/purchasing/ssj-remittance'
 import { deleteSsjFundEvent, recheckSsjFundDebits, saveSsjFundEvent } from './ssj-fund-actions'
+import { parseRemittanceReceipts } from '@/lib/purchasing/ssj-remittance-receipts'
 import { PurchaseExchangeRate } from './purchase-exchange-rate'
 
 const yuan = (cents: number) => (cents / 100).toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' 元'
@@ -146,30 +146,159 @@ function UnpaidBalance({ pending, unpaid }: {
   )
 }
 
-function EventForm({ referenceRate, opening = false, unavailable = false, outstandingAdvanceCents = 0 }: {
-  referenceRate: number; opening?: boolean; unavailable?: boolean; outstandingAdvanceCents?: number
+type SsjEvent = SsjFundData['events'][number]
+
+const formatRate = (value: number, decimals: number) => value.toLocaleString('ko-KR', {
+  minimumFractionDigits: decimals, maximumFractionDigits: 4,
+})
+
+function CompanyRemittanceDetails({ event }: { event: SsjEvent }) {
+  const stored = event.remittanceConversion
+  const conversion = stored && 'amountKrw' in stored ? stored : null
+  const usdConversion = conversion && 'usdCents' in conversion ? conversion : null
+  const legacyConversion = conversion && 'rateKrwPerYuan' in conversion ? conversion : null
+  const rows = [
+    ['등록 일시', dateTime.format(new Date(event.occurredAt))],
+    ...(conversion ? [['원화 송금 원금', conversion.amountKrw.toLocaleString('ko-KR') + '원']] : []),
+    ...(usdConversion ? [
+      ['송금 원금 (USD)', (usdConversion.usdCents / 100).toLocaleString('ko-KR', { minimumFractionDigits: 2 })],
+      ['한국 송금환율 (원/USD)', formatRate(usdConversion.krwPerUsd, 2)],
+      ['중국 적용 환율 (元/USD)', formatRate(usdConversion.cnyPerUsd, 4)],
+      ['위안화 환전액', yuan(usdConversion.convertedCents)],
+      ['중국 측 수수료', yuan(usdConversion.chinaFeeCents)],
+    ] : []),
+    ...(legacyConversion ? [['당시 적용 환율 (원/元)', formatRate(legacyConversion.rateKrwPerYuan, 2)]] : []),
+    ...(conversion ? [
+      ['업체 수수료 차감 전', yuan(conversion.grossCents)],
+      ['업체 수수료율', conversion.feePercent + '%'],
+      ['업체 수수료', yuan(conversion.feeCents)],
+    ] : []),
+    ['계정 입금액', yuan(event.accountCents)],
+    ...(event.memo ? [['메모', event.memo]] : []),
+  ]
+
+  return (
+    <Dialog.Root>
+      <Dialog.Trigger className="rounded text-left font-medium underline underline-offset-4 hover:text-primary focus-visible:outline-2">
+        우리 회사 입금
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/40" />
+        <Dialog.Popup className="fixed left-1/2 top-1/2 z-50 max-h-[85dvh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border bg-background p-5 shadow-xl">
+          <div className="flex items-center justify-between gap-3">
+            <Dialog.Title className="text-lg font-semibold">우리 회사 입금 상세</Dialog.Title>
+            <Dialog.Close className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted">닫기</Dialog.Close>
+          </div>
+          {!conversion && <Dialog.Description className="mt-3 text-sm text-muted-foreground">이 거래에는 환율과 수수료 정보가 저장되어 있지 않습니다.</Dialog.Description>}
+          <dl className="mt-3 divide-y text-sm">
+            {rows.map(([label, value]) => (
+              <div key={label} className="flex items-start justify-between gap-4 py-2">
+                <dt className="shrink-0 text-muted-foreground">{label}</dt>
+                <dd className="min-w-0 break-words text-right tabular-nums">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
+}
+
+
+function EventForm({ opening = false, unavailable = false, onPreviewSave, outstandingAdvanceCents = 0 }: {
+  opening?: boolean; unavailable?: boolean; onPreviewSave?: (event: SsjEvent) => void; outstandingAdvanceCents?: number
 }) {
   const [kind, setKind] = useState('advance')
   const [remittanceAmount, setRemittanceAmount] = useState('')
   const [feePercent, setFeePercent] = useState('')
-  const [state, action, pending] = useActionState<Awaited<ReturnType<typeof saveSsjFundEvent>>, FormData>(async (previous, form) => {
-    const result = await saveSsjFundEvent(previous, form)
-    if (result.saved && !result.error && form.get('kind') !== 'advance') setRemittanceAmount('')
-    return result
-  }, {})
+  const [koreanPhoto, setKoreanPhoto] = useState<File>()
+  const [chinesePhoto, setChinesePhoto] = useState<File>()
+  const [readingReceipts, setReadingReceipts] = useState(false)
+  const [receiptMessage, setReceiptMessage] = useState('')
+  const [receiptNeedsReview, setReceiptNeedsReview] = useState(false)
+  const [receipt, setReceipt] = useState({ usd: '', cnyAfterBankFee: '', chinaFeeCny: '' })
   const eventId = useRef<HTMLInputElement>(null)
   const isDirectDeposit = !opening && kind === 'direct_deposit'
   const isOther = !opening && kind === 'other'
   const isRemittance = !opening && (kind === 'remittance' || isDirectDeposit)
-  const appliedRate = calculateAppliedPurchaseExchangeRateKrw(referenceRate)
+  const usd = Number(receipt.usd)
+  const rates = usd > 0 && receipt.cnyAfterBankFee !== '' && receipt.chinaFeeCny !== ''
+    ? {
+      krwPerUsd: Number(remittanceAmount) / usd,
+      cnyPerUsd: (Number(receipt.cnyAfterBankFee) + Number(receipt.chinaFeeCny)) / usd,
+      chinaFeeCny: Number(receipt.chinaFeeCny),
+    }
+    : null
   const conversion = isRemittance && remittanceAmount !== '' && feePercent !== ''
     ? isDirectDeposit ? calculateSsjDirectDeposit(Number(remittanceAmount), Number(feePercent))
-      : calculateSsjRemittance(Number(remittanceAmount), referenceRate, Number(feePercent))
+      : rates ? calculateSsjUsdRemittance(Number(remittanceAmount), rates, Number(feePercent)) : null
     : null
+  const [state, action, pending] = useActionState<Awaited<ReturnType<typeof saveSsjFundEvent>>, FormData>(async (previous, form) => {
+    if (onPreviewSave) {
+      if (form.get('kind') !== 'remittance' || !conversion || !('usdCents' in conversion) || conversion.netCents <= 0) {
+        return { error: '미리보기에서 우리 회사 입금 금액을 확인해 주세요.' }
+      }
+      const id = crypto.randomUUID()
+      onPreviewSave({
+        id, kind: 'remittance', accountCents: conversion.netCents, debtCents: 0,
+        occurredAt: new Date().toISOString(), memo: String(form.get('memo') ?? '').trim() || null,
+        remittanceConversion: conversion,
+      })
+      return { saved: id }
+    }
+    const result = await saveSsjFundEvent(previous, form)
+    if (result.saved && !result.error && form.get('kind') !== 'advance') setRemittanceAmount('')
+    return result
+  }, {})
+  async function readReceiptPhotos() {
+    if (!koreanPhoto || !chinesePhoto || readingReceipts) return
+    setReadingReceipts(true)
+    setReceiptMessage('')
+    try {
+      const { createWorker, PSM } = await import('tesseract.js')
+      async function recognize(image: File | HTMLCanvasElement, languages: string[]) {
+        const worker = await createWorker(languages)
+        try {
+          await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK })
+          return await worker.recognize(image)
+        } finally {
+          await worker.terminate()
+        }
+      }
+      const koreanImage = await createImageBitmap(koreanPhoto)
+      const canvas = document.createElement('canvas')
+      try {
+        const scale = Math.max(1, Math.min(3, 1800 / koreanImage.width))
+        canvas.width = Math.round(koreanImage.width * scale)
+        canvas.height = Math.round(koreanImage.height * scale)
+        const context = canvas.getContext('2d')
+        if (!context) throw new Error('사진을 열 수 없습니다.')
+        context.drawImage(koreanImage, 0, 0, canvas.width, canvas.height)
+      } finally {
+        koreanImage.close()
+      }
+      const korean = await recognize(canvas, ['eng', 'kor'])
+      const chinese = await recognize(chinesePhoto, ['chi_sim', 'eng'])
+      const parsed = parseRemittanceReceipts(korean.data.text, chinese.data.text)
+      setRemittanceAmount(String(parsed.amountKrw))
+      setReceipt({ usd: String(parsed.usd), cnyAfterBankFee: String(parsed.cnyAfterBankFee), chinaFeeCny: String(parsed.chinaFeeCny) })
+      if (!feePercent) setFeePercent('3')
+      setReceiptNeedsReview(true)
+      setReceiptMessage(parsed.amountsAgree
+        ? '사진에서 읽은 값입니다. 송금증과 계산 결과를 확인해 주세요.'
+        : '송금증의 원화 금액 글자가 불명확해 USD × 송금환율로 채웠습니다. 원화 금액을 확인해 주세요.')
+    } catch (error) {
+      setReceiptMessage(error instanceof Error ? error.message : '사진을 읽지 못했습니다. 금액을 직접 입력해 주세요.')
+    } finally {
+      setReadingReceipts(false)
+    }
+  }
+
   const repayment = isDirectDeposit && conversion
     ? splitSsjDirectDeposit(conversion.netCents, outstandingAdvanceCents) : null
   return (
     <form action={action} onSubmit={() => {
+      if (onPreviewSave) return
       const field = eventId.current
       if (field && (!field.value || state.saved === field.value)) field.value = crypto.randomUUID()
     }} className="space-y-3">
@@ -209,18 +338,76 @@ function EventForm({ referenceRate, opening = false, unavailable = false, outsta
           </div>
         ) : isRemittance ? (
           <>
+            {!isDirectDeposit && (
+              <div className="space-y-2 rounded-md border p-3">
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <label className="block text-sm">한국 송금증 사진
+                    <input type="file" accept="image/*" className={inputClass} disabled={readingReceipts}
+                      onChange={(event) => setKoreanPhoto(event.target.files?.[0])} />
+                  </label>
+                  <label className="block text-sm">중국 입금 내역 사진
+                    <input type="file" accept="image/*" className={inputClass} disabled={readingReceipts}
+                      onChange={(event) => setChinesePhoto(event.target.files?.[0])} />
+                  </label>
+                </div>
+                <button type="button" className={buttonClass} disabled={!koreanPhoto || !chinesePhoto || readingReceipts}
+                  onClick={() => void readReceiptPhotos()}>
+                  {readingReceipts ? '사진 읽는 중…' : '사진에서 금액 읽기'}
+                </button>
+                {receiptMessage && <p role="status" className="text-sm">{receiptMessage}</p>}
+                {receiptNeedsReview && (
+                  <button type="button" className={inputClass} onClick={() => setReceiptNeedsReview(false)}>
+                    사진과 입력한 금액을 확인했어요
+                  </button>
+                )}
+              </div>
+            )}
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className="block text-sm">{isDirectDeposit ? 'SSJ 입금액 (元)' : '우리 회사 입금액 (원)'}
+              <label className="block text-sm">{isDirectDeposit ? 'SSJ 입금액 (元)' : '원화 송금 원금 (원)'}
                 <input type="number" name="amount" min={isDirectDeposit ? '0.01' : '1'} max="1000000000" step={isDirectDeposit ? '0.01' : '1'} className={inputClass}
                   required value={remittanceAmount} onChange={(event) => setRemittanceAmount(event.target.value)} />
               </label>
-              <label className="block text-sm">{isDirectDeposit ? 'SSJ 수수료율 (%)' : '수수료율 (%)'}
+              <label className="block text-sm">{isDirectDeposit ? 'SSJ 수수료율 (%)' : '업체 수수료율 (%)'}
                 <input type="number" name="feePercent" min="0" max="100" step="0.01" className={inputClass}
                   required value={feePercent} onChange={(event) => setFeePercent(event.target.value)} />
               </label>
             </div>
+            {!isDirectDeposit && (
+              <>
+                <p className="text-xs text-muted-foreground">송금 USD 전액이 중국에 도착한 거래에 사용하세요. 위안화 금액은 중국 측 수수료 차감 후, 업체 수수료 차감 전 금액을 입력하세요.</p>
+                {onPreviewSave && (
+                  <button type="button" className={inputClass} onClick={() => {
+                    setRemittanceAmount('26904000')
+                    setReceipt({ usd: '20000', cnyAfterBankFee: '133514', chinaFeeCny: '200' })
+                    setFeePercent('3')
+                  }}>이번 송금 예시 채우기</button>
+                )}
+                <div className="grid gap-3 sm:grid-cols-3">
+                  {([
+                    ['usd', '송금 원금 (USD)', '0.01'],
+                    ['cnyAfterBankFee', '중국 환전 입금액 (元)', '0.01'],
+                    ['chinaFeeCny', '중국 측 수수료 (元)', '0'],
+                  ] as const).map(([key, label, min]) => (
+                    <label key={key} className="block text-sm">{label}
+                      <input type="number" min={min} step="0.01" className={inputClass} required value={receipt[key]}
+                        onChange={(event) => setReceipt((current) => ({ ...current, [key]: event.target.value }))} />
+                    </label>
+                  ))}
+                </div>
+                <input type="hidden" name="krwPerUsd" value={rates?.krwPerUsd ?? ''} />
+                <input type="hidden" name="cnyPerUsd" value={rates?.cnyPerUsd ?? ''} />
+                <input type="hidden" name="chinaFeeCny" value={rates?.chinaFeeCny ?? ''} />
+              </>
+            )}
             <dl className="grid grid-cols-2 gap-x-3 gap-y-1 rounded-md bg-muted/40 p-3 text-sm tabular-nums" aria-live="polite">
-              {!isDirectDeposit && <><dt>적용환율</dt><dd className="text-right">{appliedRate === null ? '—' : `${appliedRate.toLocaleString('ko-KR', { maximumFractionDigits: 4 })}원/元`}</dd></>}
+              {conversion && 'usdCents' in conversion && (
+                <>
+                  <dt>한국 송금환율 (원/USD)</dt><dd className="text-right">{conversion.krwPerUsd.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</dd>
+                  <dt>중국 적용 환율 (元/USD)</dt><dd className="text-right">{conversion.cnyPerUsd.toLocaleString('ko-KR', { minimumFractionDigits: 4, maximumFractionDigits: 4 })}</dd>
+                  <dt>위안화 환전액</dt><dd className="text-right">{yuan(conversion.convertedCents)}</dd>
+                  <dt>중국 측 수수료</dt><dd className="text-right">{yuan(conversion.chinaFeeCents)}</dd>
+                </>
+              )}
               <dt>수수료 차감 전</dt><dd className="text-right">{conversion ? yuan(conversion.grossCents) : '—'}</dd>
               <dt>수수료</dt><dd className="text-right">{conversion ? yuan(conversion.feeCents) : '—'}</dd>
               {isDirectDeposit && <><dt>선충전금 상환액</dt><dd className="text-right">{repayment ? yuan(repayment.repaidCents) : '—'}</dd></>}
@@ -239,8 +426,8 @@ function EventForm({ referenceRate, opening = false, unavailable = false, outsta
           <textarea name="memo" required={isOther} rows={2} maxLength={500} className={inputClass} />
         </label>
         {state.error && <p role="alert" className="text-sm text-destructive">{state.error}</p>}
-        {state.saved && !state.error && <p role="status" className="text-sm text-muted-foreground">거래를 등록했어요.</p>}
-        <button className={buttonClass} disabled={isRemittance && (!conversion || conversion.netCents <= 0)}>
+        {state.saved && !state.error && <p role="status" className="text-sm text-muted-foreground">{onPreviewSave ? '테스트 거래내역에 추가했어요.' : '거래를 등록했어요.'}</p>}
+        <button className={buttonClass} disabled={(kind === 'remittance' && (readingReceipts || receiptNeedsReview)) || (Boolean(onPreviewSave) && kind !== 'remittance') || (isRemittance && (!conversion || conversion.netCents <= 0))}>
           {opening ? '기초값 저장' : '거래 등록'}
         </button>
       </fieldset>
@@ -256,6 +443,7 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
 }) {
   const [recheckResult, recheckAction, isRechecking] = useActionState(recheckSsjFundDebits, {})
   const [selectedMonth, setSelectedMonth] = useState('')
+  const [previewEvents, setPreviewEvents] = useState<SsjEvent[]>([])
   const [showAllFundingMonths, setShowAllFundingMonths] = useState(false)
   const [showAllPaymentMonths, setShowAllPaymentMonths] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
@@ -268,7 +456,7 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
     { eventId: '' },
   )
   const month = selectedMonth || data.asOf.slice(0, 7)
-  const datedEvents = data.events.map((event) => ({
+  const datedEvents = [...previewEvents, ...data.events].map((event) => ({
     event,
     month: koreaDate.format(new Date(event.occurredAt)).slice(0, 7),
   }))
@@ -424,7 +612,11 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
         <details className="justify-self-end max-w-md">
           <summary className="ml-auto w-fit cursor-pointer rounded-md border px-3 py-2 text-sm font-medium hover:bg-muted">거래 내용 입력</summary>
           <div className="mt-3 rounded-md border p-3">
-            <EventForm referenceRate={rate.rate} unavailable={preview || !data.openingAt} outstandingAdvanceCents={data.debtCents ?? 0} />
+            <EventForm unavailable={!data.openingAt} outstandingAdvanceCents={data.debtCents ?? 0}
+              onPreviewSave={preview ? (event) => {
+                setPreviewEvents((events) => [event, ...events])
+                setSelectedMonth(koreaDate.format(new Date(event.occurredAt)).slice(0, 7))
+              } : undefined} />
             {!data.openingAt && <p className="mt-2 text-xs text-muted-foreground">
               마감 잔액 설정을 마치면 거래를 등록할 수 있어요.
             </p>}
@@ -434,15 +626,25 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
           {deleteResult.saved && !deleteTarget && <p role="status" className="text-sm text-muted-foreground">거래를 삭제했어요.</p>}
           <div className="max-h-72 overflow-auto">
             <table className="w-full text-left text-sm">
-              <thead className="text-muted-foreground"><tr><th>거래일</th><th>유형</th><th className="px-3 text-right">계정 반영액</th><th className="px-3 text-right">선충전금 변동</th><th className="pl-3">메모</th>{canManage && <th>관리</th>}</tr></thead>
+              <thead className="text-muted-foreground"><tr><th>거래일</th><th>유형</th><th className="whitespace-nowrap px-3 text-right">한국 송금 환율<span className="block text-xs font-normal">원/USD</span></th><th className="whitespace-nowrap px-3 text-right">중국 적용 환율<span className="block text-xs font-normal">元/USD</span></th><th className="px-3 text-right">계정 반영액</th><th className="px-3 text-right">선충전금 변동</th><th className="pl-3">메모</th>{canManage && <th>관리</th>}</tr></thead>
               <tbody>
-                {visibleEvents.length === 0 && <tr><td colSpan={canManage ? 6 : 5} className="py-2">선택한 월에 등록된 거래가 없어요.</td></tr>}
+                {visibleEvents.length === 0 && <tr><td colSpan={canManage ? 8 : 7} className="py-2">선택한 월에 등록된 거래가 없어요.</td></tr>}
                 {visibleEvents.map(({ event }) => (
                   <tr className="border-t" key={event.id}>
                     <td className="py-2">{dateTime.format(new Date(event.occurredAt))}</td>
-                    <td>{event.remittanceConversion
-                      ? 'currency' in event.remittanceConversion ? 'SSJ 정상입금' : '우리 회사 입금'
-                      : ({ opening: '기초 정산', advance: 'SSJ 선충전', remittance: '우리 회사 송금', other: '기타' })[event.kind]}</td>
+                    <td>{event.kind === 'remittance'
+                      ? event.remittanceConversion && 'currency' in event.remittanceConversion
+                        ? 'SSJ 정상입금'
+                        : <CompanyRemittanceDetails event={event} />
+                      : ({ opening: '기초 정산', advance: 'SSJ 선충전', other: '기타' })[event.kind]}</td>
+                    <td className="whitespace-nowrap px-3 text-right tabular-nums">
+                      {event.remittanceConversion && 'krwPerUsd' in event.remittanceConversion
+                        ? formatRate(event.remittanceConversion.krwPerUsd, 2) : '—'}
+                    </td>
+                    <td className="whitespace-nowrap px-3 text-right tabular-nums">
+                      {event.remittanceConversion && 'cnyPerUsd' in event.remittanceConversion
+                        ? formatRate(event.remittanceConversion.cnyPerUsd, 4) : '—'}
+                    </td>
                     <td className="whitespace-nowrap px-3 text-right tabular-nums">
                       {yuan(event.accountCents)}
                       {event.remittanceConversion && <span className="block text-xs text-muted-foreground">
@@ -480,7 +682,7 @@ export function SsjFundPanel({ data, rate, canManage, preview = false }: {
         <details className="rounded-lg border p-4">
           <summary className="cursor-pointer text-sm font-medium">마감 잔액 설정</summary>
           <div className="mt-3 max-w-xl">
-            <EventForm referenceRate={rate.rate} opening />
+            <EventForm opening />
           </div>
         </details>
       )}

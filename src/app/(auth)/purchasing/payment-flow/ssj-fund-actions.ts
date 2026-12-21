@@ -7,7 +7,7 @@ import { getCurrentUser } from '@/lib/auth/current-user'
 import { assertMenuEdit, getUserMenuAccess } from '@/lib/auth/menu-access'
 import { addSsjFundEvent, voidSsjFundEvent } from '@/lib/purchasing/ssj-fund'
 import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
-import { calculateSsjDirectDeposit, calculateSsjRemittance } from '@/lib/purchasing/ssj-remittance'
+import { calculateSsjEventConversion } from '@/lib/purchasing/ssj-remittance'
 import { ensurePurchaseFundDebitBackfill, voidUnpurchasedFundDebit } from '@/lib/purchasing/purchase-fund-ledger'
 
 const path = '/purchasing/payment-flow'
@@ -89,11 +89,14 @@ export async function saveSsjFundEvent(_state: ActionState, form: FormData): Pro
     if (value.kind === 'remittance' || value.kind === 'direct_deposit') {
       const feeInput = String(form.get('feePercent') ?? '').trim()
       const feePercent = Number(feeInput)
+      const rateInputs = ['krwPerUsd', 'cnyPerUsd', 'chinaFeeCny'].map((key) => String(form.get(key) ?? '').trim())
+      if (value.kind === 'remittance' && rateInputs.some((input) => !input)) {
+        return { error: '송금 환율, 중국 적용 환율과 중국 측 수수료를 확인해 주세요.' }
+      }
+      const [krwPerUsd, cnyPerUsd, chinaFeeCny] = rateInputs.map(Number)
       remittance = value.kind === 'direct_deposit' ? { currency: 'CNY', feePercent }
-        : { referenceRate: (await getLatestCnyKrwReferenceRate()).rate, feePercent }
-      const conversion = !feeInput ? null : 'currency' in remittance
-        ? calculateSsjDirectDeposit(value.amount, feePercent)
-        : calculateSsjRemittance(value.amount, remittance.referenceRate, feePercent)
+        : { usdRates: { krwPerUsd, cnyPerUsd, chinaFeeCny }, feePercent }
+      const conversion = feeInput ? calculateSsjEventConversion(value.amount, remittance) : null
       if (!conversion || conversion.netCents <= 0) return { error: '입금액과 수수료율을 확인해 주세요.' }
     }
     await addSsjFundEvent({

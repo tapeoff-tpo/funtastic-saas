@@ -108,6 +108,16 @@ describe('menu authorization policy', () => {
     expect(canAccessApi(orders, '/api/orders/collect', 'POST')).toBe(false)
     expect(canAccessApi(orders, '/api/products/mapping-codes', 'POST')).toBe(true)
     expect(canAccessApi(orders, '/api/products/mapping-codes/1', 'DELETE')).toBe(false)
+    const collect = { superAdmin: false, allowedMenus: ['/orders/collect'] }
+    expect(canAccessApi(collect, '/api/orders/manual-mapping/unmapped', 'GET')).toBe(true)
+    expect(canAccessApi(collect, '/api/orders/manual-mapping/check', 'POST')).toBe(true)
+    expect(canAccessApi(collect, '/api/orders/manual-mapping', 'POST')).toBe(true)
+    expect(canAccessApi(collect, '/api/orders/manual-mapping/rematch', 'POST')).toBe(true)
+    expect(canAccessApi(collect, '/api/products/search', 'GET')).toBe(true)
+    expect(canAccessApi({ ...collect, readOnlyMenus: ['/orders/collect'] }, '/api/orders/manual-mapping/unmapped', 'GET')).toBe(true)
+    expect(canAccessApi({ ...collect, readOnlyMenus: ['/orders/collect'] }, '/api/orders/manual-mapping', 'POST')).toBe(false)
+    expect(canAccessApi({ ...collect, readOnlyMenus: ['/orders/collect'] }, '/api/orders/manual-mapping/rematch', 'POST')).toBe(false)
+    expect(canAccessApi(restricted, '/api/orders/manual-mapping', 'POST')).toBe(false)
     const finance = { superAdmin: false, allowedMenus: ['/purchasing/payment-flow'] }
     expect(canAccessApi(finance, '/api/purchasing/purchase-requests/1/bulk-payment-deposit', 'PATCH')).toBe(true)
     expect(canAccessApi(finance, '/api/purchasing/purchase-requests/bulk-delete', 'POST')).toBe(false)

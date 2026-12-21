@@ -137,7 +137,8 @@ const API_MENU_RULES: Array<[string, string[]]> = [
   ['/api/purchasing/items', ['/costs']], ['/api/purchasing/purchase-urls', ['/costs']],
     ['/api/purchasing/purchase-url-verification', ['/costs', '/new-products']], ['/api/purchasing/discontinued-products', ['/costs']],
   ['/api/products/mapping-codes', ['/products/mapping-codes', '/products/mapping']],
-  ['/api/orders/apply-mappings', ['/orders', '/products/mapping']],
+  ['/api/orders/manual-mapping', ['/orders/collect', '/orders', '/products/mapping', '/products/mapping-codes']],
+  ['/api/orders/apply-mappings', ['/orders', '/orders/collect', '/products/mapping']],
   ['/api/orders/unapply-mappings', ['/orders', '/products/mapping']],
   ['/api/orders/lookup', ['/orders', '/products/mapping']],
   ['/api/analytics/channel-sales', ['/analytics/rocket-outbound']],
@@ -196,7 +197,7 @@ export function canAccessApi(access: MenuAccess, href: string, method = 'GET'): 
   }
   if (path === '/api/products/mapping-codes' && method === 'POST' && canUseMenu(access, '/orders')) return true
   if (path === '/api/products/search' && method === 'GET') {
-    return canUseMenu(access, '/products') || ['/orders', '/inventory', '/inventory/adjustments', '/cs', '/shipping', '/shipping/scan']
+    return canUseMenu(access, '/products') || ['/orders', '/orders/collect', '/products/mapping', '/products/mapping-codes', '/inventory', '/inventory/adjustments', '/cs', '/shipping', '/shipping/scan']
       .some((menu) => canUseMenu(access, menu))
   }
   if (matches(path, '/api/products/marketplace-categories')) {

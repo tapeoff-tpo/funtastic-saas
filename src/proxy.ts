@@ -25,6 +25,11 @@ export async function proxy(request: NextRequest) {
   // Figma loads image fills directly and cannot carry the SaaS auth cookie.
   // Detail-page assets are non-sensitive generated product images only.
   const isDetailPageAsset = pathname.startsWith('/detail-page-assets/')
+  const isBotIngestEndpoint =
+    pathname === '/api/bot/ingest' || pathname.startsWith('/api/bot/ingest/')
+  const hasBotTokenHeader = Boolean(
+    request.headers.get('authorization')?.trim() || request.headers.get('x-bot-token')?.trim(),
+  )
 
   if (
     (process.env.NODE_ENV === 'development' && (pathname === '/deposit-preview' || pathname === '/deposit-preview/rtpay'))
@@ -35,6 +40,7 @@ export async function proxy(request: NextRequest) {
     || isSmsBridgeDeviceEndpoint
     || isFigmaBridgeEndpoint
     || isDetailPageAsset
+    || (isBotIngestEndpoint && hasBotTokenHeader)
   ) {
     return supabaseResponse
   }
@@ -44,6 +50,9 @@ export async function proxy(request: NextRequest) {
     .some((cookie) => cookie.name === 'funtastic_session')
 
   if (!hasAuthCookie) {
+    if (isBotIngestEndpoint) {
+      return supabaseResponse
+    }
     if (pathname === '/login') {
       return supabaseResponse
     }

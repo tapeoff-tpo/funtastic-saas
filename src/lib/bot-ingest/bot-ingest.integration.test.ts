@@ -1,0 +1,606 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { PGlite } from '@electric-sql/pglite'
+import { drizzle } from 'drizzle-orm/pglite'
+import { NextRequest } from 'next/server'
+import * as schema from '@/lib/db/schema'
+
+const state = vi.hoisted(() => ({
+  db: null as unknown,
+  authUser: null as { id: string } | null,
+  allowAccess: true,
+  allowEdit: true,
+}))
+
+vi.mock('@/lib/db', () => ({ get db() { return state.db } }))
+vi.mock('@/lib/auth/server', () => ({
+  createClient: async () => ({ auth: { getUser: async () => ({ data: { user: state.authUser }, error: null }) } }),
+}))
+vi.mock('@/lib/auth/menu-access', () => ({
+  assertMenuAccess: async () => {
+    if (!state.allowAccess) throw new Error('이 메뉴에 접근할 권한이 없습니다.')
+  },
+  assertMenuEdit: async () => {
+    if (!state.allowEdit) throw new Error('이 메뉴의 수정 권한이 없습니다.')
+  },
+}))
+vi.mock('@/lib/admin-accounts/queries', () => ({
+  getWorkspaceUserId: async (uid: string) => uid,
+}))
+vi.mock('next/cache', () => ({
+  revalidatePath: vi.fn(),
+  revalidateTag: vi.fn(),
+  updateTag: vi.fn(),
+}))
+
+import { GET as botGet, POST as botPost } from '@/app/api/bot/ingest/route'
+import { getCsTickets } from '@/lib/cs/queries'
+import { getClaims } from '@/lib/orders/claims-queries'
+import { upsertClaim } from '@/lib/jobs/workers/order-collector'
+import { upsertInquiries } from '@/lib/orders/inquiry-queries'
+
+const pg = new PGlite()
+const WORKSPACE_USER_ID = '00000000-0000-4000-8000-000000000001'
+
+function makeReq(body: unknown, headers: Record<string, string> = {}, url = 'http://localhost/api/bot/ingest') {
+  return new NextRequest(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  })
+}
+
+beforeAll(async () => {
+  state.db = drizzle(pg, { schema })
+  await pg.exec(`
+    CREATE TYPE order_status AS ENUM ('new', 'confirmed', 'preparing', 'ready', 'shipped', 'delivering', 'delivered', 'cancelled');
+    CREATE TYPE claim_type AS ENUM ('cancel', 'return', 'exchange');
+    CREATE TYPE claim_status AS ENUM ('requested', 'processing', 'completed', 'rejected', 'withdrawn');
+    CREATE TYPE user_role AS ENUM ('super_admin', 'admin');
+
+    CREATE TABLE user_profiles (
+      id uuid PRIMARY KEY,
+      email text NOT NULL,
+      role user_role NOT NULL DEFAULT 'admin',
+      display_name text,
+      created_by uuid,
+      deactivated_at timestamptz,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+
+    CREATE TABLE marketplace_connections (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id uuid NOT NULL,
+      marketplace_id varchar(50) NOT NULL,
+      store_alias varchar(100) NOT NULL DEFAULT 'default',
+      display_name varchar(100) NOT NULL,
+      metadata jsonb,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+
+    CREATE TABLE orders (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      internal_no varchar(8) NOT NULL,
+      user_id uuid NOT NULL,
+      connection_id uuid,
+      marketplace_id varchar(50) NOT NULL,
+      marketplace_order_id varchar(200) NOT NULL,
+      status order_status NOT NULL DEFAULT 'new',
+      previous_status order_status,
+      buyer_name varchar(200) NOT NULL,
+      buyer_phone varchar(50),
+      buyer_phone2 varchar(50),
+      recipient_name varchar(200) NOT NULL,
+      recipient_phone varchar(50),
+      recipient_phone2 varchar(50),
+      shipping_address jsonb,
+      ordered_at timestamptz NOT NULL,
+      total_amount numeric(12, 2) NOT NULL,
+      is_held boolean NOT NULL DEFAULT false,
+      hold_reason text,
+      held_at timestamptz,
+      logistics_message varchar(200),
+      delivery_message varchar(500),
+      raw_data jsonb,
+      marketplace_status varchar(100),
+      marketplace_collection_status varchar(50),
+      collected_at timestamptz,
+      shipping_type varchar(50),
+      shipping_fee numeric(12, 2),
+      is_copy boolean NOT NULL DEFAULT false,
+      mapped_at timestamptz,
+      mapped_by_user_id uuid,
+      preparing_at timestamptz,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX orders_marketplace_unique ON orders (marketplace_id, marketplace_order_id) WHERE is_copy = false;
+    CREATE UNIQUE INDEX orders_user_internal_no_unique ON orders (user_id, internal_no);
+
+    CREATE TABLE order_items (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      order_id uuid NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+      marketplace_item_id varchar(200),
+      product_name text NOT NULL,
+      option_text text,
+      quantity integer NOT NULL DEFAULT 1,
+      unit_price numeric(12, 2) NOT NULL,
+      sku varchar(100),
+      sku_multiplier integer NOT NULL DEFAULT 1,
+      fulfillment_code varchar(50) DEFAULT 'normal',
+      locked_sku varchar(100),
+      locked_product_name text,
+      locked_option_name text,
+      locked_quantity integer,
+      locked_mapping_code_id uuid,
+      locked_mapping_code varchar(100),
+      locked_at timestamptz,
+      locked_by_user_id uuid
+    );
+
+    CREATE TABLE inventory (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id uuid NOT NULL,
+      sku varchar(100) NOT NULL,
+      quantity integer NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE products (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id uuid NOT NULL,
+      internal_sku varchar(100) NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+
+    CREATE TABLE claims (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      order_id uuid REFERENCES orders(id),
+      user_id uuid NOT NULL,
+      marketplace_id varchar(50) NOT NULL,
+      marketplace_claim_id varchar(200) NOT NULL,
+      claim_type claim_type NOT NULL,
+      claim_status claim_status NOT NULL DEFAULT 'requested',
+      reason text,
+      raw_data jsonb,
+      requested_at timestamptz NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX claims_marketplace_unique ON claims (marketplace_id, marketplace_claim_id);
+
+    CREATE TABLE inquiries (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id uuid NOT NULL,
+      marketplace_id varchar(50) NOT NULL,
+      marketplace_inquiry_id varchar(255) NOT NULL,
+      marketplace_order_id varchar(255),
+      order_id uuid REFERENCES orders(id) ON DELETE SET NULL,
+      inquiry_type varchar(50) NOT NULL,
+      question text NOT NULL,
+      answered_at timestamptz,
+      requested_at timestamptz NOT NULL,
+      raw_data jsonb NOT NULL DEFAULT '{}',
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX inquiries_user_market_external_uniq ON inquiries (user_id, marketplace_id, marketplace_inquiry_id);
+  `)
+
+  await pg.query(
+    `INSERT INTO user_profiles (id, email, role, display_name) VALUES ($1, 'admin123@funtastic.local', 'super_admin', 'admin123')`,
+    [WORKSPACE_USER_ID],
+  )
+  await pg.query(
+    `INSERT INTO inventory (user_id, sku, quantity) VALUES ($1, 'SKU-KEEP-1', 100)`,
+    [WORKSPACE_USER_ID],
+  )
+})
+
+afterEach(() => {
+  delete process.env.BOT_INGEST_API_TOKEN
+  delete process.env.BOT_INGEST_API_TOKENS
+  delete process.env.BOT_INGEST_WORKSPACE_USER_ID
+  state.authUser = null
+  state.allowAccess = true
+  state.allowEdit = true
+})
+
+afterAll(async () => {
+  await pg.close()
+})
+
+describe('bot ingest API authentication & authorization', () => {
+  it('enforces bot token auth, scoped marketplace permissions, and session auth', async () => {
+    // No token & no session -> 401
+    const unauth = await botPost(makeReq({ marketplaceId: 'ably', entityType: 'inquiry', inquiryId: 'a1', question: 'hi', requestedAt: '2026-12-20T10:00:00Z' }))
+    expect(unauth.status).toBe(401)
+
+    // Token sent when server not configured -> 503
+    const unconfigured = await botPost(
+      makeReq(
+        { marketplaceId: 'ably', entityType: 'inquiry', inquiryId: 'a1', question: 'hi', requestedAt: '2026-12-20T10:00:00Z' },
+        { authorization: 'Bearer test-secret-token' },
+      ),
+    )
+    expect(unconfigured.status).toBe(503)
+
+    // Wrong token when configured -> 401
+    process.env.BOT_INGEST_API_TOKEN = 'test-secret-token'
+    const badToken = await botPost(
+      makeReq(
+        { marketplaceId: 'ably', entityType: 'inquiry', inquiryId: 'a1', question: 'hi', requestedAt: '2026-12-20T10:00:00Z' },
+        { authorization: 'Bearer wrong-token' },
+      ),
+    )
+    expect(badToken.status).toBe(401)
+
+    // GET /api/bot/ingest with valid token -> 200
+    const getSpec = await botGet(
+      new NextRequest('http://localhost/api/bot/ingest', {
+        method: 'GET',
+        headers: { authorization: 'Bearer test-secret-token' },
+      }),
+    )
+    expect(getSpec.status).toBe(200)
+    const specJson = await getSpec.json()
+    expect(specJson.supportedMarketplaces.length).toBeGreaterThanOrEqual(30)
+
+    // Scoped token denies disallowed marketplace per item
+    process.env.BOT_INGEST_API_TOKENS = JSON.stringify({
+      'ably-bot': { token: 'ably-only-token', marketplaces: ['ably'] },
+    })
+    const scopedRes = await botPost(
+      makeReq(
+        {
+          dryRun: true,
+          marketplaceId: 'toss-shopping',
+          entityType: 'inquiry',
+          inquiryId: 'q-denied',
+          question: 'test',
+          requestedAt: '2026-12-20T10:00:00Z',
+        },
+        { authorization: 'Bearer ably-only-token' },
+      ),
+    )
+    expect(scopedRes.status).toBe(200)
+    const scopedBody = await scopedRes.json()
+    expect(scopedBody.results[0]).toMatchObject({ status: 'error', reasonCode: 'FORBIDDEN_MARKETPLACE' })
+
+    // Session auth with edit denied -> 403
+    state.authUser = { id: WORKSPACE_USER_ID }
+    state.allowEdit = false
+    const forbidden = await botPost(makeReq({ marketplaceId: 'ably', entityType: 'inquiry', inquiryId: 'a1', question: 'hi', requestedAt: '2026-12-20T10:00:00Z' }))
+    expect(forbidden.status).toBe(403)
+  })
+})
+
+describe('bot ingest non-destructive idempotency, conflict checks, and collector guards', () => {
+  it('supports dryRun with 0 DB writes, preserves existing orders/inventory, and creates no copy orders', async () => {
+    process.env.BOT_INGEST_API_TOKEN = 'bot-token-1'
+
+    // Seed an existing confirmed order
+    const existingOrderInsert = await pg.query(
+      `INSERT INTO orders (internal_no, user_id, marketplace_id, marketplace_order_id, status, buyer_name, recipient_name, ordered_at, total_amount)
+       VALUES ('EXT00001', $1, 'ably', 'ABLY-EXIST-1', 'confirmed', '기존구매자', '기존수령자', '2026-12-01T00:00:00Z', '55000')
+       RETURNING id`,
+      [WORKSPACE_USER_ID],
+    )
+    const existingOrderId = (existingOrderInsert.rows[0] as { id: string }).id
+
+    const payload = {
+      marketplaceId: 'ably',
+      orders: [
+        {
+          marketplaceOrderId: 'ABLY-EXIST-1',
+          orderedAt: '2026-12-01T00:00:00Z',
+          buyerName: '덮어쓰기시도',
+          totalAmount: 99999,
+          items: [{ marketplaceItemId: 'ITEM-EXIST-1', productName: '새상품명', quantity: 1, unitPrice: 99999 }],
+        },
+        {
+          marketplaceOrderId: 'ABLY-NEW-1',
+          orderedAt: '2026-12-20T09:00:00+09:00',
+          buyerName: '신규구매자',
+          recipientName: '신규수령자',
+          totalAmount: 30000,
+          items: [
+            { marketplaceItemId: 'ITEM-NEW-1', productName: '상품1', quantity: 1, unitPrice: 10000, sku: 'SKU-KEEP-1' },
+            { marketplaceItemId: 'ITEM-NEW-2', productName: '상품2', quantity: 2, unitPrice: 10000 },
+          ],
+        },
+      ],
+    }
+
+    // Dry run -> 0 DB writes
+    const dryRes = await botPost(makeReq({ ...payload, dryRun: true }, { authorization: 'Bearer bot-token-1' }))
+    expect(dryRes.status).toBe(200)
+    const dryJson = await dryRes.json()
+    expect(dryJson.dryRun).toBe(true)
+    expect(dryJson.summary).toMatchObject({ received: 2, wouldInsert: 1, skippedDuplicate: 1, conflict: 0, error: 0 })
+    const countAfterDry = await pg.query(`SELECT count(*)::int AS n FROM orders WHERE marketplace_order_id = 'ABLY-NEW-1'`)
+    expect((countAfterDry.rows[0] as { n: number }).n).toBe(0)
+
+    // Commit
+    const commitRes = await botPost(makeReq(payload, { authorization: 'Bearer bot-token-1' }))
+    expect(commitRes.status).toBe(200)
+    const commitJson = await commitRes.json()
+    expect(commitJson.summary).toMatchObject({ received: 2, inserted: 1, skippedDuplicate: 1, conflict: 0, error: 0 })
+
+    // Re-commit -> 100% skipped_duplicate
+    const repeatRes = await botPost(makeReq(payload, { authorization: 'Bearer bot-token-1' }))
+    const repeatJson = await repeatRes.json()
+    expect(repeatJson.summary).toMatchObject({ received: 2, inserted: 0, skippedDuplicate: 2, conflict: 0, error: 0 })
+
+    // Existing order untouched & zero copy orders created
+    const existingCheck = await pg.query(`SELECT status, buyer_name, total_amount FROM orders WHERE id = $1`, [existingOrderId])
+    expect(existingCheck.rows[0]).toMatchObject({ status: 'confirmed', buyer_name: '기존구매자', total_amount: '55000.00' })
+
+    const copyCount = await pg.query(`SELECT count(*)::int AS n FROM orders WHERE is_copy = true`)
+    expect((copyCount.rows[0] as { n: number }).n).toBe(0)
+
+    // New multi-item order created 1 order row + 2 order_items rows
+    const newItems = await pg.query(
+      `SELECT oi.product_name FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE o.marketplace_order_id = 'ABLY-NEW-1' ORDER BY oi.product_name`,
+    )
+    expect(newItems.rows.map((r) => (r as { product_name: string }).product_name)).toEqual(['상품1', '상품2'])
+
+    // Inventory untouched
+    const inv = await pg.query(`SELECT quantity FROM inventory WHERE sku = 'SKU-KEEP-1'`)
+    expect((inv.rows[0] as { quantity: number }).quantity).toBe(100)
+  })
+
+  it('ingests claims and orderless inquiries with timestamp/rawData preservation, collision checks, and collector guards', async () => {
+    process.env.BOT_INGEST_API_TOKEN = 'bot-token-1'
+
+    const res = await botPost(
+      makeReq(
+        {
+          claims: [
+            {
+              marketplaceId: 'ably',
+              claimId: 'CLM-LINKED-1',
+              orderNumber: 'ABLY-EXIST-1',
+              claimType: 'return',
+              claimStatus: 'requested',
+              reason: '상품 불량',
+              productName: '에이블리 테스트 상품',
+              requestedAt: '2026-12-10T03:00:00Z',
+            },
+            {
+              marketplaceId: 'domeggook',
+              no: 'DG-100',
+              status: '반품접수',
+              dateApply: '2026.12.11 10:00:00',
+              reason: '부분 반품 1',
+            },
+            {
+              marketplaceId: 'domeggook',
+              no: 'DG-100',
+              status: '반품완료',
+              dateApply: '2026.12.12 10:00:00',
+              reason: '부분 반품 2',
+            },
+          ],
+          inquiries: [
+            {
+              marketplaceId: 'always',
+              inquiryId: 'INQ-NO-ORDER-1',
+              orderNumber: null,
+              inquiryType: 'product',
+              question: '주문번호 없는 문의 원문',
+              requestedAt: '2026-11-01T00:00:00Z',
+              answeredAt: null,
+            },
+            {
+              marketplaceId: 'ownerclan',
+              vidx: 'V1',
+              board_idx: 'B99',
+              orderNumber: 'OC-MISSING-ORD',
+              inquiryType: 'online',
+              question: '답변 완료 문의 원문',
+              answer: '정상 출고 안내드렸습니다.',
+              requestedAt: '2026-12-05 09:30:00',
+              answeredAt: '2026-12-05 11:00:00',
+            },
+          ],
+        },
+        { authorization: 'Bearer bot-token-1', 'x-bot-id': 'cs-coordinator' },
+      ),
+    )
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.summary).toMatchObject({ received: 5, inserted: 5, skippedDuplicate: 0, conflict: 0, error: 0 })
+
+    // Verify collision detection when same claimId is sent with different claimType
+    const collisionRes = await botPost(
+      makeReq(
+        {
+          marketplaceId: 'ably',
+          entityType: 'claim',
+          claimId: 'CLM-LINKED-1',
+          orderNumber: 'ABLY-EXIST-1',
+          claimType: 'exchange',
+          claimStatus: 'requested',
+          requestedAt: '2026-12-10T03:00:00Z',
+        },
+        { authorization: 'Bearer bot-token-1' },
+      ),
+    )
+    const collisionBody = await collisionRes.json()
+    expect(collisionBody.results[0]).toMatchObject({ status: 'conflict', reasonCode: 'CLAIM_ID_COLLISION' })
+
+    // Verify timestamps, order_id nullability, and rawData preserved
+    const inqRow = await pg.query(
+      `SELECT order_id, marketplace_order_id, requested_at, answered_at, raw_data FROM inquiries WHERE marketplace_inquiry_id = 'INQ-NO-ORDER-1'`,
+    )
+    expect(inqRow.rows[0]).toMatchObject({
+      order_id: null,
+      marketplace_order_id: null,
+      answered_at: null,
+    })
+    expect(new Date((inqRow.rows[0] as { requested_at: string }).requested_at).toISOString()).toBe('2026-11-01T00:00:00.000Z')
+
+    const ocInq = await pg.query(
+      `SELECT order_id, marketplace_order_id, answered_at, raw_data FROM inquiries WHERE marketplace_inquiry_id = 'V1:B99'`,
+    )
+    expect(ocInq.rows[0]).toMatchObject({
+      order_id: null,
+      marketplace_order_id: 'OC-MISSING-ORD',
+    })
+    expect((ocInq.rows[0] as { raw_data: Record<string, unknown> }).raw_data).toMatchObject({
+      source: 'bot-ingest',
+      botId: 'cs-coordinator',
+      answer: '정상 출고 안내드렸습니다.',
+    })
+
+    // Verify collector guards protect bot-ingested claim and inquiry from overwrite
+    const collectorClaim = await upsertClaim(
+      {
+        marketplaceClaimId: 'CLM-LINKED-1',
+        marketplaceId: 'ably',
+        marketplaceOrderId: 'ABLY-EXIST-1',
+        claimType: 'return',
+        claimStatus: 'completed',
+        reason: '수집기 덮어쓰기 시도',
+        requestedAt: new Date(),
+        rawData: { overwritten: true },
+      },
+      WORKSPACE_USER_ID,
+    )
+    expect(collectorClaim).toBe(false)
+
+    const collectorInq = await upsertInquiries(WORKSPACE_USER_ID, 'always', [
+      {
+        marketplaceId: 'always',
+        marketplaceInquiryId: 'INQ-NO-ORDER-1',
+        inquiryType: 'product',
+        question: '수집기 덮어쓰기 시도',
+        requestedAt: new Date(),
+        answeredAt: new Date(),
+        rawData: { overwritten: true },
+      },
+    ])
+    expect(collectorInq).toEqual({ inserted: 0, updated: 0 })
+  })
+})
+
+describe('CS & Claims queries beyond 300-row limit with open-first sorting and filtering', () => {
+  it('surfaces old unanswered inquiries and open claims past 300 newer completed records', async () => {
+    const queryUid = '00000000-0000-4000-8000-000000000099'
+
+    // 320 newer completed inquiries
+    for (let i = 0; i < 320; i += 1) {
+      const ts = new Date(Date.UTC(2026, 11, 20, 0, 0, 0) - i * 60_000).toISOString()
+      await pg.query(
+        `INSERT INTO inquiries (user_id, marketplace_id, marketplace_inquiry_id, inquiry_type, question, requested_at, answered_at, raw_data)
+         VALUES ($1, 'banana-b2b', $2, 'product', $3, $4, $4, $5)`,
+        [queryUid, `COMP-INQ-${i}`, `완료 문의 ${i}`, ts, JSON.stringify({ answer: `답변 ${i}` })],
+      )
+    }
+
+    // 320 newer completed return claims
+    for (let i = 0; i < 320; i += 1) {
+      const ts = new Date(Date.UTC(2026, 11, 20, 0, 0, 0) - i * 60_000).toISOString()
+      await pg.query(
+        `INSERT INTO claims (user_id, marketplace_id, marketplace_claim_id, claim_type, claim_status, reason, requested_at, raw_data)
+         VALUES ($1, 'domeggook', $2, 'return', 'completed', $3, $4, $5)`,
+        [queryUid, `COMP-CLM-${i}`, `완료 반품 ${i}`, ts, JSON.stringify({ marketplaceOrderId: `DG-COMP-${i}` })],
+      )
+    }
+
+    // 320 newer completed cancel claims
+    for (let i = 0; i < 320; i += 1) {
+      const ts = new Date(Date.UTC(2026, 11, 20, 0, 0, 0) - i * 60_000).toISOString()
+      await pg.query(
+        `INSERT INTO claims (user_id, marketplace_id, marketplace_claim_id, claim_type, claim_status, reason, requested_at, raw_data)
+         VALUES ($1, 'toss-shopping', $2, 'cancel', 'completed', $3, $4, $5)`,
+        [queryUid, `COMP-CXL-${i}`, `완료 취소 ${i}`, ts, JSON.stringify({ marketplaceOrderId: `TOSS-COMP-${i}` })],
+      )
+    }
+
+    // 3 OLD unanswered inquiries (from 6 months ago — would be invisible with LIMIT 300!)
+    for (let i = 0; i < 3; i += 1) {
+      const ts = new Date(Date.UTC(2026, 5, 1 + i, 10, 0, 0)).toISOString()
+      await pg.query(
+        `INSERT INTO inquiries (user_id, marketplace_id, marketplace_inquiry_id, marketplace_order_id, inquiry_type, question, requested_at, answered_at, raw_data)
+         VALUES ($1, 'ably', $2, NULL, 'online', $3, $4, NULL, $5)`,
+        [queryUid, `OLD-OPEN-INQ-${i}`, `과거 미답변 핵심문의 ${i}`, ts, JSON.stringify({ productName: `에이블리미답변상품${i}` })],
+      )
+    }
+
+    // 2 OLD open return/exchange claims (from 6 months ago)
+    await pg.query(
+      `INSERT INTO claims (user_id, marketplace_id, marketplace_claim_id, claim_type, claim_status, reason, requested_at, raw_data)
+       VALUES ($1, 'ownerclan', 'OLD-OPEN-RET-1', 'return', 'requested', '과거 미처리 반품 1', '2026-06-02T09:00:00Z', '{"marketplaceOrderId":"OC-RET-1"}')`,
+      [queryUid],
+    )
+    await pg.query(
+      `INSERT INTO claims (user_id, marketplace_id, marketplace_claim_id, claim_type, claim_status, reason, requested_at, raw_data)
+       VALUES ($1, 'ownerclan', 'OLD-OPEN-EXC-1', 'exchange', 'processing', '과거 처리중 교환 1', '2026-06-01T09:00:00Z', '{"marketplaceOrderId":"OC-EXC-1"}')`,
+      [queryUid],
+    )
+
+    // 2 OLD open cancel claims (from 6 months ago)
+    await pg.query(
+      `INSERT INTO claims (user_id, marketplace_id, marketplace_claim_id, claim_type, claim_status, reason, requested_at, raw_data)
+       VALUES ($1, 'toss-shopping', 'OLD-OPEN-CXL-1', 'cancel', 'requested', '과거 미처리 취소 1', '2026-06-03T09:00:00Z', '{"marketplaceOrderId":"TOSS-OPEN-1"}')`,
+      [queryUid],
+    )
+
+    // 1. /cs unified workbench (open_first default)
+    const csPage1 = await getCsTickets(queryUid, { page: 1, pageSize: 25 })
+    expect(csPage1.total).toBe(645) // 320 completed inq + 320 completed ret + 3 open inq + 2 open ret/exc
+    expect(csPage1.stats).toEqual({
+      total: 645,
+      open: 5,
+      logistics: 2,
+      marketplaceReply: 5,
+      completed: 640,
+    })
+    // First 5 items on page 1 MUST be the 5 open/unanswered tickets even though their requestedAt is 6 months older!
+    const top5Ids = csPage1.tickets.slice(0, 5).map((t) => t.marketplaceReferenceId)
+    expect(top5Ids).toEqual([
+      'OLD-OPEN-INQ-2',
+      'OLD-OPEN-INQ-1',
+      'OLD-OPEN-RET-1',
+      'OLD-OPEN-INQ-0',
+      'OLD-OPEN-EXC-1',
+    ])
+
+    // 2. /cs/inquiries (source='inquiry', status='open', search for old orderless inquiry)
+    const openInqOnly = await getCsTickets(queryUid, {
+      source: 'inquiry',
+      status: 'open',
+      search: '핵심문의',
+      page: 1,
+      pageSize: 25,
+    })
+    expect(openInqOnly.total).toBe(3)
+    expect(openInqOnly.tickets.map((t) => t.marketplaceReferenceId)).toEqual([
+      'OLD-OPEN-INQ-2',
+      'OLD-OPEN-INQ-1',
+      'OLD-OPEN-INQ-0',
+    ])
+    expect(openInqOnly.tickets[0].productName).toBe('에이블리미답변상품2')
+    expect(openInqOnly.tickets[0].orderId).toBeNull()
+
+    // 3. /cs/cancel -> getClaims(claimType: 'cancel')
+    const cancelClaimsPage1 = await getClaims(queryUid, {
+      claimType: 'cancel',
+      page: 1,
+      pageSize: 50,
+    })
+    expect(cancelClaimsPage1.total).toBe(321)
+    expect(cancelClaimsPage1.claims[0].marketplaceClaimId).toBe('OLD-OPEN-CXL-1')
+
+    const cancelOpenOnly = await getClaims(queryUid, {
+      claimType: 'cancel',
+      claimStatus: 'open',
+      search: 'TOSS-OPEN-1',
+    })
+    expect(cancelOpenOnly.total).toBe(1)
+    expect(cancelOpenOnly.claims[0].marketplaceClaimId).toBe('OLD-OPEN-CXL-1')
+  })
+})

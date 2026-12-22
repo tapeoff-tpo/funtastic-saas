@@ -55,7 +55,8 @@ export async function POST(req: NextRequest) {
   if (
     !marketplaceId || marketplaceId.length > 50 ||
     !referenceId || referenceId.length > 200 ||
-    !orderNumber || orderNumber.length > 255 ||
+    orderNumber.length > 255 ||
+    (source === 'claim' && !orderNumber) ||
     !originalText || !type || !status
   ) {
     return NextResponse.json({ error: '모든 항목을 입력해주세요.' }, { status: 400 })
@@ -75,12 +76,17 @@ export async function POST(req: NextRequest) {
         userId,
         marketplaceId,
         marketplaceInquiryId: referenceId,
-        marketplaceOrderId: orderNumber,
+        marketplaceOrderId: orderNumber || null,
         inquiryType: type,
         question: originalText,
         answeredAt: status === 'completed' ? now : null,
         requestedAt: now,
-        rawData: { source: 'manual', originalText, originalStatus: status },
+        rawData: {
+          source: 'manual',
+          marketplaceOrderId: orderNumber || null,
+          originalText,
+          originalStatus: status,
+        },
       })
       .onConflictDoNothing()
       .returning({ id: inquiries.id })

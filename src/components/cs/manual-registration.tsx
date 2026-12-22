@@ -75,8 +75,8 @@ export function ManualRegistration({
             <input name="referenceId" required maxLength={200} className="block w-full rounded border p-2" />
           </label>
           <label>
-            주문번호
-            <input name="orderNumber" required maxLength={255} className="block w-full rounded border p-2" />
+            주문번호{source === 'inquiry' ? ' (선택)' : ''}
+            <input name="orderNumber" required={source === 'claim'} maxLength={255} className="block w-full rounded border p-2" />
           </label>
           <label>
             유형

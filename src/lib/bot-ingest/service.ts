@@ -1,0 +1,957 @@
+import { and, eq, inArray, sql } from 'drizzle-orm'
+import { db } from '@/lib/db'
+import {
+  claims,
+  inquiries,
+  marketplaceConnections,
+  orderItems,
+  orders,
+} from '@/lib/db/schema'
+import { generateInternalNo } from '@/lib/orders/internal-no'
+import {
+  normalizeBotIngestEntries,
+  type BotEntityType,
+  type NormalizedBotClaim,
+  type NormalizedBotInquiry,
+  type NormalizedBotOrder,
+  type RawIngestEntry,
+} from './normalize'
+
+export type BotIngestItemStatus =
+  | 'inserted'
+  | 'would_insert'
+  | 'skipped_duplicate'
+  | 'conflict'
+  | 'error'
+
+export interface BotIngestItemReport {
+  index: number
+  entityType: BotEntityType | 'unknown'
+  marketplaceId: string | null
+  externalId: string | null
+  marketplaceOrderId: string | null
+  status: BotIngestItemStatus
+  recordId: string | null
+  linkedOrderId: string | null
+  itemCount?: number
+  reasonCode: string
+  message: string
+}
+
+export interface BotIngestReport {
+  ok: boolean
+  dryRun: boolean
+  botId: string | null
+  summary: {
+    received: number
+    inserted: number
+    wouldInsert: number
+    skippedDuplicate: number
+    conflict: number
+    error: number
+    byEntity: {
+      order: { inserted: number; wouldInsert: number; skippedDuplicate: number; conflict: number }
+      claim: { inserted: number; wouldInsert: number; skippedDuplicate: number; conflict: number }
+      inquiry: { inserted: number; wouldInsert: number; skippedDuplicate: number; conflict: number }
+    }
+  }
+  results: BotIngestItemReport[]
+}
+
+function readRawOrderId(rawData: unknown): string | null {
+  if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return null
+  const val = (rawData as Record<string, unknown>).marketplaceOrderId
+  return typeof val === 'string' && val.trim() ? val.trim() : null
+}
+
+async function resolveConnectionIdForOrder(
+  userId: string,
+  order: NormalizedBotOrder,
+  singleConnectionByMarketplace: Map<string, string | null>,
+): Promise<string | null> {
+  if (order.connectionId) {
+    const [conn] = await db
+      .select({ id: marketplaceConnections.id })
+      .from(marketplaceConnections)
+      .where(
+        and(
+          eq(marketplaceConnections.id, order.connectionId),
+          eq(marketplaceConnections.userId, userId),
+          eq(marketplaceConnections.marketplaceId, order.marketplaceId),
+        ),
+      )
+      .limit(1)
+    if (conn) return conn.id
+  }
+
+  if (order.storeAlias) {
+    const normalizedAlias = order.storeAlias.trim().toLowerCase()
+    const conns = await db
+      .select({
+        id: marketplaceConnections.id,
+        storeAlias: marketplaceConnections.storeAlias,
+        displayName: marketplaceConnections.displayName,
+      })
+      .from(marketplaceConnections)
+      .where(
+        and(
+          eq(marketplaceConnections.userId, userId),
+          eq(marketplaceConnections.marketplaceId, order.marketplaceId),
+        ),
+      )
+    const match = conns.find(
+      (c) =>
+        c.storeAlias.trim().toLowerCase() === normalizedAlias
+        || c.displayName.trim().toLowerCase() === normalizedAlias,
+    )
+    if (match) return match.id
+  }
+
+  if (singleConnectionByMarketplace.has(order.marketplaceId)) {
+    return singleConnectionByMarketplace.get(order.marketplaceId) ?? null
+  }
+
+  const conns = await db
+    .select({ id: marketplaceConnections.id })
+    .from(marketplaceConnections)
+    .where(
+      and(
+        eq(marketplaceConnections.userId, userId),
+        eq(marketplaceConnections.marketplaceId, order.marketplaceId),
+      ),
+    )
+    .limit(2)
+  const resolved = conns.length === 1 ? conns[0].id : null
+  singleConnectionByMarketplace.set(order.marketplaceId, resolved)
+  return resolved
+}
+
+async function inspectOrderCandidate(
+  userId: string,
+  order: NormalizedBotOrder,
+): Promise<{
+  status: 'ready' | 'skipped_duplicate' | 'conflict'
+  existingOrderId: string | null
+  reasonCode: string
+  message: string
+}> {
+  const existingOrders = await db
+    .select({
+      id: orders.id,
+      userId: orders.userId,
+    })
+    .from(orders)
+    .where(
+      and(
+        eq(orders.marketplaceId, order.marketplaceId),
+        eq(orders.marketplaceOrderId, order.marketplaceOrderId),
+        eq(orders.isCopy, false),
+      ),
+    )
+    .limit(1)
+
+  if (existingOrders.length > 0) {
+    const existing = existingOrders[0]
+    if (existing.userId !== userId) {
+      return {
+        status: 'conflict',
+        existingOrderId: null,
+        reasonCode: 'WORKSPACE_ORDER_CONFLICT',
+        message: '동일 주문번호가 다른 워크스페이스에 등록되어 있어 건너뛰었습니다.',
+      }
+    }
+    return {
+      status: 'skipped_duplicate',
+      existingOrderId: existing.id,
+      reasonCode: 'DUPLICATE_ORDER',
+      message: '이미 등록된 주문입니다. 기존 주문과 재고는 변경하지 않았습니다.',
+    }
+  }
+
+  const itemIds = order.items
+    .map((item) => item.marketplaceItemId)
+    .filter((id): id is string => Boolean(id))
+
+  if (itemIds.length > 0) {
+    const itemCollisions = await db
+      .select({
+        marketplaceOrderId: orders.marketplaceOrderId,
+      })
+      .from(orderItems)
+      .innerJoin(orders, eq(orderItems.orderId, orders.id))
+      .where(
+        and(
+          eq(orders.marketplaceId, order.marketplaceId),
+          inArray(orderItems.marketplaceItemId, itemIds),
+        ),
+      )
+      .limit(1)
+
+    if (itemCollisions.length > 0 && itemCollisions[0].marketplaceOrderId !== order.marketplaceOrderId) {
+      return {
+        status: 'conflict',
+        existingOrderId: null,
+        reasonCode: 'PRODUCT_ORDER_CONFLICT',
+        message: '동일 상품주문번호가 다른 주문에 이미 등록되어 있어 보류했습니다.',
+      }
+    }
+  }
+
+  return {
+    status: 'ready',
+    existingOrderId: null,
+    reasonCode: 'READY',
+    message: '신규 주문 등록 대상입니다.',
+  }
+}
+
+async function insertOrderAtomically(
+  userId: string,
+  order: NormalizedBotOrder,
+  connectionId: string | null,
+): Promise<BotIngestItemReport[]> {
+  const lockKey = ['orders', order.marketplaceId, order.marketplaceOrderId].join(':')
+  const itemIds = order.items
+    .map((item) => item.marketplaceItemId)
+    .filter((id): id is string => Boolean(id))
+
+  const outcome = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`)
+
+    const existingOrders = await tx
+      .select({ id: orders.id, userId: orders.userId })
+      .from(orders)
+      .where(
+        and(
+          eq(orders.marketplaceId, order.marketplaceId),
+          eq(orders.marketplaceOrderId, order.marketplaceOrderId),
+          eq(orders.isCopy, false),
+        ),
+      )
+      .limit(1)
+
+    if (existingOrders.length > 0) {
+      const existing = existingOrders[0]
+      if (existing.userId !== userId) {
+        return {
+          status: 'conflict' as const,
+          recordId: null,
+          reasonCode: 'WORKSPACE_ORDER_CONFLICT',
+          message: '동일 주문번호가 다른 워크스페이스에 등록되어 있어 건너뛰었습니다.',
+        }
+      }
+      return {
+        status: 'skipped_duplicate' as const,
+        recordId: existing.id,
+        reasonCode: 'DUPLICATE_ORDER',
+        message: '이미 등록된 주문입니다. 기존 주문과 재고는 변경하지 않았습니다.',
+      }
+    }
+
+    if (itemIds.length > 0) {
+      const itemCollisions = await tx
+        .select({ marketplaceOrderId: orders.marketplaceOrderId })
+        .from(orderItems)
+        .innerJoin(orders, eq(orderItems.orderId, orders.id))
+        .where(
+          and(
+            eq(orders.marketplaceId, order.marketplaceId),
+            inArray(orderItems.marketplaceItemId, itemIds),
+          ),
+        )
+        .limit(1)
+
+      if (itemCollisions.length > 0 && itemCollisions[0].marketplaceOrderId !== order.marketplaceOrderId) {
+        return {
+          status: 'conflict' as const,
+          recordId: null,
+          reasonCode: 'PRODUCT_ORDER_CONFLICT',
+          message: '동일 상품주문번호가 다른 주문에 이미 등록되어 있어 보류했습니다.',
+        }
+      }
+    }
+
+    const now = new Date()
+    const [insertedOrder] = await tx
+      .insert(orders)
+      .values({
+        internalNo: generateInternalNo(),
+        userId,
+        connectionId,
+        marketplaceId: order.marketplaceId,
+        marketplaceOrderId: order.marketplaceOrderId,
+        status: 'new',
+        marketplaceStatus: order.marketplaceStatus,
+        marketplaceCollectionStatus: order.marketplaceCollectionStatus,
+        buyerName: order.buyerName,
+        buyerPhone: order.buyerPhone,
+        buyerPhone2: order.buyerPhone2,
+        recipientName: order.recipientName,
+        recipientPhone: order.recipientPhone,
+        recipientPhone2: order.recipientPhone2,
+        shippingAddress: order.shippingAddress,
+        orderedAt: order.orderedAt,
+        totalAmount: String(order.totalAmount),
+        shippingFee: order.shippingFee != null ? String(order.shippingFee) : null,
+        shippingType: order.shippingType,
+        deliveryMessage: order.deliveryMessage,
+        rawData: order.rawData,
+        collectedAt: now,
+        isCopy: false,
+      })
+      .onConflictDoNothing()
+      .returning({ id: orders.id })
+
+    if (!insertedOrder) {
+      return {
+        status: 'skipped_duplicate' as const,
+        recordId: null,
+        reasonCode: 'DUPLICATE_ORDER',
+        message: '이미 등록된 주문입니다.',
+      }
+    }
+
+    await tx.insert(orderItems).values(
+      order.items.map((item) => ({
+        orderId: insertedOrder.id,
+        marketplaceItemId: item.marketplaceItemId,
+        productName: item.productName,
+        optionText: item.optionText,
+        quantity: item.quantity,
+        unitPrice: String(item.unitPrice),
+        sku: item.sku,
+      })),
+    )
+
+    return {
+      status: 'inserted' as const,
+      recordId: insertedOrder.id,
+      reasonCode: 'INSERTED',
+      message: `신규 주문 및 품목 ${order.items.length}건을 등록했습니다.`,
+    }
+  })
+
+  return order.indices.map((index) => ({
+    index,
+    entityType: 'order',
+    marketplaceId: order.marketplaceId,
+    externalId: order.marketplaceOrderId,
+    marketplaceOrderId: order.marketplaceOrderId,
+    status: outcome.status,
+    recordId: outcome.recordId,
+    linkedOrderId: outcome.recordId,
+    itemCount: order.items.length,
+    reasonCode: outcome.reasonCode,
+    message: outcome.message,
+  }))
+}
+
+async function resolveLinkedOrderId(
+  userId: string,
+  marketplaceId: string,
+  marketplaceOrderId: string | null,
+): Promise<string | null> {
+  if (!marketplaceOrderId) return null
+  const [match] = await db
+    .select({ id: orders.id })
+    .from(orders)
+    .where(
+      and(
+        eq(orders.userId, userId),
+        eq(orders.marketplaceId, marketplaceId),
+        eq(orders.marketplaceOrderId, marketplaceOrderId),
+        eq(orders.isCopy, false),
+      ),
+    )
+    .limit(1)
+  return match?.id ?? null
+}
+
+async function inspectClaimCandidate(
+  userId: string,
+  claim: NormalizedBotClaim,
+): Promise<BotIngestItemReport> {
+  const [existing] = await db
+    .select({
+      id: claims.id,
+      orderId: claims.orderId,
+      claimType: claims.claimType,
+      rawData: claims.rawData,
+    })
+    .from(claims)
+    .where(
+      and(
+        eq(claims.marketplaceId, claim.marketplaceId),
+        eq(claims.marketplaceClaimId, claim.marketplaceClaimId),
+      ),
+    )
+    .limit(1)
+
+  if (existing) {
+    const existingOrderIdStr = readRawOrderId(existing.rawData)
+    const isCollision =
+      existing.claimType !== claim.claimType
+      || (existingOrderIdStr && claim.marketplaceOrderId && existingOrderIdStr !== claim.marketplaceOrderId)
+
+    if (isCollision) {
+      return {
+        index: claim.index,
+        entityType: 'claim',
+        marketplaceId: claim.marketplaceId,
+        externalId: claim.marketplaceClaimId,
+        marketplaceOrderId: claim.marketplaceOrderId,
+        status: 'conflict',
+        recordId: existing.id,
+        linkedOrderId: existing.orderId,
+        reasonCode: 'CLAIM_ID_COLLISION',
+        message: `기존 클레임(${existing.claimType})과 동일한 원본 ID가 충돌합니다.`,
+      }
+    }
+
+    return {
+      index: claim.index,
+      entityType: 'claim',
+      marketplaceId: claim.marketplaceId,
+      externalId: claim.marketplaceClaimId,
+      marketplaceOrderId: claim.marketplaceOrderId,
+      status: 'skipped_duplicate',
+      recordId: existing.id,
+      linkedOrderId: existing.orderId,
+      reasonCode: 'DUPLICATE_CLAIM',
+      message: '이미 등록된 클레임입니다.',
+    }
+  }
+
+  const linkedOrderId = await resolveLinkedOrderId(userId, claim.marketplaceId, claim.marketplaceOrderId)
+  return {
+    index: claim.index,
+    entityType: 'claim',
+    marketplaceId: claim.marketplaceId,
+    externalId: claim.marketplaceClaimId,
+    marketplaceOrderId: claim.marketplaceOrderId,
+    status: 'would_insert',
+    recordId: null,
+    linkedOrderId,
+    reasonCode: 'READY',
+    message: '신규 클레임 등록 대상입니다.',
+  }
+}
+
+async function insertClaimAtomically(
+  userId: string,
+  claim: NormalizedBotClaim,
+): Promise<BotIngestItemReport> {
+  const lockKey = ['claims', claim.marketplaceId, claim.marketplaceClaimId].join(':')
+
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`)
+
+    const [existing] = await tx
+      .select({
+        id: claims.id,
+        orderId: claims.orderId,
+        claimType: claims.claimType,
+        rawData: claims.rawData,
+      })
+      .from(claims)
+      .where(
+        and(
+          eq(claims.marketplaceId, claim.marketplaceId),
+          eq(claims.marketplaceClaimId, claim.marketplaceClaimId),
+        ),
+      )
+      .limit(1)
+
+    if (existing) {
+      const existingOrderIdStr = readRawOrderId(existing.rawData)
+      const isCollision =
+        existing.claimType !== claim.claimType
+        || (existingOrderIdStr && claim.marketplaceOrderId && existingOrderIdStr !== claim.marketplaceOrderId)
+
+      if (isCollision) {
+        return {
+          index: claim.index,
+          entityType: 'claim',
+          marketplaceId: claim.marketplaceId,
+          externalId: claim.marketplaceClaimId,
+          marketplaceOrderId: claim.marketplaceOrderId,
+          status: 'conflict',
+          recordId: existing.id,
+          linkedOrderId: existing.orderId,
+          reasonCode: 'CLAIM_ID_COLLISION',
+          message: `기존 클레임(${existing.claimType})과 동일한 원본 ID가 충돌합니다.`,
+        }
+      }
+
+      return {
+        index: claim.index,
+        entityType: 'claim',
+        marketplaceId: claim.marketplaceId,
+        externalId: claim.marketplaceClaimId,
+        marketplaceOrderId: claim.marketplaceOrderId,
+        status: 'skipped_duplicate',
+        recordId: existing.id,
+        linkedOrderId: existing.orderId,
+        reasonCode: 'DUPLICATE_CLAIM',
+        message: '이미 등록된 클레임입니다.',
+      }
+    }
+
+    let linkedOrderId: string | null = null
+    if (claim.marketplaceOrderId) {
+      const [match] = await tx
+        .select({ id: orders.id })
+        .from(orders)
+        .where(
+          and(
+            eq(orders.userId, userId),
+            eq(orders.marketplaceId, claim.marketplaceId),
+            eq(orders.marketplaceOrderId, claim.marketplaceOrderId),
+            eq(orders.isCopy, false),
+          ),
+        )
+        .limit(1)
+      linkedOrderId = match?.id ?? null
+    }
+
+    const [inserted] = await tx
+      .insert(claims)
+      .values({
+        orderId: linkedOrderId,
+        userId,
+        marketplaceId: claim.marketplaceId,
+        marketplaceClaimId: claim.marketplaceClaimId,
+        claimType: claim.claimType,
+        claimStatus: claim.claimStatus,
+        reason: claim.reason,
+        rawData: claim.rawData,
+        requestedAt: claim.requestedAt,
+      })
+      .onConflictDoNothing({
+        target: [claims.marketplaceId, claims.marketplaceClaimId],
+      })
+      .returning({ id: claims.id })
+
+    if (!inserted) {
+      return {
+        index: claim.index,
+        entityType: 'claim',
+        marketplaceId: claim.marketplaceId,
+        externalId: claim.marketplaceClaimId,
+        marketplaceOrderId: claim.marketplaceOrderId,
+        status: 'skipped_duplicate',
+        recordId: null,
+        linkedOrderId,
+        reasonCode: 'DUPLICATE_CLAIM',
+        message: '이미 등록된 클레임입니다.',
+      }
+    }
+
+    return {
+      index: claim.index,
+      entityType: 'claim',
+      marketplaceId: claim.marketplaceId,
+      externalId: claim.marketplaceClaimId,
+      marketplaceOrderId: claim.marketplaceOrderId,
+      status: 'inserted',
+      recordId: inserted.id,
+      linkedOrderId,
+      reasonCode: 'INSERTED',
+      message: '신규 클레임을 등록했습니다.',
+    }
+  })
+}
+
+async function inspectInquiryCandidate(
+  userId: string,
+  inquiry: NormalizedBotInquiry,
+): Promise<BotIngestItemReport> {
+  const [existing] = await db
+    .select({
+      id: inquiries.id,
+      orderId: inquiries.orderId,
+      marketplaceOrderId: inquiries.marketplaceOrderId,
+    })
+    .from(inquiries)
+    .where(
+      and(
+        eq(inquiries.userId, userId),
+        eq(inquiries.marketplaceId, inquiry.marketplaceId),
+        eq(inquiries.marketplaceInquiryId, inquiry.marketplaceInquiryId),
+      ),
+    )
+    .limit(1)
+
+  if (existing) {
+    if (
+      existing.marketplaceOrderId
+      && inquiry.marketplaceOrderId
+      && existing.marketplaceOrderId !== inquiry.marketplaceOrderId
+    ) {
+      return {
+        index: inquiry.index,
+        entityType: 'inquiry',
+        marketplaceId: inquiry.marketplaceId,
+        externalId: inquiry.marketplaceInquiryId,
+        marketplaceOrderId: inquiry.marketplaceOrderId,
+        status: 'conflict',
+        recordId: existing.id,
+        linkedOrderId: existing.orderId,
+        reasonCode: 'INQUIRY_ORDER_CONFLICT',
+        message: '기존 문의와 동일한 원본 ID이지만 주문번호가 달라 보류했습니다.',
+      }
+    }
+    return {
+      index: inquiry.index,
+      entityType: 'inquiry',
+      marketplaceId: inquiry.marketplaceId,
+      externalId: inquiry.marketplaceInquiryId,
+      marketplaceOrderId: inquiry.marketplaceOrderId,
+      status: 'skipped_duplicate',
+      recordId: existing.id,
+      linkedOrderId: existing.orderId,
+      reasonCode: 'DUPLICATE_INQUIRY',
+      message: '이미 등록된 문의입니다.',
+    }
+  }
+
+  const linkedOrderId = await resolveLinkedOrderId(userId, inquiry.marketplaceId, inquiry.marketplaceOrderId)
+  return {
+    index: inquiry.index,
+    entityType: 'inquiry',
+    marketplaceId: inquiry.marketplaceId,
+    externalId: inquiry.marketplaceInquiryId,
+    marketplaceOrderId: inquiry.marketplaceOrderId,
+    status: 'would_insert',
+    recordId: null,
+    linkedOrderId,
+    reasonCode: 'READY',
+    message: '신규 문의 등록 대상입니다.',
+  }
+}
+
+async function insertInquiryAtomically(
+  userId: string,
+  inquiry: NormalizedBotInquiry,
+): Promise<BotIngestItemReport> {
+  const lockKey = ['inquiries', userId, inquiry.marketplaceId, inquiry.marketplaceInquiryId].join(':')
+
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`)
+
+    const [existing] = await tx
+      .select({
+        id: inquiries.id,
+        orderId: inquiries.orderId,
+        marketplaceOrderId: inquiries.marketplaceOrderId,
+      })
+      .from(inquiries)
+      .where(
+        and(
+          eq(inquiries.userId, userId),
+          eq(inquiries.marketplaceId, inquiry.marketplaceId),
+          eq(inquiries.marketplaceInquiryId, inquiry.marketplaceInquiryId),
+        ),
+      )
+      .limit(1)
+
+    if (existing) {
+      if (
+        existing.marketplaceOrderId
+        && inquiry.marketplaceOrderId
+        && existing.marketplaceOrderId !== inquiry.marketplaceOrderId
+      ) {
+        return {
+          index: inquiry.index,
+          entityType: 'inquiry',
+          marketplaceId: inquiry.marketplaceId,
+          externalId: inquiry.marketplaceInquiryId,
+          marketplaceOrderId: inquiry.marketplaceOrderId,
+          status: 'conflict',
+          recordId: existing.id,
+          linkedOrderId: existing.orderId,
+          reasonCode: 'INQUIRY_ORDER_CONFLICT',
+          message: '기존 문의와 동일한 원본 ID이지만 주문번호가 달라 보류했습니다.',
+        }
+      }
+      return {
+        index: inquiry.index,
+        entityType: 'inquiry',
+        marketplaceId: inquiry.marketplaceId,
+        externalId: inquiry.marketplaceInquiryId,
+        marketplaceOrderId: inquiry.marketplaceOrderId,
+        status: 'skipped_duplicate',
+        recordId: existing.id,
+        linkedOrderId: existing.orderId,
+        reasonCode: 'DUPLICATE_INQUIRY',
+        message: '이미 등록된 문의입니다.',
+      }
+    }
+
+    let linkedOrderId: string | null = null
+    if (inquiry.marketplaceOrderId) {
+      const [match] = await tx
+        .select({ id: orders.id })
+        .from(orders)
+        .where(
+          and(
+            eq(orders.userId, userId),
+            eq(orders.marketplaceId, inquiry.marketplaceId),
+            eq(orders.marketplaceOrderId, inquiry.marketplaceOrderId),
+            eq(orders.isCopy, false),
+          ),
+        )
+        .limit(1)
+      linkedOrderId = match?.id ?? null
+    }
+
+    const [inserted] = await tx
+      .insert(inquiries)
+      .values({
+        userId,
+        marketplaceId: inquiry.marketplaceId,
+        marketplaceInquiryId: inquiry.marketplaceInquiryId,
+        marketplaceOrderId: inquiry.marketplaceOrderId,
+        orderId: linkedOrderId,
+        inquiryType: inquiry.inquiryType,
+        question: inquiry.question,
+        answeredAt: inquiry.answeredAt,
+        requestedAt: inquiry.requestedAt,
+        rawData: inquiry.rawData,
+      })
+      .onConflictDoNothing({
+        target: [inquiries.userId, inquiries.marketplaceId, inquiries.marketplaceInquiryId],
+      })
+      .returning({ id: inquiries.id })
+
+    if (!inserted) {
+      return {
+        index: inquiry.index,
+        entityType: 'inquiry',
+        marketplaceId: inquiry.marketplaceId,
+        externalId: inquiry.marketplaceInquiryId,
+        marketplaceOrderId: inquiry.marketplaceOrderId,
+        status: 'skipped_duplicate',
+        recordId: null,
+        linkedOrderId,
+        reasonCode: 'DUPLICATE_INQUIRY',
+        message: '이미 등록된 문의입니다.',
+      }
+    }
+
+    return {
+      index: inquiry.index,
+      entityType: 'inquiry',
+      marketplaceId: inquiry.marketplaceId,
+      externalId: inquiry.marketplaceInquiryId,
+      marketplaceOrderId: inquiry.marketplaceOrderId,
+      status: 'inserted',
+      recordId: inserted.id,
+      linkedOrderId,
+      reasonCode: 'INSERTED',
+      message: '신규 문의를 등록했습니다.',
+    }
+  })
+}
+
+export async function runBotIngest(params: {
+  userId: string
+  dryRun: boolean
+  botId: string | null
+  entries: RawIngestEntry[]
+  allowedMarketplaces?: string[] | null
+}): Promise<BotIngestReport> {
+  const { userId, dryRun, botId, entries, allowedMarketplaces } = params
+
+  const connRows = await db
+    .select({ marketplaceId: marketplaceConnections.marketplaceId })
+    .from(marketplaceConnections)
+    .where(eq(marketplaceConnections.userId, userId))
+
+  const extraAllowedMarketplaces = new Set(connRows.map((c) => c.marketplaceId))
+  const normalized = normalizeBotIngestEntries({
+    entries,
+    botId,
+    extraAllowedMarketplaces,
+  })
+
+  const allowedSet = allowedMarketplaces && allowedMarketplaces.length > 0
+    ? new Set(allowedMarketplaces.map((m) => m.toLowerCase()))
+    : null
+
+  const results: BotIngestItemReport[] = [
+    ...normalized.errors.map((err) => ({
+      index: err.index,
+      entityType: err.entityType,
+      marketplaceId: err.marketplaceId,
+      externalId: err.externalId,
+      marketplaceOrderId: err.marketplaceOrderId,
+      status: 'error' as const,
+      recordId: null,
+      linkedOrderId: null,
+      reasonCode: err.reasonCode,
+      message: err.message,
+    })),
+    ...normalized.inBatchDuplicateSkips.map((dup) => ({
+      index: dup.index,
+      entityType: dup.entityType,
+      marketplaceId: dup.marketplaceId,
+      externalId: dup.externalId,
+      marketplaceOrderId: dup.marketplaceOrderId,
+      status: 'skipped_duplicate' as const,
+      recordId: null,
+      linkedOrderId: null,
+      reasonCode: 'IN_BATCH_DUPLICATE',
+      message: dup.message,
+    })),
+    ...normalized.inBatchConflicts.map((conf) => ({
+      index: conf.index,
+      entityType: conf.entityType,
+      marketplaceId: conf.marketplaceId,
+      externalId: conf.externalId,
+      marketplaceOrderId: conf.marketplaceOrderId,
+      status: 'conflict' as const,
+      recordId: null,
+      linkedOrderId: null,
+      reasonCode: conf.reasonCode,
+      message: conf.message,
+    })),
+  ]
+
+  const singleConnectionByMarketplace = new Map<string, string | null>()
+
+  for (const order of normalized.orders) {
+    if (allowedSet && !allowedSet.has(order.marketplaceId.toLowerCase())) {
+      for (const index of order.indices) {
+        results.push({
+          index,
+          entityType: 'order',
+          marketplaceId: order.marketplaceId,
+          externalId: order.marketplaceOrderId,
+          marketplaceOrderId: order.marketplaceOrderId,
+          status: 'error',
+          recordId: null,
+          linkedOrderId: null,
+          reasonCode: 'FORBIDDEN_MARKETPLACE',
+          message: `이 봇 토큰에는 ${order.marketplaceId} 등록 권한이 없습니다.`,
+        })
+      }
+      continue
+    }
+
+    if (dryRun) {
+      const check = await inspectOrderCandidate(userId, order)
+      for (const index of order.indices) {
+        results.push({
+          index,
+          entityType: 'order',
+          marketplaceId: order.marketplaceId,
+          externalId: order.marketplaceOrderId,
+          marketplaceOrderId: order.marketplaceOrderId,
+          status: check.status === 'ready' ? 'would_insert' : check.status,
+          recordId: check.existingOrderId,
+          linkedOrderId: check.existingOrderId,
+          itemCount: order.items.length,
+          reasonCode: check.reasonCode,
+          message: check.message,
+        })
+      }
+    } else {
+      const connId = await resolveConnectionIdForOrder(userId, order, singleConnectionByMarketplace)
+      const orderReports = await insertOrderAtomically(userId, order, connId)
+      results.push(...orderReports)
+    }
+  }
+
+  for (const claim of normalized.claims) {
+    if (allowedSet && !allowedSet.has(claim.marketplaceId.toLowerCase())) {
+      results.push({
+        index: claim.index,
+        entityType: 'claim',
+        marketplaceId: claim.marketplaceId,
+        externalId: claim.marketplaceClaimId,
+        marketplaceOrderId: claim.marketplaceOrderId,
+        status: 'error',
+        recordId: null,
+        linkedOrderId: null,
+        reasonCode: 'FORBIDDEN_MARKETPLACE',
+        message: `이 봇 토큰에는 ${claim.marketplaceId} 등록 권한이 없습니다.`,
+      })
+      continue
+    }
+
+    const report = dryRun
+      ? await inspectClaimCandidate(userId, claim)
+      : await insertClaimAtomically(userId, claim)
+    results.push(report)
+  }
+
+  for (const inquiry of normalized.inquiries) {
+    if (allowedSet && !allowedSet.has(inquiry.marketplaceId.toLowerCase())) {
+      results.push({
+        index: inquiry.index,
+        entityType: 'inquiry',
+        marketplaceId: inquiry.marketplaceId,
+        externalId: inquiry.marketplaceInquiryId,
+        marketplaceOrderId: inquiry.marketplaceOrderId,
+        status: 'error',
+        recordId: null,
+        linkedOrderId: null,
+        reasonCode: 'FORBIDDEN_MARKETPLACE',
+        message: `이 봇 토큰에는 ${inquiry.marketplaceId} 등록 권한이 없습니다.`,
+      })
+      continue
+    }
+
+    const report = dryRun
+      ? await inspectInquiryCandidate(userId, inquiry)
+      : await insertInquiryAtomically(userId, inquiry)
+    results.push(report)
+  }
+
+  results.sort((a, b) => a.index - b.index)
+
+  const byEntity = {
+    order: { inserted: 0, wouldInsert: 0, skippedDuplicate: 0, conflict: 0 },
+    claim: { inserted: 0, wouldInsert: 0, skippedDuplicate: 0, conflict: 0 },
+    inquiry: { inserted: 0, wouldInsert: 0, skippedDuplicate: 0, conflict: 0 },
+  }
+
+  let inserted = 0
+  let wouldInsert = 0
+  let skippedDuplicate = 0
+  let conflict = 0
+  let error = 0
+
+  for (const row of results) {
+    if (row.status === 'inserted') inserted++
+    else if (row.status === 'would_insert') wouldInsert++
+    else if (row.status === 'skipped_duplicate') skippedDuplicate++
+    else if (row.status === 'conflict') conflict++
+    else if (row.status === 'error') error++
+
+    if (row.entityType === 'order' || row.entityType === 'claim' || row.entityType === 'inquiry') {
+      const bucket = byEntity[row.entityType]
+      if (row.status === 'inserted') bucket.inserted++
+      else if (row.status === 'would_insert') bucket.wouldInsert++
+      else if (row.status === 'skipped_duplicate') bucket.skippedDuplicate++
+      else if (row.status === 'conflict') bucket.conflict++
+    }
+  }
+
+  return {
+    ok: error === 0,
+    dryRun,
+    botId,
+    summary: {
+      received: entries.length,
+      inserted,
+      wouldInsert,
+      skippedDuplicate,
+      conflict,
+      error,
+      byEntity,
+    },
+    results,
+  }
+}

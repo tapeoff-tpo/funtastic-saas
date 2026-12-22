@@ -6,6 +6,7 @@ import {
   buildClearedLoginSessionCookies,
   buildLoginSessionCookies,
   hasExpiredManagedLoginSession,
+  shouldUseSecureSessionCookie,
 } from './login-session'
 
 describe('login session policy', () => {
@@ -49,5 +50,66 @@ describe('login session policy', () => {
     const cookies = buildClearedLoginSessionCookies(true)
     expect(cookies).toHaveLength(2)
     expect(cookies.every((cookie) => cookie.options.maxAge === 0)).toBe(true)
+  })
+
+  it('keeps Secure cookies on production HTTPS and non-loopback hosts while allowing local HTTP loopback preview', () => {
+    expect(shouldUseSecureSessionCookie(null, 'development')).toBe(false)
+    expect(shouldUseSecureSessionCookie(null, 'production')).toBe(true)
+    expect(
+      shouldUseSecureSessionCookie(
+        new Headers({
+          host: 'funtastic-saas-vercel.vercel.app',
+          'x-forwarded-proto': 'https',
+          origin: 'https://funtastic-saas-vercel.vercel.app',
+        }),
+        'production',
+      ),
+    ).toBe(true)
+    expect(
+      shouldUseSecureSessionCookie(
+        new Headers({
+          host: 'funtastic-saas-vercel.vercel.app',
+          origin: 'http://funtastic-saas-vercel.vercel.app',
+        }),
+        'production',
+      ),
+    ).toBe(true)
+    expect(
+      shouldUseSecureSessionCookie(
+        new Headers({
+          host: 'localhost:3105',
+          'x-forwarded-proto': 'https',
+          origin: 'https://localhost:3105',
+        }),
+        'production',
+      ),
+    ).toBe(true)
+    expect(
+      shouldUseSecureSessionCookie(
+        new Headers({
+          host: 'localhost:3105',
+          origin: 'http://localhost:3105',
+        }),
+        'production',
+      ),
+    ).toBe(false)
+    expect(
+      shouldUseSecureSessionCookie(
+        new Headers({
+          host: '127.0.0.1:3105',
+          origin: 'http://127.0.0.1:3105',
+        }),
+        'production',
+      ),
+    ).toBe(false)
+    expect(
+      shouldUseSecureSessionCookie(
+        new Headers({
+          host: 'localhost:3105',
+          origin: 'http://evil.example',
+        }),
+        'production',
+      ),
+    ).toBe(true)
   })
 })

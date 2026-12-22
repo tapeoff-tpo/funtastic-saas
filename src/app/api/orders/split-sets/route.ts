@@ -16,6 +16,10 @@ import { orderItems, orders, shipmentGroupOrders, shipmentGroups } from '@/lib/d
 import { expandOrderItemsWithMapping, type ExpandedRow } from '@/lib/orders/mapping-expand'
 import { generateInternalNo } from '@/lib/orders/internal-no'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
+import {
+  hasPreMappingSetSplit,
+  isPreMappingSetHeld,
+} from '@/lib/orders/pre-mapping-set-split-meta'
 
 interface SplitSetsBody {
   orderIds?: string[]
@@ -26,7 +30,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function hasSetSplit(rawData: Record<string, unknown> | null | undefined): boolean {
-  return isRecord(rawData?.setSplit)
+  return isRecord(rawData?.setSplit) || hasPreMappingSetSplit(rawData)
 }
 
 function withSetSplit(
@@ -127,6 +131,7 @@ export async function POST(req: NextRequest) {
         !canSplitSetInStatus(order.status) ||
         !order.mappedAt ||
         hasSetSplit(order.rawData) ||
+        isPreMappingSetHeld(order.rawData) ||
         rows.length <= 1 ||
         !hasExpandedSet
       ) {

@@ -1,9 +1,9 @@
 'use server'
 import { compare } from 'bcryptjs'
 import { createHash } from 'node:crypto'
-import { cookies } from 'next/headers'
+import { cookies, headers } from 'next/headers'
 import { redirect } from 'next/navigation'
-import { buildLoginSessionCookies } from '@/lib/auth/login-session'
+import { buildLoginSessionCookies, shouldUseSecureSessionCookie } from '@/lib/auth/login-session'
 import { authDatabase, createLocalSession, LOCAL_SESSION_COOKIE } from '@/lib/auth/local-session'
 
 export async function login(formData: FormData) {
@@ -16,7 +16,8 @@ export async function login(formData: FormData) {
   if(!account?.password_hash || !await compare(password,String(account.password_hash)))return {error:'로그인 정보가 올바르지 않거나 비밀번호 설정·승인이 필요합니다.'}
   const {token,expiresAt}=await createLocalSession(String(account.user_id))
   const cookieStore = await cookies()
-  const secure = process.env.NODE_ENV === 'production'
+  const requestHeaders = await headers()
+  const secure = shouldUseSecureSessionCookie(requestHeaders)
   const rememberForOneWeek = formData.get('rememberForOneWeek') === 'on'
   cookieStore.set(LOCAL_SESSION_COOKIE, token, {
     httpOnly: true, secure, sameSite: 'lax', path: '/',

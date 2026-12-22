@@ -21,6 +21,10 @@ import { and, asc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm'
 import { logOrderChanges } from '@/lib/orders/change-log'
 import { getRawMappingCandidateIdsForItem, isIgnoredMappingCandidate, lookupCompatibleMappingRef, normalizeMappingOptionText, type MappingSource } from '@/lib/orders/mapping-match'
 import { lockOrderItemsForOrders } from '@/lib/orders/locking'
+import {
+  isPreMappingSetHeld,
+  isPreMappingSetSourceParent,
+} from '@/lib/orders/pre-mapping-set-split-meta'
 
 type ValidationFailure = {
   orderId: string
@@ -307,6 +311,24 @@ async function validateOrdersHaveInternalMappings(
       continue
     }
 
+    if (isPreMappingSetSourceParent(items[0].rawData)) {
+      failures.push({
+        orderId,
+        marketplaceOrderId,
+        reason: '매핑 전 세트 분리 완료된 원본 주문입니다. 생성된 구성품 주문을 매핑해 주세요.',
+      })
+      continue
+    }
+
+    if (isPreMappingSetHeld(items[0].rawData)) {
+      failures.push({
+        orderId,
+        marketplaceOrderId,
+        reason: '미확정 세트 보류 상태의 주문은 단품으로 매핑할 수 없습니다. 세트 구성을 확정·분리하거나 보류를 해제해 주세요.',
+      })
+      continue
+    }
+
     const itemMatches = items.map((item) => ({ item, ...findItemMappingCode(item) }))
     const failedMatch = itemMatches.find((match) => !match.mappingCodeId)
     if (failedMatch) {
@@ -382,6 +404,8 @@ export async function POST(req: NextRequest) {
         eq(orders.userId, workspaceUserId),
         eq(orders.status, 'new'),
         isNull(orders.mappedAt),
+        sql`COALESCE(${orders.rawData}->'preMappingSetSplit'->>'role', '') <> 'source-parent'`,
+        sql`COALESCE(${orders.rawData}->'preMappingSetHold'->>'status', '') <> 'held'`,
         cursorCondition,
       ))
       .orderBy(asc(orders.createdAt), asc(orders.id))

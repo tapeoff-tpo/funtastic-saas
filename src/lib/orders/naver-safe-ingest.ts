@@ -99,6 +99,10 @@ export interface NaverSafeStoreResolutionReport {
   resolutionStatus: 'resolved' | 'unidentified' | 'ambiguous'
 }
 
+export interface NaverSafeHeldItem extends NaverSafeReportItem {
+  category: 'conflict' | 'insufficient_data'
+}
+
 export interface NaverSafeIngestReport {
   dryRun: boolean
   marketplaceId: typeof NAVER_MARKETPLACE_ID
@@ -144,6 +148,7 @@ export interface NaverSafeIngestReport {
   skippedExisting: NaverSafeReportItem[]
   heldConflicts: NaverSafeReportItem[]
   heldInsufficientData: NaverSafeReportItem[]
+  heldItems: NaverSafeHeldItem[]
 }
 
 export interface ParsedNaverSafeRequest {
@@ -411,7 +416,28 @@ export function parseStrictTimestamp(value: unknown): Date | null {
   if (!trimmed) return null
 
   // ISO-8601 with explicit timezone offset or Z
-  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})$/.test(trimmed)) {
+  const isoMatch = trimmed.match(
+    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})$/,
+  )
+  if (isoMatch) {
+    const isoYear = Number(isoMatch[1])
+    const isoMonth = Number(isoMatch[2])
+    const isoDay = Number(isoMatch[3])
+    const isoHour = Number(isoMatch[4])
+    const isoMinute = Number(isoMatch[5])
+    const isoSecond = Number(isoMatch[6] ?? 0)
+    const isoCheck = new Date(Date.UTC(isoYear, isoMonth - 1, isoDay, isoHour, isoMinute, isoSecond))
+    if (
+      isoYear < 2000 || isoYear > 2100
+      || isoMonth < 1 || isoMonth > 12
+      || isoDay < 1 || isoDay > 31
+      || isoHour > 23 || isoMinute > 59 || isoSecond > 59
+      || isoCheck.getUTCFullYear() !== isoYear
+      || isoCheck.getUTCMonth() !== isoMonth - 1
+      || isoCheck.getUTCDate() !== isoDay
+    ) {
+      return null
+    }
     const parsed = new Date(trimmed)
     return Number.isNaN(parsed.getTime()) ? null : parsed
   }
@@ -633,23 +659,60 @@ const INQUIRY_HINT_KEYS = [
   '문의유형',
 ] as const
 
-const CLAIM_HINT_KEYS = [
+const CLAIM_STRONG_HINT_KEYS = [
   'claimId',
   'claim_id',
   'marketplaceClaimId',
   'marketplace_claim_id',
   'claimType',
   'claim_type',
-  'claimStatus',
-  'claim_status',
   'claimReason',
   'claim_reason',
+  'claimRequestedAt',
+  'claim_requested_at',
+  'claimDate',
+  'claim_date',
   '클레임ID',
   '클레임번호',
   '사건ID',
   '클레임유형',
-  '클레임상태',
   '클레임사유',
+  '클레임요청일시',
+] as const
+
+const CLAIM_EVENT_ONLY_KEYS = [
+  'requestedAt',
+  'requested_at',
+  'completedAt',
+  'completed_at',
+  'reason',
+  '클레임사유',
+  '요청일시',
+  '접수일시',
+  '완료일시',
+] as const
+
+const ORDER_ROW_HINT_KEYS = [
+  'orderedAt',
+  'ordered_at',
+  'orderDate',
+  'order_date',
+  '주문일시',
+  'productName',
+  'product_name',
+  '상품명',
+  'buyerName',
+  'buyer_name',
+  '주문자',
+  '주문자명',
+  'recipientName',
+  'recipient_name',
+  '수취인',
+  '수취인명',
+  'shippingAddress',
+  'shipping_address',
+  'unitPrice',
+  'unit_price',
 ] as const
 
 const ORDER_ID_KEYS = ['orderId', 'order_id', 'marketplaceOrderId', 'marketplace_order_id', '주문번호'] as const
@@ -657,9 +720,20 @@ const PRODUCT_ORDER_ID_KEYS = ['productOrderId', 'product_order_id', 'marketplac
 const CLAIM_ID_KEYS = ['marketplaceClaimId', 'marketplace_claim_id', 'claimId', 'claim_id', '클레임ID', '클레임번호', '사건ID'] as const
 const INQUIRY_ID_KEYS = ['marketplaceInquiryId', 'marketplace_inquiry_id', 'inquiryId', 'inquiry_id', 'inquiryNo', 'inquiry_no', '문의번호', '문의ID'] as const
 const STATUS_KEYS = ['status', 'claimStatus', 'claim_status', 'productOrderStatus', 'product_order_status', 'marketplaceStatus', 'marketplace_status', 'orderStatus', 'order_status', '클레임상태', '주문상태', '처리상태', '상태'] as const
+const ORDER_STATUS_KEYS = ['status', 'productOrderStatus', 'product_order_status', 'marketplaceStatus', 'marketplace_status', 'orderStatus', 'order_status', '주문상태', '처리상태', '상태'] as const
+const CLAIM_STATUS_ONLY_KEYS = ['claimStatus', 'claim_status', '클레임상태'] as const
 
-function hasAnyKey(row: Record<string, unknown>, keys: readonly string[]): boolean {
-  return keys.some((key) => Object.prototype.hasOwnProperty.call(row, key) && row[key] !== undefined && row[key] !== null)
+function hasNonEmptyValue(row: Record<string, unknown>, keys: readonly string[]): boolean {
+  return keys.some((key) => {
+    if (!Object.prototype.hasOwnProperty.call(row, key)) return false
+    const value = row[key]
+    if (value === undefined || value === null) return false
+    if (typeof value === 'string') {
+      const trimmed = value.trim()
+      return Boolean(trimmed) && !PLACEHOLDER_TOKENS.has(trimmed.toLowerCase())
+    }
+    return true
+  })
 }
 
 function classifyNaverRow(
@@ -675,33 +749,43 @@ function classifyNaverRow(
     return { ok: false, rawType: explicit }
   }
 
-  if (hasAnyKey(row, INQUIRY_HINT_KEYS)) {
+  if (hasNonEmptyValue(row, INQUIRY_HINT_KEYS)) {
     return { ok: true, entityType: 'inquiry' }
   }
 
-  if (hasAnyKey(row, CLAIM_HINT_KEYS)) {
+  if (hasNonEmptyValue(row, CLAIM_STRONG_HINT_KEYS)) {
     return { ok: true, entityType: 'claim' }
   }
 
-  const rawStatus = readStrictText(row, STATUS_KEYS)
-  if (lookupClaimCombined(rawStatus)) {
+  const lowerCond = conditionText ? conditionText.toLowerCase() : ''
+  if (lowerCond.includes('문의') || lowerCond.includes('inquiry')) {
+    return { ok: true, entityType: 'inquiry' }
+  }
+  if (
+    lowerCond.includes('클레임')
+    || lowerCond.includes('claim')
+    || lowerCond.includes('취소')
+    || lowerCond.includes('반품')
+    || lowerCond.includes('교환')
+  ) {
     return { ok: true, entityType: 'claim' }
   }
 
-  if (conditionText) {
-    const lowerCond = conditionText.toLowerCase()
-    if (lowerCond.includes('문의') || lowerCond.includes('inquiry')) {
-      return { ok: true, entityType: 'inquiry' }
-    }
-    if (
-      lowerCond.includes('클레임')
-      || lowerCond.includes('claim')
-      || lowerCond.includes('취소')
-      || lowerCond.includes('반품')
-      || lowerCond.includes('교환')
-    ) {
-      return { ok: true, entityType: 'claim' }
-    }
+  // Real Naver order rows carry a `claim_status` column (often empty or reflecting claim state)
+  // alongside `ordered_at` and order detail fields. Only classify as `claim` when the row has
+  // claim event fields (requested_at / reason / completed_at) or has a non-empty claim status
+  // without order-row fields.
+  const hasOrderRowHints = hasNonEmptyValue(row, ORDER_ROW_HINT_KEYS)
+  const hasClaimEventHints = hasNonEmptyValue(row, CLAIM_EVENT_ONLY_KEYS)
+  const nonEmptyClaimStatus = readStrictText(row, CLAIM_STATUS_ONLY_KEYS)
+  const rawOrderOrStatus = readStrictText(row, ORDER_STATUS_KEYS)
+
+  if (hasClaimEventHints && (nonEmptyClaimStatus || lookupClaimCombined(rawOrderOrStatus))) {
+    return { ok: true, entityType: 'claim' }
+  }
+
+  if (!hasOrderRowHints && (nonEmptyClaimStatus || lookupClaimCombined(rawOrderOrStatus))) {
+    return { ok: true, entityType: 'claim' }
   }
 
   return { ok: true, entityType: 'order' }
@@ -795,6 +879,7 @@ interface ReadyClaimCandidate {
   originalStatus: string
   reason: string | null
   requestedAt: Date
+  completedAt: Date | null
 }
 
 interface ReadyInquiryCandidate {
@@ -909,6 +994,20 @@ function isDifferentStore(
     return true
   }
   return false
+}
+
+function hasVerifiableStoreIdentity(existing: { connectionId?: string | null; rawData?: unknown }): boolean {
+  if (existing.connectionId) return true
+  const rawMeta = readExistingStoreMeta(existing.rawData)
+  return Boolean(rawMeta.connectionId || rawMeta.storeAlias)
+}
+
+function isOrderStoreConflictOrAmbiguous(
+  existing: { connectionId?: string | null; rawData?: unknown },
+  target: { connectionId: string; storeAlias: string },
+): boolean {
+  if (isDifferentStore(existing, target)) return true
+  return !hasVerifiableStoreIdentity(existing)
 }
 
 function sameAddress(
@@ -1124,7 +1223,10 @@ export async function runNaverSafeIngest(params: {
             inquiryId: readStrictId(row, INQUIRY_ID_KEYS),
             reasonCode: 'ROW_STORE_MISMATCH',
             reasonMessage: '행의 스토어 정보가 상위 배치 스토어와 일치하지 않아 보류했습니다.',
-            conflictingValues: [resolved.connection.storeAlias, rowStoreOverride],
+            conflictingValues: [
+              resolved.connection.storeAlias,
+              rowStoreResolved.connection?.storeAlias ?? '[unmatched_store]',
+            ],
           })
           continue
         }
@@ -1165,12 +1267,24 @@ export async function runNaverSafeIngest(params: {
           statusSignature = `${resolvedClaim.claimType}:${resolvedClaim.claimStatus}`
         } else {
           const rawStatus = readStrictText(row, STATUS_KEYS)
-          statusSignature = rawStatus ? `raw:${normalizeStatusKey(rawStatus)}` : null
+          statusSignature = rawStatus ? 'claim:unmapped' : null
         }
       } else if (entityType === 'order') {
-        const rawStatus = readStrictText(row, STATUS_KEYS)
+        const rawStatus = readStrictText(row, ORDER_STATUS_KEYS)
         const mapped = lookupOrderStatus(rawStatus)
-        statusSignature = mapped ? `order:${mapped.status}` : rawStatus ? `raw:${normalizeStatusKey(rawStatus)}` : null
+        const rawClaimStatus = readStrictText(row, CLAIM_STATUS_ONLY_KEYS)
+        const mappedClaim = lookupClaimCombined(rawClaimStatus)
+        const orderPart = mapped ? `order:${mapped.collectionStatus}` : rawStatus ? 'order:unmapped' : null
+        const claimPart = mappedClaim
+          ? `claim:${mappedClaim.claimType}:${mappedClaim.claimStatus}`
+          : rawClaimStatus
+            ? 'claim:unmapped'
+            : null
+        if (orderPart && claimPart) {
+          statusSignature = `${orderPart}|${claimPart}`
+        } else {
+          statusSignature = orderPart ?? claimPart
+        }
       }
 
       stagedRows.push({
@@ -1198,6 +1312,7 @@ export async function runNaverSafeIngest(params: {
   const productOrderStores = new Map<string, Set<string>>()
   const productOrderOrderIds = new Map<string, Set<string>>()
   const productOrderClaimStatuses = new Map<string, Set<string>>()
+  const productOrderClaimIds = new Map<string, Set<string>>()
   const productOrderOrderStatuses = new Map<string, Set<string>>()
 
   for (const row of stagedRows) {
@@ -1217,10 +1332,17 @@ export async function runNaverSafeIngest(params: {
         productOrderOrderIds.set(row.productOrderId, orderSet)
       }
 
-      if (row.entityType === 'claim' && row.statusSignature) {
-        const statusSet = productOrderClaimStatuses.get(row.productOrderId) ?? new Set<string>()
-        statusSet.add(row.statusSignature)
-        productOrderClaimStatuses.set(row.productOrderId, statusSet)
+      if (row.entityType === 'claim') {
+        if (row.statusSignature) {
+          const statusSet = productOrderClaimStatuses.get(row.productOrderId) ?? new Set<string>()
+          statusSet.add(row.statusSignature)
+          productOrderClaimStatuses.set(row.productOrderId, statusSet)
+        }
+        if (row.claimId) {
+          const idSet = productOrderClaimIds.get(row.productOrderId) ?? new Set<string>()
+          idSet.add(row.claimId)
+          productOrderClaimIds.set(row.productOrderId, idSet)
+        }
       }
       if (row.entityType === 'order' && row.statusSignature) {
         const statusSet = productOrderOrderStatuses.get(row.productOrderId) ?? new Set<string>()
@@ -1248,6 +1370,9 @@ export async function runNaverSafeIngest(params: {
   const conflictingClaimStatusProductOrders = new Set<string>()
   for (const [poid, statusSet] of productOrderClaimStatuses) {
     if (statusSet.size > 1) conflictingClaimStatusProductOrders.add(poid)
+  }
+  for (const [poid, idSet] of productOrderClaimIds) {
+    if (idSet.size > 1) conflictingClaimStatusProductOrders.add(poid)
   }
 
   const conflictingOrderStatusProductOrders = new Set<string>()
@@ -1395,7 +1520,7 @@ export async function runNaverSafeIngest(params: {
       const orderedAt = parseStrictTimestamp(
         readRawValue(raw, ['orderedAt', 'ordered_at', 'orderDate', 'order_date', 'paymentDate', 'payment_date', '주문일시', '결제일시']),
       )
-      const rawStatus = readStrictText(raw, STATUS_KEYS)
+      const rawStatus = readStrictText(raw, ORDER_STATUS_KEYS)
       const mappedStatus = lookupOrderStatus(rawStatus)
       const deliveryMessage = readStrictText(raw, ['deliveryMessage', 'delivery_message', '배송메세지', '배송메시지'])
       const sku = readStrictText(raw, ['sku', 'optionManageCode', 'sellerManagerCode', '판매자상품코드', '옵션관리코드'])
@@ -1481,12 +1606,15 @@ export async function runNaverSafeIngest(params: {
     for (const line of parsedLines) {
       if (
         line.buyerName !== anchor.buyerName
+        || line.buyerPhone !== anchor.buyerPhone
         || line.recipientName !== anchor.recipientName
+        || line.recipientPhone !== anchor.recipientPhone
+        || line.orderedAt.getTime() !== anchor.orderedAt.getTime()
         || !sameAddress(line.shippingAddress, anchor.shippingAddress)
       ) {
         lineConflict = {
           code: 'INCONSISTENT_ORDER_HEADER',
-          message: '동일 주문번호 내 주문자/수취인/배송지 정보가 서로 충돌하여 보류했습니다.',
+          message: '동일 주문번호 내 주문자/수취인/연락처/배송지/주문일시 정보가 서로 충돌하여 보류했습니다.',
         }
         break
       }
@@ -1544,7 +1672,8 @@ export async function runNaverSafeIngest(params: {
       displayName: first.displayName,
       orderId: first.orderId,
       items: uniqueLines,
-      status: anchor.status,
+      // Non-destructive ingest always preserves status='new' until local mapping/confirmation.
+      status: 'new',
       marketplaceStatus: anchor.marketplaceStatus,
       collectionStatus: anchor.collectionStatus,
       buyerName: anchor.buyerName,
@@ -1676,6 +1805,9 @@ export async function runNaverSafeIngest(params: {
         '발생일시',
       ]),
     )
+    const rawCompletedAt = readRawValue(raw, ['completedAt', 'completed_at', '완료일시', '클레임완료일시'])
+    const completedAtPresent = rawCompletedAt !== undefined && rawCompletedAt !== null && rawCompletedAt !== ''
+    const completedAt = completedAtPresent ? parseStrictTimestamp(rawCompletedAt) : null
     const reason = readStrictText(raw, ['reason', 'claimReason', 'claim_reason', 'originalText', '클레임사유', '사유', '상세사유'])
 
     const missingFields: string[] = []
@@ -1685,8 +1817,9 @@ export async function runNaverSafeIngest(params: {
       missingFields.push(...typeAndStatus.missingFields)
     }
     if (!requestedAt) missingFields.push('requestedAt')
+    if (completedAtPresent && !completedAt) missingFields.push('completedAt')
 
-    if (missingFields.length > 0 || !meta.claimId || !typeAndStatus.ok || !requestedAt) {
+    if (missingFields.length > 0 || !meta.claimId || !typeAndStatus.ok || !requestedAt || (completedAtPresent && !completedAt)) {
       heldInsufficientData.push({
         entityType: 'claim',
         rowIndices: [meta.rowIndex],
@@ -1721,6 +1854,7 @@ export async function runNaverSafeIngest(params: {
       originalStatus: typeAndStatus.originalStatus,
       reason,
       requestedAt,
+      completedAt,
     }
     const bucket = parsedClaimsById.get(candidate.claimId) ?? []
     bucket.push(candidate)
@@ -1741,7 +1875,9 @@ export async function runNaverSafeIngest(params: {
         && item.productOrderId === anchor.productOrderId
         && item.claimType === anchor.claimType
         && item.claimStatus === anchor.claimStatus
-        && item.reason === anchor.reason,
+        && item.reason === anchor.reason
+        && item.requestedAt.getTime() === anchor.requestedAt.getTime()
+        && item.completedAt?.getTime() === anchor.completedAt?.getTime(),
     )
     if (!allConsistent) {
       heldConflicts.push({
@@ -1892,7 +2028,7 @@ export async function runNaverSafeIngest(params: {
     })
   }
 
-  // Stage 5: Read-Only DB Reconciliation (0 writes!)
+  // Stage 5: Read-Only DB Reconciliation (0 writes; enforced by READ ONLY transaction on dryRun)
   const allReferencedOrderIds = Array.from(
     new Set([
       ...validOrders.map((o) => o.orderId),
@@ -1907,108 +2043,140 @@ export async function runNaverSafeIngest(params: {
       ...validClaims.map((c) => c.productOrderId).filter((id): id is string => Boolean(id)),
     ]),
   )
+  const referencedPoIdSet = new Set(allReferencedProductOrderIds)
 
   const allClaimIds = Array.from(new Set(validClaims.map((c) => c.claimId)))
   const allInquiryIds = Array.from(new Set(validInquiries.map((i) => i.inquiryId)))
 
-  const existingOrderRows = allReferencedOrderIds.length > 0
-    ? await db
-        .select({
-          id: orders.id,
-          userId: orders.userId,
-          connectionId: orders.connectionId,
-          marketplaceOrderId: orders.marketplaceOrderId,
-          isCopy: orders.isCopy,
-          rawData: orders.rawData,
-        })
-        .from(orders)
-        .where(
-          and(
-            eq(orders.marketplaceId, NAVER_MARKETPLACE_ID),
-            inArray(orders.marketplaceOrderId, allReferencedOrderIds),
-          ),
-        )
-    : []
+  const loadExistingSnapshot = async (reader: Pick<typeof db, 'select'>) => {
+    const existingOrderRows = allReferencedOrderIds.length > 0
+      ? await reader
+          .select({
+            id: orders.id,
+            userId: orders.userId,
+            connectionId: orders.connectionId,
+            marketplaceOrderId: orders.marketplaceOrderId,
+            isCopy: orders.isCopy,
+            rawData: orders.rawData,
+          })
+          .from(orders)
+          .where(
+            and(
+              eq(orders.marketplaceId, NAVER_MARKETPLACE_ID),
+              inArray(orders.marketplaceOrderId, allReferencedOrderIds),
+            ),
+          )
+      : []
 
-  const existingItemRows = allReferencedProductOrderIds.length > 0
-    ? await db
-        .select({
-          orderId: orders.id,
-          userId: orders.userId,
-          connectionId: orders.connectionId,
-          marketplaceOrderId: orders.marketplaceOrderId,
-          rawData: orders.rawData,
-          marketplaceItemId: orderItems.marketplaceItemId,
-        })
-        .from(orderItems)
-        .innerJoin(orders, eq(orderItems.orderId, orders.id))
-        .where(
-          and(
-            eq(orders.marketplaceId, NAVER_MARKETPLACE_ID),
-            inArray(orderItems.marketplaceItemId, allReferencedProductOrderIds),
-          ),
-        )
-    : []
+    const existingItemRows = allReferencedProductOrderIds.length > 0
+      ? await reader
+          .select({
+            orderId: orders.id,
+            userId: orders.userId,
+            connectionId: orders.connectionId,
+            marketplaceOrderId: orders.marketplaceOrderId,
+            rawData: orders.rawData,
+            marketplaceItemId: orderItems.marketplaceItemId,
+          })
+          .from(orderItems)
+          .innerJoin(orders, eq(orderItems.orderId, orders.id))
+          .where(
+            and(
+              eq(orders.marketplaceId, NAVER_MARKETPLACE_ID),
+              inArray(orderItems.marketplaceItemId, allReferencedProductOrderIds),
+            ),
+          )
+      : []
 
-  const existingClaimRows = allClaimIds.length > 0
-    ? await db
-        .select({
-          id: claims.id,
-          userId: claims.userId,
-          marketplaceClaimId: claims.marketplaceClaimId,
-          claimType: claims.claimType,
-          claimStatus: claims.claimStatus,
-          rawData: claims.rawData,
-        })
-        .from(claims)
-        .where(
-          and(
-            eq(claims.marketplaceId, NAVER_MARKETPLACE_ID),
-            inArray(claims.marketplaceClaimId, allClaimIds),
-          ),
-        )
-    : []
+    const existingClaimRows = allClaimIds.length > 0
+      ? await reader
+          .select({
+            id: claims.id,
+            userId: claims.userId,
+            marketplaceClaimId: claims.marketplaceClaimId,
+            claimType: claims.claimType,
+            claimStatus: claims.claimStatus,
+            rawData: claims.rawData,
+          })
+          .from(claims)
+          .where(
+            and(
+              eq(claims.marketplaceId, NAVER_MARKETPLACE_ID),
+              inArray(claims.marketplaceClaimId, allClaimIds),
+            ),
+          )
+      : []
 
-  const existingClaimsByProductOrder = allReferencedProductOrderIds.length > 0
-    ? await db
-        .select({
-          id: claims.id,
-          userId: claims.userId,
-          marketplaceClaimId: claims.marketplaceClaimId,
-          claimType: claims.claimType,
-          claimStatus: claims.claimStatus,
-          rawData: claims.rawData,
-          productOrderId: sql<string | null>`${claims.rawData}->>'productOrderId'`,
-        })
-        .from(claims)
-        .where(
-          and(
-            eq(claims.marketplaceId, NAVER_MARKETPLACE_ID),
-            sql`${claims.rawData}->>'productOrderId' IN (${sql.join(
-              allReferencedProductOrderIds.map((id) => sql`${id}`),
-              sql`, `,
-            )})`,
-          ),
+    const poSqlList = allReferencedProductOrderIds.length > 0
+      ? sql.join(
+          allReferencedProductOrderIds.map((id) => sql`${id}`),
+          sql`, `,
         )
-    : []
+      : null
 
-  const existingInquiryRows = allInquiryIds.length > 0
-    ? await db
-        .select({
-          id: inquiries.id,
-          userId: inquiries.userId,
-          marketplaceInquiryId: inquiries.marketplaceInquiryId,
-          rawData: inquiries.rawData,
-        })
-        .from(inquiries)
-        .where(
-          and(
-            eq(inquiries.userId, userId),
-            eq(inquiries.marketplaceId, NAVER_MARKETPLACE_ID),
-            inArray(inquiries.marketplaceInquiryId, allInquiryIds),
-          ),
-        )
-    : []
+    const existingClaimsByProductOrder = poSqlList
+      ? await reader
+          .select({
+            id: claims.id,
+            userId: claims.userId,
+            marketplaceClaimId: claims.marketplaceClaimId,
+            claimType: claims.claimType,
+            claimStatus: claims.claimStatus,
+            rawData: claims.rawData,
+            rawProductOrderId: sql<string | null>`coalesce(${claims.rawData}->>'productOrderId', ${claims.rawData}->>'product_order_id')`,
+          })
+          .from(claims)
+          .where(
+            and(
+              eq(claims.marketplaceId, NAVER_MARKETPLACE_ID),
+              sql`(
+                ${claims.marketplaceClaimId} IN (${poSqlList})
+                OR ${claims.rawData}->>'productOrderId' IN (${poSqlList})
+                OR ${claims.rawData}->>'product_order_id' IN (${poSqlList})
+              )`,
+            ),
+          )
+      : []
+
+    const existingInquiryRows = allInquiryIds.length > 0
+      ? await reader
+          .select({
+            id: inquiries.id,
+            userId: inquiries.userId,
+            marketplaceInquiryId: inquiries.marketplaceInquiryId,
+            rawData: inquiries.rawData,
+          })
+          .from(inquiries)
+          .where(
+            and(
+              eq(inquiries.userId, userId),
+              eq(inquiries.marketplaceId, NAVER_MARKETPLACE_ID),
+              inArray(inquiries.marketplaceInquiryId, allInquiryIds),
+            ),
+          )
+      : []
+
+    return {
+      existingOrderRows,
+      existingItemRows,
+      existingClaimRows,
+      existingClaimsByProductOrder,
+      existingInquiryRows,
+    }
+  }
+
+  const {
+    existingOrderRows,
+    existingItemRows,
+    existingClaimRows,
+    existingClaimsByProductOrder,
+    existingInquiryRows,
+  } = dryRun
+    ? await db.transaction(async (tx) => {
+        await tx.execute(sql`SET TRANSACTION READ ONLY`)
+        return loadExistingSnapshot(tx)
+      })
+    : await loadExistingSnapshot(db)
 
   const existingOrdersByMktOrderId = new Map<string, typeof existingOrderRows>()
   for (const row of existingOrderRows) {
@@ -2028,10 +2196,18 @@ export async function runNaverSafeIngest(params: {
   const existingClaimsByClaimId = new Map(existingClaimRows.map((row) => [row.marketplaceClaimId, row]))
   const existingClaimsByPoId = new Map<string, typeof existingClaimsByProductOrder>()
   for (const row of existingClaimsByProductOrder) {
-    if (!row.productOrderId) continue
-    const list = existingClaimsByPoId.get(row.productOrderId) ?? []
-    list.push(row)
-    existingClaimsByPoId.set(row.productOrderId, list)
+    const matchedKeys = new Set<string>()
+    if (referencedPoIdSet.has(row.marketplaceClaimId)) {
+      matchedKeys.add(row.marketplaceClaimId)
+    }
+    if (row.rawProductOrderId && referencedPoIdSet.has(row.rawProductOrderId)) {
+      matchedKeys.add(row.rawProductOrderId)
+    }
+    for (const poKey of matchedKeys) {
+      const list = existingClaimsByPoId.get(poKey) ?? []
+      list.push(row)
+      existingClaimsByPoId.set(poKey, list)
+    }
   }
   const existingInquiriesByInquiryId = new Map(existingInquiryRows.map((row) => [row.marketplaceInquiryId, row]))
 
@@ -2041,14 +2217,14 @@ export async function runNaverSafeIngest(params: {
     const existingList = existingOrdersByMktOrderId.get(order.orderId) ?? []
     if (existingList.length > 0) {
       const storeOrWorkspaceConflict = existingList.some(
-        (existing) => existing.userId !== userId || isDifferentStore(existing, order),
+        (existing) => existing.userId !== userId || isOrderStoreConflictOrAmbiguous(existing, order),
       )
       if (storeOrWorkspaceConflict) {
         heldConflicts.push(
           buildOrderReportItem(
             order,
             'EXISTING_ORDER_STORE_OR_WORKSPACE_CONFLICT',
-            '기존 DB에 동일 주문번호가 다른 스토어 또는 워크스페이스로 등록되어 있어 보류했습니다.',
+            '기존 DB에 동일 주문번호가 다른 스토어·워크스페이스이거나 스토어가 불명확하여 보류했습니다.',
           ),
         )
       } else {
@@ -2070,7 +2246,10 @@ export async function runNaverSafeIngest(params: {
       const matches = existingItemsByPoId.get(item.productOrderId) ?? []
       if (matches.length === 0) continue
       const mismatch = matches.some(
-        (m) => m.marketplaceOrderId !== order.orderId || m.userId !== userId || isDifferentStore(m, order),
+        (m) =>
+          m.marketplaceOrderId !== order.orderId
+          || m.userId !== userId
+          || isOrderStoreConflictOrAmbiguous(m, order),
       )
       if (mismatch) {
         poConflict = item.productOrderId
@@ -2133,20 +2312,19 @@ export async function runNaverSafeIngest(params: {
       continue
     }
 
-    // Check conflicting claim status in DB for same productOrderId
+    // Global (naver, product_order_id) protection: hold if ANY existing claim in DB already references this productOrderId
+    // (regardless of manual/workspace/status) under a different claimId.
     if (claim.productOrderId) {
       const existingPoClaims = existingClaimsByPoId.get(claim.productOrderId) ?? []
       const conflictingExisting = existingPoClaims.find(
-        (existing) =>
-          existing.marketplaceClaimId !== claim.claimId
-          && (existing.claimType !== claim.claimType || existing.claimStatus !== claim.claimStatus),
+        (existing) => existing.marketplaceClaimId !== claim.claimId,
       )
       if (conflictingExisting) {
         heldConflicts.push(
           buildClaimReportItem(
             claim,
             'EXISTING_PRODUCT_ORDER_CLAIM_CONFLICT',
-            '기존 DB에 동일 상품주문번호에 대한 상충 클레임 상태가 이미 존재하여 보류했습니다.',
+            '기존 DB에 동일 상품주문번호에 대한 클레임이 이미 존재하여 변경/중복 없이 보류했습니다.',
             {
               conflictingValues: [
                 `${conflictingExisting.claimType}:${conflictingExisting.claimStatus}`,
@@ -2296,6 +2474,11 @@ export async function runNaverSafeIngest(params: {
   const conflictCounts = countByEntity(heldConflicts)
   const insufficientCounts = countByEntity(heldInsufficientData)
 
+  const heldItems: NaverSafeHeldItem[] = [
+    ...heldConflicts.map((item) => ({ ...item, category: 'conflict' as const })),
+    ...heldInsufficientData.map((item) => ({ ...item, category: 'insufficient_data' as const })),
+  ]
+
   return {
     dryRun,
     marketplaceId: NAVER_MARKETPLACE_ID,
@@ -2341,6 +2524,7 @@ export async function runNaverSafeIngest(params: {
     skippedExisting,
     heldConflicts,
     heldInsufficientData,
+    heldItems,
   }
 }
 
@@ -2379,13 +2563,13 @@ async function insertOrderAtomically(
 
     if (existingOrders.length > 0) {
       const conflict = existingOrders.some(
-        (existing) => existing.userId !== userId || isDifferentStore(existing, order),
+        (existing) => existing.userId !== userId || isOrderStoreConflictOrAmbiguous(existing, order),
       )
       return conflict
         ? {
             status: 'conflict',
             reasonCode: 'CONCURRENT_CROSS_STORE_CONFLICT',
-            reasonMessage: '동시 처리 중 동일 주문번호가 다른 스토어/워크스페이스로 등록되어 보류했습니다.',
+            reasonMessage: '동시 처리 중 동일 주문번호가 다른 스토어·워크스페이스이거나 스토어가 불명확하여 보류했습니다.',
           }
         : { status: 'skipped' }
     }
@@ -2411,7 +2595,7 @@ async function insertOrderAtomically(
         (existing) =>
           existing.marketplaceOrderId !== order.orderId
           || existing.userId !== userId
-          || isDifferentStore(existing, order),
+          || isOrderStoreConflictOrAmbiguous(existing, order),
       )
       return conflict
         ? {
@@ -2463,7 +2647,7 @@ async function insertOrderAtomically(
         connectionId: order.connectionId,
         marketplaceId: NAVER_MARKETPLACE_ID,
         marketplaceOrderId: order.orderId,
-        status: order.status,
+        status: 'new',
         marketplaceStatus: firstItem.marketplaceStatus,
         marketplaceCollectionStatus: firstItem.collectionStatus,
         buyerName: order.buyerName,
@@ -2515,7 +2699,7 @@ async function insertOrderAtomically(
           connectionId: order.connectionId,
           marketplaceId: NAVER_MARKETPLACE_ID,
           marketplaceOrderId: order.orderId,
-          status: item.status,
+          status: 'new',
           marketplaceStatus: item.marketplaceStatus,
           marketplaceCollectionStatus: item.collectionStatus,
           buyerName: order.buyerName,
@@ -2614,24 +2798,26 @@ async function insertClaimAtomically(
         .where(
           and(
             eq(claims.marketplaceId, NAVER_MARKETPLACE_ID),
-            sql`${claims.rawData}->>'productOrderId' = ${claim.productOrderId}`,
+            sql`(
+              ${claims.marketplaceClaimId} = ${claim.productOrderId}
+              OR ${claims.rawData}->>'productOrderId' = ${claim.productOrderId}
+              OR ${claims.rawData}->>'product_order_id' = ${claim.productOrderId}
+            )`,
           ),
         )
       const conflicting = existingPoClaims.find(
-        (row) =>
-          row.marketplaceClaimId !== claim.claimId
-          && (row.claimType !== claim.claimType || row.claimStatus !== claim.claimStatus),
+        (row) => row.marketplaceClaimId !== claim.claimId,
       )
       if (conflicting) {
         return {
           status: 'conflict',
           reasonCode: 'CONCURRENT_PRODUCT_ORDER_CLAIM_CONFLICT',
-          reasonMessage: '동시 처리 중 동일 상품주문번호에 상충 클레임이 등록되어 보류했습니다.',
+          reasonMessage: '동시 처리 중 동일 상품주문번호에 기존 클레임이 확인되어 보류했습니다.',
         }
       }
     }
 
-    // Best-effort link to existing order in the same workspace & store; NULL when unlinked.
+    // Best-effort link to existing order in the same workspace & verified store; NULL when unlinked or store-ambiguous.
     let linkedOrderId: string | null = null
     if (claim.productOrderId) {
       const [itemOrder] = await tx
@@ -2659,7 +2845,9 @@ async function insertClaimAtomically(
             reasonMessage: '클레임이 참조하는 주문이 다른 스토어 소속이어서 보류했습니다.',
           }
         }
-        linkedOrderId = itemOrder.id
+        if (hasVerifiableStoreIdentity(itemOrder)) {
+          linkedOrderId = itemOrder.id
+        }
       }
     }
 
@@ -2689,7 +2877,9 @@ async function insertClaimAtomically(
             reasonMessage: '클레임이 참조하는 주문이 다른 스토어 소속이어서 보류했습니다.',
           }
         }
-        linkedOrderId = baseOrder.id
+        if (hasVerifiableStoreIdentity(baseOrder)) {
+          linkedOrderId = baseOrder.id
+        }
       }
     }
 
@@ -2714,6 +2904,7 @@ async function insertClaimAtomically(
           marketplaceOrderId: claim.orderId,
           productOrderId: claim.productOrderId,
           originalStatus: claim.originalStatus,
+          completedAt: claim.completedAt?.toISOString() ?? null,
           ingestedAt: new Date().toISOString(),
         },
         requestedAt: claim.requestedAt,
@@ -2792,7 +2983,9 @@ async function insertInquiryAtomically(
             reasonMessage: '문의가 참조하는 주문이 다른 스토어 소속이어서 보류했습니다.',
           }
         }
-        linkedOrderId = baseOrder.id
+        if (hasVerifiableStoreIdentity(baseOrder)) {
+          linkedOrderId = baseOrder.id
+        }
       }
     }
 

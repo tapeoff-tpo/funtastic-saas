@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import {
+  detectRequestedEntityTypes,
   parseNaverSafeImportRequest,
   parseStrictTimestamp,
 } from './naver-safe-ingest'
@@ -72,6 +73,7 @@ describe('naver-safe-ingest parser and route auth guards', () => {
       skippedExisting: [],
       heldConflicts: [],
       heldInsufficientData: [],
+      heldItems: [],
     })
   })
 
@@ -107,8 +109,54 @@ describe('naver-safe-ingest parser and route auth guards', () => {
     expect(parseStrictTimestamp('')).toBeNull()
     expect(parseStrictTimestamp('not-a-date')).toBeNull()
     expect(parseStrictTimestamp('2026-02-30 10:00:00')).toBeNull()
+    expect(parseStrictTimestamp('2026-02-30T10:00:00+09:00')).toBeNull()
     expect(parseStrictTimestamp('2026-12-20 12:30:00')?.toISOString()).toBe('2026-12-20T03:30:00.000Z')
     expect(parseStrictTimestamp('2026-12-20T12:30:00+09:00')?.toISOString()).toBe('2026-12-20T03:30:00.000Z')
+  })
+
+  it('classifies real Naver bot order rows with claim_status key as order and claim rows as claim', () => {
+    const orderTypes = detectRequestedEntityTypes([
+      {
+        store: '생활살림',
+        기간: '2026-11-23~2026-12-22',
+        조건: '전체주문',
+        rows: [
+          {
+            product_order_id: '202612200001',
+            order_id: '202612201001',
+            ordered_at: '2026-12-20 10:00:00',
+            status: '배송완료',
+            claim_status: '',
+            product_id: '90001',
+            quantity: 1,
+          },
+        ],
+      },
+    ])
+    expect(Array.from(orderTypes)).toEqual(['order'])
+
+    const claimTypes = detectRequestedEntityTypes([
+      {
+        store: '생활살림',
+        기간: '2026-11-23~2026-12-22',
+        조건: '취소완료',
+        rows: [
+          {
+            product_order_id: '202612200002',
+            order_id: '202612201002',
+            order_status: '결제완료',
+            claim_status: '취소완료',
+            paid_at: '2026-12-20 09:00:00',
+            requested_at: '2026-12-20 10:00:00',
+            completed_at: '2026-12-20 11:00:00',
+            reason: '단순변심',
+            product_id: '90002',
+            quantity: 1,
+          },
+        ],
+      },
+    ])
+    expect(Array.from(claimTypes)).toEqual(['claim'])
   })
 
   it('returns 401 when unauthenticated', async () => {

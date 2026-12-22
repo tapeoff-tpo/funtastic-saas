@@ -441,6 +441,9 @@ run('Naver safe ingest PG18.6 restored DB integration verification', () => {
     expect(report.summary.inserted.total).toBe(0)
     expect(report.summary.heldInsufficientData.total).toBe(4)
     expect(report.summary.heldConflicts.total).toBe(5)
+    expect(report.heldItems).toHaveLength(9)
+    expect(report.heldItems.filter((h) => h.category === 'conflict')).toHaveLength(5)
+    expect(report.heldItems.filter((h) => h.category === 'insufficient_data')).toHaveLength(4)
 
     // Verify conflict reasons explicitly
     expect(report.heldConflicts.some((h) => h.reasonCode === 'CONFLICTING_PRODUCT_ORDER_CLAIM_STATUS')).toBe(true)
@@ -962,5 +965,172 @@ run('Naver safe ingest PG18.6 restored DB integration verification', () => {
       SELECT count(*)::int AS n FROM orders WHERE marketplace_order_id = ${authOrderId}
     `
     expect(blockedCount.n).toBe(0)
+  })
+
+  it('handles real Naver bot row shape, keeps status=new for delivered orders, blocks PO claim collisions by marketplace_claim_id, and holds ambiguous-store orders without PII leaks', async () => {
+    const botOrderId = `${TEST_PREFIX}BOT_INCOMPLETE_ORD_1`
+    const botPoId = `${TEST_PREFIX}BOT_INCOMPLETE_PO_1`
+    const deliveredOrderId = `${TEST_PREFIX}NEW_DELIVERED_ORD_1`
+    const deliveredPoId = `${TEST_PREFIX}NEW_DELIVERED_PO_1`
+    const existingApiClaimPo = `${TEST_PREFIX}API_CLAIM_PO_1`
+    const ambiguousStoreOrderId = `${TEST_PREFIX}AMBIG_STORE_ORD_1`
+    const ambiguousStorePoId = `${TEST_PREFIX}AMBIG_STORE_PO_1`
+
+    // Seed an existing claim created in NaverAdapter.getClaimsOrders style (marketplace_claim_id = productOrderId, no rawData.productOrderId)
+    await client`
+      INSERT INTO claims (
+        order_id, user_id, marketplace_id, marketplace_claim_id,
+        claim_type, claim_status, reason, raw_data, requested_at
+      ) VALUES (
+        NULL, ${workspaceUserId}, 'naver', ${existingApiClaimPo},
+        'return', 'requested', '기존 API 클레임',
+        '{"source":"naver-api"}'::jsonb,
+        '2026-12-20T01:00:00Z'
+      )
+    `
+    // Seed an existing Naver order with NULL connection_id and no storeAlias in raw_data (ambiguous store)
+    const [ambigOrder] = await client<Array<{ id: string }>>`
+      INSERT INTO orders (
+        internal_no, user_id, connection_id, marketplace_id, marketplace_order_id,
+        status, marketplace_status, buyer_name, buyer_phone2, recipient_name, recipient_phone2,
+        shipping_address, ordered_at, total_amount, raw_data, collected_at, is_copy
+      ) VALUES (
+        'nvamb001', ${workspaceUserId}, NULL, 'naver', ${ambiguousStoreOrderId},
+        'new', '결제완료', '모호주문자', '010-1234-0001', '모호수취인', '010-1234-0002',
+        '{"zipCode":"06234","address1":"서울시 모호로 1","address2":""}'::jsonb,
+        '2026-12-20T02:00:00Z', '10000.00',
+        '{"source":"legacy-excel"}'::jsonb,
+        '2026-12-20T02:05:00Z', false
+      )
+      RETURNING id
+    `
+    await client`
+      INSERT INTO order_items (order_id, marketplace_item_id, product_name, option_text, quantity, unit_price)
+      VALUES (${ambigOrder.id}, ${ambiguousStorePoId}, '모호상품', '모호옵션', 1, '10000.00')
+    `
+
+    const res = await naverSafePost(
+      makePostRequest({
+        dryRun: false,
+        store: storeA.store_alias,
+        기간: '2026-12-20~2026-12-22',
+        조건: '전체주문',
+        rows: [
+          // 1. Real Naver bot incomplete order row (has claim_status: '' -> must classify as 'order', heldInsufficientData)
+          {
+            product_order_id: botPoId,
+            order_id: botOrderId,
+            ordered_at: '2026-12-20 10:00:00',
+            status: '배송완료',
+            claim_status: '',
+            product_id: '123456',
+            quantity: 1,
+          },
+          // 2. Complete new order whose marketplace status is '배송완료' -> MUST be inserted with status='new'
+          {
+            product_order_id: deliveredPoId,
+            order_id: deliveredOrderId,
+            ordered_at: '2026-12-20 11:00:00',
+            status: '배송완료',
+            claim_status: '',
+            productName: '가명 배송완료 신규상품',
+            optionText: '기본옵션',
+            quantity: 1,
+            unitPrice: 18000,
+            buyerName: '가명주문자_갑',
+            buyerPhone: '010-7777-8881',
+            recipientName: '가명수취인_을',
+            recipientPhone: '010-7777-8882',
+            shippingAddress: { zipCode: '06234', address1: '가명로 123번길 45' },
+          },
+          // 3. New claim with distinct claimId targeting existingApiClaimPo -> MUST hold (EXISTING_PRODUCT_ORDER_CLAIM_CONFLICT)
+          {
+            recordType: 'claim',
+            claimId: `${TEST_PREFIX}NEW_CLM_DUP_PO`,
+            order_id: `${TEST_PREFIX}SOME_ORD_1`,
+            product_order_id: existingApiClaimPo,
+            status: '반품요청',
+            requestedAt: '2026-12-20 12:00:00',
+          },
+          // 4. Order colliding with store-ambiguous existing order -> MUST hold as conflict (not silently skip)
+          {
+            recordType: 'order',
+            order_id: ambiguousStoreOrderId,
+            product_order_id: ambiguousStorePoId,
+            productName: '모호충돌상품',
+            optionText: '모호옵션',
+            quantity: 1,
+            unitPrice: 10000,
+            buyerName: '가명주문자_갑',
+            buyerPhone: '010-7777-8881',
+            recipientName: '가명수취인_을',
+            recipientPhone: '010-7777-8882',
+            shippingAddress: { zipCode: '06234', address1: '가명로 123번길 45' },
+            orderedAt: '2026-12-20 11:00:00',
+            status: 'PAYED',
+          },
+          // 5. New claim referencing store-ambiguous existing order -> inserted with order_id = NULL (no unverified link)
+          {
+            recordType: 'claim',
+            claimId: `${TEST_PREFIX}CLM_FOR_AMBIG_ORD`,
+            order_id: ambiguousStoreOrderId,
+            product_order_id: ambiguousStorePoId,
+            status: '취소요청',
+            requestedAt: '2026-12-20 13:00:00',
+          },
+          // 6. Row store mismatch containing PII sentinel -> must hold and NOT echo raw PII
+          {
+            recordType: 'order',
+            store: '가명주문자_갑 010-7777-8881',
+            order_id: `${TEST_PREFIX}PII_STORE_ORD`,
+            product_order_id: `${TEST_PREFIX}PII_STORE_PO`,
+            status: 'PAYED',
+          },
+        ],
+      }),
+    )
+    expect(res.status).toBe(200)
+    const report = (await res.json()) as NaverSafeIngestReport
+    assertNoPiiLeaked(report)
+
+    const botHeld = report.heldInsufficientData.find((h) => h.orderId === botOrderId)
+    expect(botHeld?.entityType).toBe('order')
+    expect(botHeld?.reasonCode).toBe('INSUFFICIENT_ORDER_DATA')
+
+    expect(
+      report.heldConflicts.some(
+        (h) => h.claimId === `${TEST_PREFIX}NEW_CLM_DUP_PO` && h.reasonCode === 'EXISTING_PRODUCT_ORDER_CLAIM_CONFLICT',
+      ),
+    ).toBe(true)
+    expect(
+      report.heldConflicts.some(
+        (h) => h.orderId === ambiguousStoreOrderId && h.reasonCode === 'EXISTING_ORDER_STORE_OR_WORKSPACE_CONFLICT',
+      ),
+    ).toBe(true)
+    expect(
+      report.heldConflicts.some(
+        (h) => h.orderId === `${TEST_PREFIX}PII_STORE_ORD` && h.reasonCode === 'ROW_STORE_MISMATCH',
+      ),
+    ).toBe(true)
+
+    // Verify deliveredOrderId was inserted with status='new' and marketplace_status='배송완료'
+    const [savedDelivered] = await client`
+      SELECT status, marketplace_status, marketplace_collection_status
+      FROM orders
+      WHERE marketplace_id = 'naver' AND marketplace_order_id = ${deliveredOrderId}
+    `
+    expect(savedDelivered).toEqual({
+      status: 'new',
+      marketplace_status: '배송완료',
+      marketplace_collection_status: 'delivered',
+    })
+
+    // Verify claim referencing store-ambiguous existing order has order_id = NULL
+    const [savedAmbigClaim] = await client`
+      SELECT order_id
+      FROM claims
+      WHERE marketplace_id = 'naver' AND marketplace_claim_id = ${`${TEST_PREFIX}CLM_FOR_AMBIG_ORD`}
+    `
+    expect(savedAmbigClaim?.order_id).toBeNull()
   })
 })

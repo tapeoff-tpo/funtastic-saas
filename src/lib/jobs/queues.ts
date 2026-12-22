@@ -3,6 +3,7 @@ import { and, eq, inArray } from 'drizzle-orm'
 import { getConnection } from './connection'
 import { db } from '@/lib/db'
 import { marketplaceConnections, jobLogs, shipments } from '@/lib/db/schema'
+import { isEligibleForAutoSchedule } from '@/lib/marketplace/connection-state'
 import type { InvoiceUploadJobData } from '@/lib/shipping/types'
 import type { ScrapeJobData } from '@/scrapers/types'
 
@@ -71,14 +72,26 @@ export async function scheduleOrderCollection(
  * Called on worker startup to ensure all connections have active schedules.
  */
 export async function scheduleAllCollections(): Promise<void> {
-  const activeConnections = await db
+  const candidateConnections = await db
     .select({
       id: marketplaceConnections.id,
       marketplaceId: marketplaceConnections.marketplaceId,
       userId: marketplaceConnections.userId,
+      status: marketplaceConnections.status,
+      isManual: marketplaceConnections.isManual,
+      metadata: marketplaceConnections.metadata,
     })
     .from(marketplaceConnections)
-    .where(eq(marketplaceConnections.status, 'connected'))
+    .where(
+      and(
+        eq(marketplaceConnections.status, 'connected'),
+        eq(marketplaceConnections.isManual, false),
+      ),
+    )
+
+  const activeConnections = candidateConnections.filter((conn) =>
+    isEligibleForAutoSchedule(conn),
+  )
 
   for (const conn of activeConnections) {
     await scheduleOrderCollection(conn.marketplaceId, conn.id, conn.userId)

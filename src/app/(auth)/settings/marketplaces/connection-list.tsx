@@ -3,16 +3,21 @@
 import { useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { getIntegrationInfo, type IntegrationMethod } from '@/lib/marketplace/integration-methods'
-import type { ConnectionStatus } from '@/lib/marketplace/types'
+import type { ConnectionDisplayStatus } from '@/lib/marketplace/connection-state'
 import { ConnectionRow } from './edit-button'
 
-interface ConnectionListItem {
+export interface ConnectionListItem {
   id: string
   marketplaceId: string
   marketplaceName: string
   storeAlias: string
   displayName: string
   status: string
+  displayStatus: ConnectionDisplayStatus
+  isManual: boolean
+  isApiPausedExcel: boolean
+  isHidden: boolean
+  hasVaultSecrets: boolean
   integrationMethod: IntegrationMethod
   linkedMarketplaces: string[]
 }
@@ -22,7 +27,7 @@ interface ConnectionListProps {
   pageSize?: number
 }
 
-type FilterKey = 'all' | 'api' | 'hub' | 'rpa' | 'excel'
+type FilterKey = 'all' | 'api' | 'hub' | 'rpa' | 'excel' | 'paused_excel' | 'hidden' | 'error'
 
 const METHOD_ORDER: Record<IntegrationMethod, number> = {
   api: 0,
@@ -31,8 +36,20 @@ const METHOD_ORDER: Record<IntegrationMethod, number> = {
   excel: 3,
 }
 
+const DISPLAY_STATUS_SEARCH_TERMS: Record<ConnectionDisplayStatus, string> = {
+  connected: '연결됨',
+  error: '오류',
+  expired: '만료됨',
+  paused_excel: 'API 중지 엑셀 전용',
+  hidden: '목록 숨김 미연결',
+  disconnected: '미연결',
+}
+
 function matchesFilter(connection: ConnectionListItem, filter: FilterKey): boolean {
   if (filter === 'all') return true
+  if (filter === 'paused_excel') return connection.isApiPausedExcel
+  if (filter === 'hidden') return connection.isHidden
+  if (filter === 'error') return connection.displayStatus === 'error'
   return connection.integrationMethod === filter
 }
 
@@ -46,6 +63,9 @@ export function ConnectionList({ connections, pageSize = 10 }: ConnectionListPro
     hub: connections.filter((connection) => connection.integrationMethod === 'hub').length,
     rpa: connections.filter((connection) => connection.integrationMethod === 'rpa').length,
     excel: connections.filter((connection) => connection.integrationMethod === 'excel').length,
+    paused_excel: connections.filter((connection) => connection.isApiPausedExcel).length,
+    hidden: connections.filter((connection) => connection.isHidden).length,
+    error: connections.filter((connection) => connection.displayStatus === 'error').length,
   }), [connections])
   const filteredConnections = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -59,6 +79,8 @@ export function ConnectionList({ connections, pageSize = 10 }: ConnectionListPro
           connection.storeAlias,
           connection.displayName,
           connection.status,
+          connection.displayStatus,
+          DISPLAY_STATUS_SEARCH_TERMS[connection.displayStatus],
           ...connection.linkedMarketplaces,
         ].some((value) => value.toLowerCase().includes(query))
       })
@@ -80,6 +102,9 @@ export function ConnectionList({ connections, pageSize = 10 }: ConnectionListPro
     { key: 'hub', label: '연동몰', count: counts.hub },
     { key: 'rpa', label: 'RPA', count: counts.rpa },
     { key: 'excel', label: '엑셀', count: counts.excel },
+    { key: 'paused_excel', label: 'API 중지 · 엑셀 전용', count: counts.paused_excel },
+    { key: 'hidden', label: '목록 숨김', count: counts.hidden },
+    { key: 'error', label: '오류', count: counts.error },
   ]
 
   return (
@@ -89,7 +114,7 @@ export function ConnectionList({ connections, pageSize = 10 }: ConnectionListPro
           <div>
             <h2 className="text-lg font-semibold">연결된 마켓플레이스</h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              검색과 연동 방식 필터로 필요한 연결만 빠르게 확인합니다.
+              검색과 연동 방식·상태 필터로 필요한 연결만 빠르게 확인합니다. 기존 주문이 있는 API 연결은 삭제 대신 &apos;API 중지 (엑셀 전용)&apos; 또는 &apos;목록 숨김&apos;으로 안전하게 전환할 수 있습니다.
             </p>
           </div>
           <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
@@ -175,7 +200,11 @@ export function ConnectionList({ connections, pageSize = 10 }: ConnectionListPro
                 marketplaceName={connection.marketplaceName}
                 storeAlias={connection.storeAlias}
                 displayName={connection.displayName}
-                status={connection.status as ConnectionStatus}
+                displayStatus={connection.displayStatus}
+                isManual={connection.isManual}
+                isApiPausedExcel={connection.isApiPausedExcel}
+                isHidden={connection.isHidden}
+                hasVaultSecrets={connection.hasVaultSecrets}
                 integrationMethod={connection.integrationMethod}
                 linkedMarketplaces={connection.linkedMarketplaces}
               />

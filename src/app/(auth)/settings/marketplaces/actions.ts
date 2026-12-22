@@ -2,10 +2,18 @@
 
 import { assertMenuEdit, assertMenuAccess } from '@/lib/auth/menu-access'
 import { createClient } from '@/lib/auth/server'
-import { storeCredential, deleteCredential, deleteCredentialByName, readCredential } from '@/lib/auth/admin'
+import { storeCredential, deleteCredential, readCredential } from '@/lib/auth/admin'
 import { db } from '@/lib/db'
 import { commonAuthProfiles, marketplaceConnections } from '@/lib/db/schema'
 import { ensureCommonAuthProfilesTable, storeCommonAuthProfileCredentials } from '@/lib/common-auth-profiles'
+import {
+  hideConnectionFromCollect,
+  pauseConnectionApiToExcel,
+  restoreConnectionVisibility,
+  resumeConnectionApi,
+  safeDeleteMarketplaceConnection,
+} from '@/lib/marketplace/connection-lifecycle'
+import { stripConnectionLifecycleMetadata } from '@/lib/marketplace/connection-state'
 import { marketplaceRegistry } from '@/lib/marketplace/registry'
 import '@/lib/marketplace/adapters/configs'
 import { CoupangAdapter } from '@/lib/marketplace/adapters/coupang/adapter'
@@ -598,7 +606,7 @@ export async function registerMarketplaceCredentials(
     ? config.name
     : `${config.name} (${storeAlias})`
   const metadata = {
-    ...(previousMetadata ?? {}),
+    ...stripConnectionLifecycleMetadata(previousMetadata),
     ...(marketplaceId === 'playauto-emp'
       ? {
           integrationMethod: 'hub',
@@ -682,6 +690,7 @@ export async function registerMarketplaceCredentials(
   }
 
   revalidatePath('/dashboard')
+  revalidatePath('/orders/collect')
   revalidatePath('/settings/marketplaces')
   return { success: true, message: `${displayName} 인증정보가 저장되었습니다.` }
 }
@@ -762,13 +771,19 @@ export async function registerRpaMarketplaceConnection(
       )
       .limit(1)
 
+    const preservedMetadata = existing.length > 0
+      ? stripConnectionLifecycleMetadata(existing[0].metadata)
+      : {}
     const values = {
       displayName,
       authType: 'session' as const,
       status: 'connected' as const,
       vaultSecretNames: [] as string[],
       isManual: false,
-      metadata: { integrationMethod: 'rpa' },
+      metadata: {
+        ...preservedMetadata,
+        integrationMethod: 'rpa',
+      },
       updatedAt: new Date(),
     }
 
@@ -976,27 +991,42 @@ export async function registerExcelMarketplaceConnection(
       )
       .limit(1)
 
-    const values = {
-      displayName,
-      authType: 'api_key' as const,
-      status: 'connected' as const,
-      vaultSecretNames: [] as string[],
-      isManual: true,
-      metadata: { integrationMethod: 'excel' },
-      updatedAt: new Date(),
-    }
-
     if (existing.length > 0) {
+      const current = existing[0]
+      const hasExistingSecrets =
+        Array.isArray(current.vaultSecretNames) && current.vaultSecretNames.length > 0
+      if (!current.isManual || hasExistingSecrets) {
+        return {
+          error: `이미 '${storeAlias}' 계정명으로 등록된 API/연동 연결(${current.displayName})이 있습니다. 기존 인증정보와 매출 설정 보호를 위해 덮어쓰지 않았습니다. 기존 연결의 'API 중지 (엑셀 전용)' 버튼을 사용하거나 다른 계정명(예: ${storeAlias}-excel)으로 등록해주세요.`,
+        }
+      }
+
+      const preservedMeta = stripConnectionLifecycleMetadata(current.metadata)
       await db
         .update(marketplaceConnections)
-        .set(values)
-        .where(eq(marketplaceConnections.id, existing[0].id))
+        .set({
+          displayName,
+          status: 'connected',
+          isManual: true,
+          metadata: {
+            ...preservedMeta,
+            integrationMethod: 'excel',
+          },
+          updatedAt: new Date(),
+        })
+        .where(eq(marketplaceConnections.id, current.id))
     } else {
       await db.insert(marketplaceConnections).values({
         userId: workspaceUserId,
         marketplaceId,
         storeAlias,
-        ...values,
+        displayName,
+        authType: 'api_key' as const,
+        status: 'connected' as const,
+        vaultSecretNames: [] as string[],
+        isManual: true,
+        metadata: { integrationMethod: 'excel' },
+        updatedAt: new Date(),
       })
     }
   } catch (err) {
@@ -1008,6 +1038,129 @@ export async function registerExcelMarketplaceConnection(
   revalidatePath('/orders/collect')
   revalidatePath('/settings/marketplaces')
   return { success: true, message: `${displayName} 엑셀 업로드몰이 등록되었습니다.` }
+}
+
+function revalidateMarketplaceConnectionPaths() {
+  revalidatePath('/dashboard')
+  revalidatePath('/orders/collect')
+  revalidatePath('/settings/marketplaces')
+  revalidatePath('/settings/market-settings')
+}
+
+export async function pauseMarketplaceApiToExcel(
+  _prevState: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  await assertMenuEdit('/settings/marketplaces')
+  const supabase = await createClient()
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser()
+
+  if (authError || !user) {
+    return { error: '인증이 필요합니다.' }
+  }
+  const workspaceUserId = await getWorkspaceUserId(user.id)
+  const connectionId = String(formData.get('connection_id') ?? '').trim()
+  if (!connectionId) {
+    return { error: '연결 ID가 필요합니다.' }
+  }
+
+  const result = await pauseConnectionApiToExcel(workspaceUserId, connectionId)
+  if (!result.ok) {
+    return { error: result.error ?? 'API 중지 전환에 실패했습니다.' }
+  }
+
+  revalidateMarketplaceConnectionPaths()
+  return { success: true, message: result.message }
+}
+
+export async function resumeMarketplaceApi(
+  _prevState: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  await assertMenuEdit('/settings/marketplaces')
+  const supabase = await createClient()
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser()
+
+  if (authError || !user) {
+    return { error: '인증이 필요합니다.' }
+  }
+  const workspaceUserId = await getWorkspaceUserId(user.id)
+  const connectionId = String(formData.get('connection_id') ?? '').trim()
+  if (!connectionId) {
+    return { error: '연결 ID가 필요합니다.' }
+  }
+
+  const result = await resumeConnectionApi(workspaceUserId, connectionId)
+  if (!result.ok) {
+    return { error: result.error ?? 'API 재개에 실패했습니다.' }
+  }
+
+  revalidateMarketplaceConnectionPaths()
+  return { success: true, message: result.message }
+}
+
+export async function hideMarketplaceConnection(
+  _prevState: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  await assertMenuEdit('/settings/marketplaces')
+  const supabase = await createClient()
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser()
+
+  if (authError || !user) {
+    return { error: '인증이 필요합니다.' }
+  }
+  const workspaceUserId = await getWorkspaceUserId(user.id)
+  const connectionId = String(formData.get('connection_id') ?? '').trim()
+  if (!connectionId) {
+    return { error: '연결 ID가 필요합니다.' }
+  }
+
+  const result = await hideConnectionFromCollect(workspaceUserId, connectionId)
+  if (!result.ok) {
+    return { error: result.error ?? '목록 숨김 처리에 실패했습니다.' }
+  }
+
+  revalidateMarketplaceConnectionPaths()
+  return { success: true, message: result.message }
+}
+
+export async function restoreMarketplaceConnectionVisibility(
+  _prevState: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  await assertMenuEdit('/settings/marketplaces')
+  const supabase = await createClient()
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser()
+
+  if (authError || !user) {
+    return { error: '인증이 필요합니다.' }
+  }
+  const workspaceUserId = await getWorkspaceUserId(user.id)
+  const connectionId = String(formData.get('connection_id') ?? '').trim()
+  if (!connectionId) {
+    return { error: '연결 ID가 필요합니다.' }
+  }
+
+  const result = await restoreConnectionVisibility(workspaceUserId, connectionId)
+  if (!result.ok) {
+    return { error: result.error ?? '다시 표시 처리에 실패했습니다.' }
+  }
+
+  revalidateMarketplaceConnectionPaths()
+  return { success: true, message: result.message }
 }
 
 export async function deleteMarketplaceConnection(
@@ -1026,51 +1179,16 @@ export async function deleteMarketplaceConnection(
   }
   const workspaceUserId = await getWorkspaceUserId(user.id)
 
-  const connectionId = formData.get('connection_id') as string
+  const connectionId = String(formData.get('connection_id') ?? '').trim()
   if (!connectionId) {
     return { error: '연결 ID가 필요합니다.' }
   }
 
-  const connections = await db
-    .select()
-    .from(marketplaceConnections)
-    .where(
-      and(
-        eq(marketplaceConnections.userId, workspaceUserId),
-        eq(marketplaceConnections.id, connectionId)
-      )
-    )
-    .limit(1)
-
-  if (connections.length === 0) {
-    return { error: '연결 정보를 찾을 수 없습니다.' }
+  const result = await safeDeleteMarketplaceConnection(workspaceUserId, { connectionId })
+  if (!result.ok) {
+    return { error: result.error ?? '연결 해제에 실패했습니다.' }
   }
 
-  const connection = connections[0]
-
-  // Delete vault secrets using stored names
-  try {
-    for (const secretName of connection.vaultSecretNames) {
-      if (secretName.startsWith('scrape_')) {
-        await deleteCredentialByName(secretName)
-      } else {
-        const parts = secretName.split('_')
-        const credKey = parts.slice(3).join('_')
-        await deleteCredential(connection.marketplaceId, workspaceUserId, credKey)
-      }
-    }
-  } catch (err) {
-    return {
-      error: `인증정보 삭제 실패: ${err instanceof Error ? err.message : '알 수 없는 오류'}`,
-    }
-  }
-
-  // Delete connection record
-  await db
-    .delete(marketplaceConnections)
-    .where(eq(marketplaceConnections.id, connection.id))
-
-  revalidatePath('/dashboard')
-  revalidatePath('/settings/marketplaces')
-  return { success: true }
+  revalidateMarketplaceConnectionPaths()
+  return { success: true, message: result.message }
 }

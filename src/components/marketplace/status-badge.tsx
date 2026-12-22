@@ -1,9 +1,9 @@
 'use client'
 
-import type { ConnectionStatus } from '@/lib/marketplace/types'
+import type { ConnectionDisplayStatus } from '@/lib/marketplace/connection-state'
 
 const statusConfig: Record<
-  ConnectionStatus,
+  ConnectionDisplayStatus,
   { label: string; dotClass: string; bgClass: string }
 > = {
   connected: {
@@ -21,6 +21,16 @@ const statusConfig: Record<
     dotClass: 'bg-amber-500',
     bgClass: 'bg-amber-100 text-amber-800',
   },
+  paused_excel: {
+    label: 'API 중지 · 엑셀 전용',
+    dotClass: 'bg-slate-400',
+    bgClass: 'bg-slate-100 text-slate-700',
+  },
+  hidden: {
+    label: '목록 숨김',
+    dotClass: 'bg-gray-400',
+    bgClass: 'bg-gray-100 text-gray-600',
+  },
   disconnected: {
     label: '미연결',
     dotClass: 'bg-gray-400',
@@ -29,15 +39,15 @@ const statusConfig: Record<
 }
 
 interface StatusBadgeProps {
-  status: ConnectionStatus
+  status: ConnectionDisplayStatus
 }
 
 export function StatusBadge({ status }: StatusBadgeProps) {
-  const config = statusConfig[status]
+  const config = statusConfig[status] ?? statusConfig.disconnected
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${config.bgClass}`}
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium ${config.bgClass}`}
     >
       <span className={`h-2 w-2 rounded-full ${config.dotClass}`} />
       {config.label}

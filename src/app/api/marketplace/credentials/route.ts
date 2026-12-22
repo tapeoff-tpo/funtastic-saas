@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { revalidatePath } from 'next/cache'
 import { createClient } from '@/lib/auth/server'
-import { storeCredential, deleteCredential } from '@/lib/auth/admin'
+import { storeCredential } from '@/lib/auth/admin'
 import { marketplaceRegistry } from '@/lib/marketplace/registry'
 import { db } from '@/lib/db'
 import { marketplaceConnections } from '@/lib/db/schema'
-import { eq, and } from 'drizzle-orm'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
+import { safeDeleteMarketplaceConnection } from '@/lib/marketplace/connection-lifecycle'
 
 /**
  * POST /api/marketplace/credentials
@@ -122,9 +123,11 @@ export async function POST(request: NextRequest) {
 }
 
 /**
- * DELETE /api/marketplace/credentials?marketplaceId=xxx
+ * DELETE /api/marketplace/credentials?connectionId=xxx
+ * or DELETE /api/marketplace/credentials?marketplaceId=xxx[&storeAlias=yyy]
  *
- * Remove marketplace credentials from Vault and delete the connection row.
+ * Safely verify no orders reference the connection, delete the DB row first,
+ * then remove marketplace credentials from Vault and BullMQ schedule.
  */
 export async function DELETE(request: NextRequest) {
   // Verify auth
@@ -139,55 +142,47 @@ export async function DELETE(request: NextRequest) {
   }
   const workspaceUserId = await getWorkspaceUserId(user.id)
 
-  const marketplaceId = request.nextUrl.searchParams.get('marketplaceId')
-  if (!marketplaceId) {
+  const connectionId = request.nextUrl.searchParams.get('connectionId')?.trim() || undefined
+  const marketplaceId = request.nextUrl.searchParams.get('marketplaceId')?.trim() || undefined
+  const storeAlias = request.nextUrl.searchParams.get('storeAlias')?.trim() || undefined
+
+  if (!connectionId && !marketplaceId) {
     return NextResponse.json(
-      { error: 'marketplaceId query parameter is required' },
+      { error: 'connectionId or marketplaceId query parameter is required' },
       { status: 400 }
     )
   }
 
-  // Find the connection
-  const connections = await db
-    .select()
-    .from(marketplaceConnections)
-    .where(
-      and(
-        eq(marketplaceConnections.userId, workspaceUserId),
-        eq(marketplaceConnections.marketplaceId, marketplaceId)
-      )
-    )
+  const result = await safeDeleteMarketplaceConnection(workspaceUserId, {
+    connectionId,
+    marketplaceId,
+    storeAlias,
+  })
 
-  if (connections.length === 0) {
-    return NextResponse.json(
-      { error: 'Connection not found' },
-      { status: 404 }
-    )
-  }
-
-  const connection = connections[0]
-
-  // Delete all vault secrets
-  try {
-    for (const secretName of connection.vaultSecretNames) {
-      // Extract credential key from name pattern: mkt_{userId}_{marketplaceId}_{key}
-      const parts = secretName.split('_')
-      const credentialKey = parts.slice(3).join('_')
-      await deleteCredential(marketplaceId, workspaceUserId, credentialKey)
-    }
-  } catch (err) {
+  if (!result.ok) {
     return NextResponse.json(
       {
-        error: `Failed to delete credentials: ${err instanceof Error ? err.message : 'Unknown error'}`,
+        error: result.error,
+        code: result.code,
+        ...(typeof result.linkedOrderCount === 'number'
+          ? { linkedOrderCount: result.linkedOrderCount }
+          : {}),
       },
-      { status: 500 }
+      { status: result.status },
     )
   }
 
-  // Delete the connection row
-  await db
-    .delete(marketplaceConnections)
-    .where(eq(marketplaceConnections.id, connection.id))
+  revalidatePath('/dashboard')
+  revalidatePath('/settings/marketplaces')
+  revalidatePath('/orders/collect')
+  revalidatePath('/settings/market-settings')
 
-  return NextResponse.json({ success: true }, { status: 200 })
+  return NextResponse.json(
+    {
+      success: true,
+      deletedConnectionId: result.deletedConnectionId,
+      ...(result.vaultCleanupWarnings ? { warnings: result.vaultCleanupWarnings } : {}),
+    },
+    { status: 200 },
+  )
 }

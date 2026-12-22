@@ -6,6 +6,8 @@ interface Connection {
   marketplaceId: string
   displayName: string
   status: string
+  isManual?: boolean
+  apiPausedExcel?: boolean
 }
 
 interface CollectOrdersPanelProps {
@@ -33,7 +35,9 @@ function parseSplitOrderCollectSummary(log: Pick<JobLogResult, 'progressMessage'
 export function CollectOrdersPanel({ connections }: CollectOrdersPanelProps) {
   const { collecting, logs, startCollect, cancelCollect, clearResults } = useCollectPoll()
 
-  const connectedMarkets = connections.filter((c) => c.status !== 'disconnected')
+  const connectedMarkets = connections.filter(
+    (c) => c.status !== 'disconnected' && !c.isManual && !c.apiPausedExcel,
+  )
 
   const handleCollectAll = () => {
     if (connectedMarkets.length === 0) return

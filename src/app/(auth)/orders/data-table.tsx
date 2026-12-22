@@ -28,6 +28,8 @@ interface DataTableProps {
   showMappingAction?: boolean
   showAllMappingsAction?: boolean
   showConfirmMappedAction?: boolean
+  showInventoryMappingAction?: boolean
+  showMappingManagementLink?: boolean
   showSplitSetsAction?: boolean
   showMappingColumn?: boolean
   showScanColumn?: boolean
@@ -44,6 +46,8 @@ export function DataTable({
   showMappingAction = false,
   showAllMappingsAction = false,
   showConfirmMappedAction = false,
+  showInventoryMappingAction,
+  showMappingManagementLink,
   showSplitSetsAction = false,
   showMappingColumn: showMappingColumnProp = false,
   showScanColumn = false,
@@ -159,6 +163,8 @@ export function DataTable({
             showMappingAction={showMappingAction}
             showAllMappingsAction={showAllMappingsAction}
             showConfirmMappedAction={showConfirmMappedAction}
+            showInventoryMappingAction={showInventoryMappingAction}
+            showMappingManagementLink={showMappingManagementLink}
             showSplitSetsAction={showSplitSetsAction}
           />
         </div>

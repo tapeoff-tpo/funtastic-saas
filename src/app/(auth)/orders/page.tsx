@@ -317,7 +317,9 @@ export default async function OrdersPage({
           pageSize={params.pageSize}
           showMappingAction={isNewTab || isMappingDoneTab}
           showAllMappingsAction={isNewTab}
-          showConfirmMappedAction={isMappingDoneTab}
+          showConfirmMappedAction={false}
+          showInventoryMappingAction={isNewTab}
+          showMappingManagementLink={isNewTab}
           showSplitSetsAction={isMappingDoneTab}
           showMappingColumn={isNewTab || isMappingDoneTab || isConfirmedTab}
           showScanColumn={isScanFilterTab}

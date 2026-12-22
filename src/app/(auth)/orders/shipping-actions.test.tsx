@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ShippingActions } from './shipping-actions'
+import { ShippingActions, formatExportButtonLabel } from './shipping-actions'
 import type { OrderRow } from './columns'
 
 const { refreshMock, toastSuccess, toastInfo, toastError, toastWarning } = vi.hoisted(() => ({
@@ -87,7 +87,18 @@ describe('ShippingActions mapping toolbar on /orders', () => {
     fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString()
       if (url === '/api/shipping/templates') {
-        return new Response(JSON.stringify({ templates: [] }), { status: 200 })
+        return new Response(
+          JSON.stringify({
+            templates: [
+              { id: 'tpl-cj', name: 'CJ대한통운 발주서 양식', carrierId: 'cj' },
+              { id: 'tpl-kd', name: '경동택배 발주서 양식', carrierId: 'kd' },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.startsWith('/api/shipping/export')) {
+        return new Response(new Blob(['excel']), { status: 200 })
       }
       if (url === '/api/orders/apply-mappings') {
         return new Response(JSON.stringify({ applied: 2, failed: 0, hasMore: false }), { status: 200 })
@@ -98,8 +109,14 @@ describe('ShippingActions mapping toolbar on /orders', () => {
       return new Response(JSON.stringify({}), { status: 200 })
     })
 
+    window.localStorage.clear()
     vi.stubGlobal('fetch', fetchMock)
     vi.stubGlobal('confirm', confirmMock)
+    vi.stubGlobal('URL', {
+      ...URL,
+      createObjectURL: vi.fn(() => 'blob:mock-excel'),
+      revokeObjectURL: vi.fn(),
+    })
   })
 
   afterEach(() => {
@@ -127,8 +144,10 @@ describe('ShippingActions mapping toolbar on /orders', () => {
     expect(screen.queryByRole('button', { name: '전체 매핑' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^매핑(\s*\(\d+\))?$/ })).not.toBeInTheDocument()
 
-    // 0 selected -> 전체상품 매핑하기
+    // 0 selected -> 전체상품 매핑하기 & 전체 재고매핑하기
     const allButton = screen.getByRole('button', { name: '전체상품 매핑하기' })
+    expect(screen.getByRole('button', { name: '전체 재고매핑하기' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '매핑관리' })).toBeInTheDocument()
     fireEvent.click(allButton)
 
     await waitFor(() => {
@@ -141,7 +160,16 @@ describe('ShippingActions mapping toolbar on /orders', () => {
       )
     })
 
-    // 2 selected -> 선택상품 매핑 (2개)
+    // Clicking 전체 재고매핑하기 opens dialog with all 3 orders' targets
+    fireEvent.click(screen.getByRole('button', { name: '전체 재고매핑하기' }))
+    expect(screen.getByText('신규 주문 재고매핑')).toBeInTheDocument()
+    expect(screen.getByText('미매핑 상품 (3건)')).toBeInTheDocument()
+    expect(screen.getByText('테스트 상품 o1')).toBeInTheDocument()
+    expect(screen.getByText('테스트 상품 o2')).toBeInTheDocument()
+    expect(screen.getByText('테스트 상품 o3')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '닫기' }))
+
+    // 2 selected -> 선택상품 매핑 (2개) & 선택 재고매핑 (2개)
     fetchMock.mockClear()
     rerender(
       <ShippingActions
@@ -151,12 +179,16 @@ describe('ShippingActions mapping toolbar on /orders', () => {
         showMappingAction
         showAllMappingsAction
         showConfirmMappedAction={false}
+        showInventoryMappingAction
+        showMappingManagementLink
         showSplitSetsAction={false}
       />,
     )
 
     expect(screen.queryByRole('button', { name: '전체상품 매핑하기' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '전체 재고매핑하기' })).not.toBeInTheDocument()
     const selectedButton = screen.getByRole('button', { name: '선택상품 매핑 (2개)' })
+    const selectedStockBtn = screen.getByRole('button', { name: '선택 재고매핑 (2개)' })
     fireEvent.click(selectedButton)
 
     await waitFor(() => {
@@ -169,7 +201,15 @@ describe('ShippingActions mapping toolbar on /orders', () => {
       )
     })
 
-    // 1 selected -> 실시간 반영 선택상품 매핑 (1개)
+    // Clicking 선택 재고매핑 (2개) opens dialog with ONLY the 2 selected orders' targets
+    fireEvent.click(selectedStockBtn)
+    expect(screen.getByText('선택 주문 미매핑 상품 (2건)')).toBeInTheDocument()
+    expect(screen.getByText('테스트 상품 o1')).toBeInTheDocument()
+    expect(screen.getByText('테스트 상품 o2')).toBeInTheDocument()
+    expect(screen.queryByText('테스트 상품 o3')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '닫기' }))
+
+    // 1 selected -> 실시간 반영 선택상품 매핑 (1개) & 선택 재고매핑 (1개)
     rerender(
       <ShippingActions
         selectedOrderIds={['o3']}
@@ -178,13 +218,83 @@ describe('ShippingActions mapping toolbar on /orders', () => {
         showMappingAction
         showAllMappingsAction
         showConfirmMappedAction={false}
+        showInventoryMappingAction
+        showMappingManagementLink
         showSplitSetsAction={false}
       />,
     )
     expect(screen.getByRole('button', { name: '선택상품 매핑 (1개)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '선택 재고매핑 (1개)' })).toBeInTheDocument()
   })
 
-  it('keeps 세트분리 and existing mapping actions on the 매핑 완료 tab', async () => {
+  it('shortens CJ order form download label while preserving dropdown options and export behavior', async () => {
+    expect(formatExportButtonLabel('CJ대한통운 발주서 양식', 'filtered', 0)).toBe('CJ 발주서 다운로드 · 전체')
+    expect(formatExportButtonLabel('CJ대한통운 발주서 양식', 'selected', 0)).toBe('CJ 발주서 다운로드 · 선택')
+    expect(formatExportButtonLabel('CJ대한통운 발주서 양식', 'selected', 2)).toBe('CJ 발주서 다운로드 · 선택 (2건)')
+
+    const orders = [makeOrder('o1'), makeOrder('o2')]
+    const { rerender } = render(
+      <ShippingActions
+        selectedOrderIds={[]}
+        selectedOrders={[]}
+        allOrders={orders}
+        showMappingAction
+        showAllMappingsAction
+        showConfirmMappedAction={false}
+        showInventoryMappingAction
+        showMappingManagementLink
+        showSplitSetsAction={false}
+      />,
+    )
+
+    const exportBtn = await screen.findByRole('button', { name: 'CJ 발주서 다운로드 · 전체' })
+    expect(exportBtn).toBeInTheDocument()
+    expect(exportBtn).toHaveAttribute('title', '양식: CJ대한통운 발주서 양식 — 검색된 전체자료')
+
+    // Dropdown still lists full template names and scope options
+    fireEvent.click(screen.getByRole('button', { name: '다운로드 양식 변경' }))
+    expect(screen.getByText('CJ대한통운 발주서 양식')).toBeInTheDocument()
+    expect(screen.getByText('경동택배 발주서 양식')).toBeInTheDocument()
+    expect(screen.getByText('검색된 전체자료')).toBeInTheDocument()
+    expect(screen.getByText('선택자료')).toBeInTheDocument()
+
+    // Switch scope to selected and verify compact label updates with selection count
+    fireEvent.click(screen.getByText('선택자료'))
+    expect(screen.getByRole('button', { name: 'CJ 발주서 다운로드 · 선택' })).toBeInTheDocument()
+
+    rerender(
+      <ShippingActions
+        selectedOrderIds={['o1', 'o2']}
+        selectedOrders={orders}
+        allOrders={orders}
+        showMappingAction
+        showAllMappingsAction
+        showConfirmMappedAction={false}
+        showInventoryMappingAction
+        showMappingManagementLink
+        showSplitSetsAction={false}
+      />,
+    )
+
+    const selectedExportBtn = screen.getByRole('button', { name: 'CJ 발주서 다운로드 · 선택 (2건)' })
+    fireEvent.click(selectedExportBtn)
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/shipping/export',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            orderIds: ['o1', 'o2'],
+            type: 'carrier',
+            templateId: 'tpl-cj',
+          }),
+        }),
+      )
+    })
+  })
+
+  it('hides 매핑, 전체확인완료, 재고매핑, 매핑관리 and keeps 세트분리 on the 매핑 완료 tab', async () => {
     const mappedOrders = [makeOrder('m1', 'mapped')]
 
     render(
@@ -194,13 +304,23 @@ describe('ShippingActions mapping toolbar on /orders', () => {
         allOrders={mappedOrders}
         showMappingAction
         showAllMappingsAction={false}
-        showConfirmMappedAction
+        showConfirmMappedAction={false}
+        showInventoryMappingAction={false}
+        showMappingManagementLink={false}
         showSplitSetsAction
       />,
     )
 
-    expect(screen.getByRole('button', { name: '매핑 (1)' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '전체 확인 완료' })).toBeInTheDocument()
+    // Unnecessary buttons must not exist on 매핑 완료 tab
+    expect(screen.queryByRole('button', { name: /전체상품 매핑|선택상품 매핑|^매핑(\s*\(\d+\))?$/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /전체\s*확인\s*완료/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /재고매핑/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '매핑관리' })).not.toBeInTheDocument()
+
+    // Essential actions remain on 매핑 완료 tab
+    expect(screen.getByRole('button', { name: '매핑해제 (1)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '확정 (1)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '사은품세팅' })).toBeInTheDocument()
 
     const splitBtn = screen.getByRole('button', { name: '세트분리' })
     expect(splitBtn).toBeEnabled()

@@ -72,9 +72,9 @@ function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
     <tr className="border-b hover:bg-gray-50">
       {/* 마켓 */}
       <td className="px-3 py-3 text-sm text-gray-700">
-        {claim.marketplaceId}
+        {claim.marketplaceName}
         <br />
-        <span className="text-xs text-gray-500">{claim.marketplaceClaimId}</span>
+        <span className="text-xs text-gray-500">{claim.marketplaceId} · {claim.marketplaceClaimId}</span>
       </td>
 
       {/* 주문번호 */}

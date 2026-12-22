@@ -3,6 +3,7 @@
 import { useState, useCallback, useEffect, Suspense } from 'react'
 import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
+import { BotBatchIngestPanel } from '@/components/cs/bot-batch-ingest-panel'
 
 interface ImportResult {
   inserted: number
@@ -233,6 +234,11 @@ function OrderImportForm() {
             </div>
           </div>
         )}
+
+        <BotBatchIngestPanel
+          defaultEntityType="auto"
+          title="JSON / CSV 안전 일괄 등록 (주문 · 클레임 · 문의)"
+        />
       </div>
     </div>
   )

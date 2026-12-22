@@ -1,20 +1,26 @@
 /**
- * Claims queries with server-side filtering and pagination.
+ * Claims queries with server-side filtering, open-first sorting, and pagination.
  *
- * Used by the /orders/claims page to list, filter, and paginate claims.
+ * Used by /orders/claims and /cs/cancel (redirected) to list, filter, and paginate claims.
  * Joins with orders and orderItems for display context.
  */
 
 import { db } from '@/lib/db'
 import { claims, orders, orderItems } from '@/lib/db/schema'
-import { eq, and, desc, count, inArray, sql } from 'drizzle-orm'
+import { MARKETPLACE_DISPLAY_NAMES } from '@/lib/marketplace/collect-options'
+import { eq, and, desc, count, inArray, or, ilike, exists, sql } from 'drizzle-orm'
 import type { ClaimType, ClaimStatus } from './types'
 
 const DEFAULT_PAGE_SIZE = 50
 
+export type ClaimSortMode = 'open_first' | 'latest'
+
 export interface ClaimFilters {
   claimType?: ClaimType
-  claimStatus?: ClaimStatus
+  claimStatus?: ClaimStatus | 'open'
+  marketplace?: string
+  search?: string
+  sort?: ClaimSortMode
   page?: number
   pageSize?: number
 }
@@ -25,6 +31,7 @@ export interface ClaimWithOrder {
   orderId: string | null
   userId: string
   marketplaceId: string
+  marketplaceName: string
   marketplaceClaimId: string
   claimType: ClaimType
   claimStatus: ClaimStatus
@@ -36,59 +43,130 @@ export interface ClaimWithOrder {
   buyerName: string | null
   recipientName: string | null
   marketplaceOrderId: string | null
-  // First item productName for context
+  // First item productName for context (falls back to rawData snapshot when unlinked)
   productName: string | null
 }
 
+function resolveRawProductName(rawData: unknown): string | null {
+  if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return null
+  const record = rawData as Record<string, unknown>
+  for (const key of ['productName', 'productTitle', 'itemTitle', 'goods_name']) {
+    const val = record[key]
+    if (typeof val === 'string' && val.trim()) return val.trim()
+  }
+  return null
+}
+
 /**
- * Get claims with filtering and pagination.
+ * Get claims with DB-level filtering, open-first sorting, and pagination.
  * Returns claims joined with order context and first item product name.
  */
 export async function getClaims(
   userId: string,
   filters: ClaimFilters = {},
-): Promise<{ claims: ClaimWithOrder[]; total: number }> {
-  const page = filters.page ?? 1
-  const pageSize = filters.pageSize ?? DEFAULT_PAGE_SIZE
+): Promise<{
+  claims: ClaimWithOrder[]
+  total: number
+  marketplaces: Array<{ value: string; label: string }>
+}> {
+  const page = Math.max(filters.page ?? 1, 1)
+  const pageSize = Math.min(Math.max(filters.pageSize ?? DEFAULT_PAGE_SIZE, 10), 100)
   const offset = (page - 1) * pageSize
+  const sortMode: ClaimSortMode = filters.sort === 'latest' ? 'latest' : 'open_first'
 
   // Build WHERE conditions
-  const conditions = [eq(claims.userId, userId)]
-
+  const baseConditions = [eq(claims.userId, userId)]
   if (filters.claimType) {
-    conditions.push(eq(claims.claimType, filters.claimType))
+    baseConditions.push(eq(claims.claimType, filters.claimType))
   }
 
-  if (filters.claimStatus) {
+  const conditions = [...baseConditions]
+  if (filters.claimStatus === 'open') {
+    conditions.push(inArray(claims.claimStatus, ['requested', 'processing']))
+  } else if (filters.claimStatus) {
     conditions.push(eq(claims.claimStatus, filters.claimStatus))
   }
 
-  const whereClause = and(...conditions)
+  if (filters.marketplace) {
+    conditions.push(eq(claims.marketplaceId, filters.marketplace))
+  }
 
-  // Fetch claims joined with orders
-  const claimRows = await db
-    .select({
-      id: claims.id,
-      orderId: claims.orderId,
-      userId: claims.userId,
-      marketplaceId: claims.marketplaceId,
-      marketplaceClaimId: claims.marketplaceClaimId,
-      claimType: claims.claimType,
-      claimStatus: claims.claimStatus,
-      reason: claims.reason,
-      requestedAt: claims.requestedAt,
-      createdAt: claims.createdAt,
-      updatedAt: claims.updatedAt,
-      buyerName: orders.buyerName,
-      recipientName: orders.recipientName,
-      marketplaceOrderId: sql<string | null>`COALESCE(${orders.marketplaceOrderId}, ${claims.rawData}->>'marketplaceOrderId')`,
-    })
-    .from(claims)
-    .leftJoin(orders, eq(claims.orderId, orders.id))
-    .where(whereClause)
-    .orderBy(desc(claims.requestedAt))
-    .limit(pageSize)
-    .offset(offset)
+  const search = filters.search?.trim()
+  if (search) {
+    const pattern = `%${search}%`
+    const lowerSearch = search.toLowerCase()
+    const matchingMarketIds = Object.entries(MARKETPLACE_DISPLAY_NAMES)
+      .filter(([, label]) => label.toLowerCase().includes(lowerSearch))
+      .map(([id]) => id)
+
+    const searchPredicates = [
+      ilike(claims.marketplaceId, pattern),
+      ilike(claims.marketplaceClaimId, pattern),
+      ilike(claims.reason, pattern),
+      ilike(orders.marketplaceOrderId, pattern),
+      ilike(orders.buyerName, pattern),
+      ilike(orders.recipientName, pattern),
+      sql`COALESCE(${claims.rawData}->>'marketplaceOrderId', '') ILIKE ${pattern}`,
+      sql`COALESCE(${claims.rawData}->>'productName', '') ILIKE ${pattern}`,
+      sql`COALESCE(${claims.rawData}->>'productTitle', '') ILIKE ${pattern}`,
+      sql`COALESCE(${claims.rawData}->>'itemTitle', '') ILIKE ${pattern}`,
+      exists(
+        db
+          .select({ one: sql`1` })
+          .from(orderItems)
+          .where(and(eq(orderItems.orderId, claims.orderId), ilike(orderItems.productName, pattern))),
+      ),
+    ]
+    if (matchingMarketIds.length > 0) {
+      searchPredicates.push(inArray(claims.marketplaceId, matchingMarketIds))
+    }
+    const combinedSearch = or(...searchPredicates)
+    if (combinedSearch) conditions.push(combinedSearch)
+  }
+
+  const whereClause = and(...conditions)
+  const openPriorityOrder = sql`CASE WHEN ${claims.claimStatus} IN ('requested', 'processing') THEN 0 ELSE 1 END ASC`
+
+  const orderByClauses =
+    sortMode === 'open_first'
+      ? [openPriorityOrder, desc(claims.requestedAt), desc(claims.updatedAt)]
+      : [desc(claims.requestedAt), desc(claims.updatedAt)]
+
+  const [claimRows, countRows, marketplaceRows] = await Promise.all([
+    db
+      .select({
+        id: claims.id,
+        orderId: claims.orderId,
+        userId: claims.userId,
+        marketplaceId: claims.marketplaceId,
+        marketplaceClaimId: claims.marketplaceClaimId,
+        claimType: claims.claimType,
+        claimStatus: claims.claimStatus,
+        reason: claims.reason,
+        rawData: claims.rawData,
+        requestedAt: claims.requestedAt,
+        createdAt: claims.createdAt,
+        updatedAt: claims.updatedAt,
+        buyerName: orders.buyerName,
+        recipientName: orders.recipientName,
+        marketplaceOrderId: sql<string | null>`COALESCE(${orders.marketplaceOrderId}, ${claims.rawData}->>'marketplaceOrderId')`,
+      })
+      .from(claims)
+      .leftJoin(orders, eq(claims.orderId, orders.id))
+      .where(whereClause)
+      .orderBy(...orderByClauses)
+      .limit(pageSize)
+      .offset(offset),
+    db
+      .select({ value: count(claims.id) })
+      .from(claims)
+      .leftJoin(orders, eq(claims.orderId, orders.id))
+      .where(whereClause),
+    db
+      .selectDistinct({ marketplaceId: claims.marketplaceId })
+      .from(claims)
+      .where(and(...baseConditions)),
+  ])
 
   // Fetch first item productName per order (one query, then map)
   const orderIds = claimRows.map((r) => r.orderId).filter((id): id is string => Boolean(id))
@@ -103,7 +181,6 @@ export async function getClaims(
       .from(orderItems)
       .where(inArray(orderItems.orderId, orderIds))
 
-    // Keep only the first product name per order (items are unordered, take first seen)
     for (const row of itemRows) {
       if (!productNameByOrderId.has(row.orderId)) {
         productNameByOrderId.set(row.orderId, row.productName)
@@ -111,12 +188,12 @@ export async function getClaims(
     }
   }
 
-  // Combine results
   const result: ClaimWithOrder[] = claimRows.map((row) => ({
     id: row.id,
     orderId: row.orderId,
     userId: row.userId,
     marketplaceId: row.marketplaceId,
+    marketplaceName: MARKETPLACE_DISPLAY_NAMES[row.marketplaceId] ?? row.marketplaceId,
     marketplaceClaimId: row.marketplaceClaimId,
     claimType: row.claimType as ClaimType,
     claimStatus: row.claimStatus as ClaimStatus,
@@ -127,18 +204,21 @@ export async function getClaims(
     buyerName: row.buyerName,
     recipientName: row.recipientName,
     marketplaceOrderId: row.marketplaceOrderId,
-    productName: row.orderId ? productNameByOrderId.get(row.orderId) ?? null : null,
+    productName:
+      (row.orderId ? productNameByOrderId.get(row.orderId) : null)
+      ?? resolveRawProductName(row.rawData),
   }))
 
-  // Get total count
-  const [countResult] = await db
-    .select({ value: count(claims.id) })
-    .from(claims)
-    .leftJoin(orders, eq(claims.orderId, orders.id))
-    .where(whereClause)
+  const marketplaces = marketplaceRows
+    .map((row) => ({
+      value: row.marketplaceId,
+      label: MARKETPLACE_DISPLAY_NAMES[row.marketplaceId] ?? row.marketplaceId,
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'ko-KR'))
 
   return {
     claims: result,
-    total: countResult?.value ?? 0,
+    total: countRows[0]?.value ?? 0,
+    marketplaces,
   }
 }

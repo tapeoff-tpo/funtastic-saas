@@ -1,4 +1,4 @@
-import { and, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, count, desc, eq, isNull, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { claims, inquiries, marketplaceConnections, orderItems, orders } from '@/lib/db/schema'
 import { MARKETPLACE_DISPLAY_NAMES } from '@/lib/marketplace/collect-options'
@@ -36,6 +36,7 @@ export interface CsInquiryListResult {
 
 export type CsTicketSource = 'claim' | 'inquiry'
 export type CsWorkstream = 'cs' | 'logistics' | 'marketplace'
+export type CsSortMode = 'open_first' | 'latest'
 
 export interface CsFilters {
   source?: CsTicketSource | 'all'
@@ -43,6 +44,7 @@ export interface CsFilters {
   marketplace?: string
   status?: string
   search?: string
+  sort?: CsSortMode
   page?: number
   pageSize?: number
 }
@@ -53,6 +55,8 @@ export interface CsTicket {
   workstream: CsWorkstream
   title: string
   description: string | null
+  answerText: string | null
+  answeredAt: Date | null
   status: string
   statusLabel: string
   type: string
@@ -118,28 +122,26 @@ function marketplaceName(marketplaceId: string) {
   return MARKETPLACE_DISPLAY_NAMES[marketplaceId] ?? marketplaceId
 }
 
-function ticketHaystack(ticket: CsTicket) {
-  return [
-    ticket.title,
-    ticket.description,
-    ticket.marketplaceName,
-    ticket.marketplaceReferenceId,
-    ticket.marketplaceOrderId,
-    ticket.internalNo,
-    ticket.buyerName,
-    ticket.recipientName,
-    ticket.productName,
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase()
+function extractRows<T>(result: unknown): T[] {
+  if (Array.isArray(result)) return result as T[]
+  if (result && typeof result === 'object' && 'rows' in result && Array.isArray((result as { rows: unknown }).rows)) {
+    return (result as { rows: T[] }).rows
+  }
+  return []
 }
 
-function matchesWorkstream(ticket: CsTicket, workstream?: CsWorkstream | 'all') {
-  if (!workstream || workstream === 'all') return true
-  if (workstream === 'logistics') return ticket.needsLogistics
-  if (workstream === 'marketplace') return ticket.needsMarketplaceReply
-  return ticket.workstream === workstream
+function toDate(value: Date | string): Date {
+  return value instanceof Date ? value : new Date(value)
+}
+
+function toNullableDate(value: Date | string | null | undefined): Date | null {
+  if (!value) return null
+  return value instanceof Date ? value : new Date(value)
+}
+
+function toNumber(value: unknown): number {
+  const n = Number(value ?? 0)
+  return Number.isFinite(n) ? n : 0
 }
 
 export async function getCsOverview(userId: string): Promise<CsOverview> {
@@ -243,190 +245,325 @@ export async function getUnansweredInquiries(
   }
 }
 
+type UnifiedTicketDbRow = {
+  id: string
+  source: CsTicketSource
+  workstream: CsWorkstream
+  description: string | null
+  answer_text: string | null
+  answered_at: Date | string | null
+  status: string
+  type: string
+  marketplace_id: string
+  system_marketplace_name: string | null
+  marketplace_reference_id: string
+  order_id: string | null
+  internal_no: string | null
+  marketplace_order_id: string | null
+  buyer_name: string | null
+  recipient_name: string | null
+  product_name: string | null
+  requested_at: Date | string
+  updated_at: Date | string
+  needs_logistics: boolean
+  needs_marketplace_reply: boolean
+  is_open: boolean
+}
+
+type StatsDbRow = {
+  total: number | string
+  open: number | string
+  logistics: number | string
+  marketplace_reply: number | string
+  completed: number | string
+}
+
+type MarketplaceDbRow = {
+  marketplace_id: string
+  system_marketplace_name: string | null
+}
+
+function buildUnifiedTicketsCte(userId: string, sourceFilter?: CsTicketSource | 'all'): SQL {
+  const includeClaims = !sourceFilter || sourceFilter === 'all' || sourceFilter === 'claim'
+  const includeInquiries = !sourceFilter || sourceFilter === 'all' || sourceFilter === 'inquiry'
+
+  const claimSelect = sql`
+    SELECT
+      ${claims.id}::text AS id,
+      'claim'::text AS source,
+      CASE WHEN ${claims.claimType}::text IN ('return', 'exchange') THEN 'logistics' ELSE 'cs' END AS workstream,
+      ${claims.reason} AS description,
+      NULL::text AS answer_text,
+      NULL::timestamptz AS answered_at,
+      ${claims.claimStatus}::text AS status,
+      ${claims.claimType}::text AS type,
+      ${claims.marketplaceId} AS marketplace_id,
+      NULLIF(${marketplaceConnections.metadata}->>'systemMarketplaceName', '') AS system_marketplace_name,
+      ${claims.marketplaceClaimId} AS marketplace_reference_id,
+      ${claims.orderId}::text AS order_id,
+      ${orders.internalNo} AS internal_no,
+      COALESCE(${orders.marketplaceOrderId}, ${claims.rawData}->>'marketplaceOrderId') AS marketplace_order_id,
+      ${orders.buyerName} AS buyer_name,
+      ${orders.recipientName} AS recipient_name,
+      COALESCE(
+        (SELECT ${orderItems.productName} FROM ${orderItems} WHERE ${orderItems.orderId} = ${claims.orderId} LIMIT 1),
+        NULLIF(${claims.rawData}->>'productName', ''),
+        NULLIF(${claims.rawData}->>'productTitle', ''),
+        NULLIF(${claims.rawData}->>'itemTitle', '')
+      ) AS product_name,
+      ${claims.requestedAt} AS requested_at,
+      ${claims.updatedAt} AS updated_at,
+      (${claims.claimType}::text IN ('return', 'exchange')) AS needs_logistics,
+      (${claims.claimStatus}::text IN ('requested', 'processing')) AS needs_marketplace_reply,
+      (${claims.claimStatus}::text NOT IN ('completed', 'rejected', 'withdrawn')) AS is_open
+    FROM ${claims}
+    LEFT JOIN ${orders} ON ${claims.orderId} = ${orders.id}
+    LEFT JOIN ${marketplaceConnections} ON ${marketplaceConnections.id} = ${orders.connectionId}
+    WHERE ${claims.userId} = ${userId}
+      AND ${claims.claimType}::text <> 'cancel'
+  `
+
+  const inquirySelect = sql`
+    SELECT
+      ${inquiries.id}::text AS id,
+      'inquiry'::text AS source,
+      'cs'::text AS workstream,
+      ${inquiries.question} AS description,
+      NULLIF(${inquiries.rawData}->>'answer', '') AS answer_text,
+      ${inquiries.answeredAt} AS answered_at,
+      CASE WHEN ${inquiries.answeredAt} IS NOT NULL THEN 'completed' ELSE 'requested' END AS status,
+      ${inquiries.inquiryType} AS type,
+      ${inquiries.marketplaceId} AS marketplace_id,
+      NULLIF(${marketplaceConnections.metadata}->>'systemMarketplaceName', '') AS system_marketplace_name,
+      ${inquiries.marketplaceInquiryId} AS marketplace_reference_id,
+      ${inquiries.orderId}::text AS order_id,
+      ${orders.internalNo} AS internal_no,
+      COALESCE(${orders.marketplaceOrderId}, ${inquiries.marketplaceOrderId}) AS marketplace_order_id,
+      ${orders.buyerName} AS buyer_name,
+      ${orders.recipientName} AS recipient_name,
+      COALESCE(
+        (SELECT ${orderItems.productName} FROM ${orderItems} WHERE ${orderItems.orderId} = ${inquiries.orderId} LIMIT 1),
+        NULLIF(${inquiries.rawData}->>'productName', ''),
+        NULLIF(${inquiries.rawData}->>'productTitle', ''),
+        NULLIF(${inquiries.rawData}->>'itemTitle', '')
+      ) AS product_name,
+      ${inquiries.requestedAt} AS requested_at,
+      ${inquiries.updatedAt} AS updated_at,
+      false AS needs_logistics,
+      (${inquiries.answeredAt} IS NULL) AS needs_marketplace_reply,
+      (${inquiries.answeredAt} IS NULL) AS is_open
+    FROM ${inquiries}
+    LEFT JOIN ${orders} ON ${inquiries.orderId} = ${orders.id}
+    LEFT JOIN ${marketplaceConnections} ON ${marketplaceConnections.id} = ${orders.connectionId}
+    WHERE ${inquiries.userId} = ${userId}
+  `
+
+  if (includeClaims && includeInquiries) {
+    return sql`${claimSelect} UNION ALL ${inquirySelect}`
+  }
+  if (includeClaims) return claimSelect
+  return inquirySelect
+}
+
+function buildFilterWhereSql(filters: CsFilters): SQL {
+  const conditions: SQL[] = [sql`TRUE`]
+
+  if (filters.workstream && filters.workstream !== 'all') {
+    if (filters.workstream === 'logistics') {
+      conditions.push(sql`t.needs_logistics = true`)
+    } else if (filters.workstream === 'marketplace') {
+      conditions.push(sql`t.needs_marketplace_reply = true`)
+    } else {
+      conditions.push(sql`t.workstream = ${filters.workstream}`)
+    }
+  }
+
+  if (filters.marketplace) {
+    conditions.push(sql`t.marketplace_id = ${filters.marketplace}`)
+  }
+
+  if (filters.status) {
+    if (filters.status === 'open' || filters.status === 'unprocessed') {
+      conditions.push(sql`t.is_open = true`)
+    } else {
+      conditions.push(sql`t.status = ${filters.status}`)
+    }
+  }
+
+  const search = filters.search?.trim()
+  if (search) {
+    const pattern = `%${search}%`
+    const lowerSearch = search.toLowerCase()
+    const matchingMarketIds = Object.entries(MARKETPLACE_DISPLAY_NAMES)
+      .filter(([, label]) => label.toLowerCase().includes(lowerSearch))
+      .map(([id]) => id)
+
+    const marketIdCondition =
+      matchingMarketIds.length > 0
+        ? sql`OR t.marketplace_id IN (${sql.join(matchingMarketIds.map((id) => sql`${id}`), sql`, `)})`
+        : sql``
+
+    conditions.push(sql`(
+      COALESCE(t.description, '') ILIKE ${pattern}
+      OR COALESCE(t.answer_text, '') ILIKE ${pattern}
+      OR COALESCE(t.marketplace_id, '') ILIKE ${pattern}
+      OR COALESCE(t.system_marketplace_name, '') ILIKE ${pattern}
+      OR COALESCE(t.marketplace_reference_id, '') ILIKE ${pattern}
+      OR COALESCE(t.marketplace_order_id, '') ILIKE ${pattern}
+      OR COALESCE(t.internal_no, '') ILIKE ${pattern}
+      OR COALESCE(t.buyer_name, '') ILIKE ${pattern}
+      OR COALESCE(t.recipient_name, '') ILIKE ${pattern}
+      OR COALESCE(t.product_name, '') ILIKE ${pattern}
+      ${marketIdCondition}
+    )`)
+  }
+
+  return sql.join(conditions, sql` AND `)
+}
+
+/**
+ * Queries CS tickets (return/exchange claims + inquiries) with full DB-level filtering,
+ * aggregation, open-first or latest sorting, and offset/limit pagination (no 300-row cap).
+ */
 export async function getCsTickets(
   userId: string,
   filters: CsFilters = {},
 ): Promise<CsTicketResult> {
   const page = Math.max(filters.page ?? 1, 1)
   const pageSize = Math.min(Math.max(filters.pageSize ?? 25, 10), 100)
+  const offset = (page - 1) * pageSize
+  const sortMode: CsSortMode = filters.sort === 'latest' ? 'latest' : 'open_first'
 
-  const claimRows = await db
-    .select({
-      id: claims.id,
-      orderId: claims.orderId,
-      marketplaceId: claims.marketplaceId,
-      marketplaceClaimId: claims.marketplaceClaimId,
-      claimType: claims.claimType,
-      claimStatus: claims.claimStatus,
-      reason: claims.reason,
-      requestedAt: claims.requestedAt,
-      updatedAt: claims.updatedAt,
-      internalNo: orders.internalNo,
-      marketplaceOrderId: sql<string | null>`COALESCE(${orders.marketplaceOrderId}, ${claims.rawData}->>'marketplaceOrderId')`,
-      buyerName: orders.buyerName,
-      recipientName: orders.recipientName,
-    })
-    .from(claims)
-    .leftJoin(orders, eq(claims.orderId, orders.id))
-    .where(eq(claims.userId, userId))
-    .orderBy(desc(claims.requestedAt))
-    .limit(300)
+  const baseCte = buildUnifiedTicketsCte(userId, filters.source)
+  const whereSql = buildFilterWhereSql(filters)
 
-  const inquiryRows = await db
-    .select({
-      id: inquiries.id,
-      orderId: inquiries.orderId,
-      marketplaceId: inquiries.marketplaceId,
-      marketplaceInquiryId: inquiries.marketplaceInquiryId,
-      marketplaceOrderId: inquiries.marketplaceOrderId,
-      inquiryType: inquiries.inquiryType,
-      question: inquiries.question,
-      answeredAt: inquiries.answeredAt,
-      requestedAt: inquiries.requestedAt,
-      updatedAt: inquiries.updatedAt,
-      orderInternalNo: orders.internalNo,
-      orderMarketplaceOrderId: orders.marketplaceOrderId,
-      buyerName: orders.buyerName,
-      recipientName: orders.recipientName,
-    })
-    .from(inquiries)
-    .leftJoin(orders, eq(inquiries.orderId, orders.id))
-    .where(eq(inquiries.userId, userId))
-    .orderBy(desc(inquiries.requestedAt))
-    .limit(300)
+  const orderBySql =
+    sortMode === 'open_first'
+      ? sql`ORDER BY (CASE WHEN t.is_open THEN 0 ELSE 1 END) ASC, t.requested_at DESC, t.updated_at DESC, t.id ASC`
+      : sql`ORDER BY t.requested_at DESC, t.updated_at DESC, t.id ASC`
 
-  const orderIds = Array.from(
-    new Set([
-      ...claimRows.map((row) => row.orderId).filter((id): id is string => Boolean(id)),
-      ...inquiryRows.map((row) => row.orderId).filter((id): id is string => Boolean(id)),
-    ]),
-  )
+  const [statsResult, marketplacesResult, totalResult, pageResult] = await Promise.all([
+    db.execute<StatsDbRow>(sql`
+      WITH unified AS (${baseCte})
+      SELECT
+        COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE is_open)::int AS open,
+        COUNT(*) FILTER (WHERE needs_logistics AND is_open)::int AS logistics,
+        COUNT(*) FILTER (WHERE needs_marketplace_reply)::int AS marketplace_reply,
+        COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
+      FROM unified
+    `),
+    db.execute<MarketplaceDbRow>(sql`
+      WITH unified AS (${baseCte})
+      SELECT
+        marketplace_id,
+        MAX(system_marketplace_name) AS system_marketplace_name
+      FROM unified
+      GROUP BY marketplace_id
+    `),
+    db.execute<{ total: number | string }>(sql`
+      WITH unified AS (${baseCte})
+      SELECT COUNT(*)::int AS total
+      FROM unified t
+      WHERE ${whereSql}
+    `),
+    db.execute<UnifiedTicketDbRow>(sql`
+      WITH unified AS (${baseCte})
+      SELECT t.*
+      FROM unified t
+      WHERE ${whereSql}
+      ${orderBySql}
+      LIMIT ${pageSize}
+      OFFSET ${offset}
+    `),
+  ])
 
-  const productNameByOrderId = new Map<string, string>()
-  const marketplaceNameByOrderId = new Map<string, string>()
-  if (orderIds.length > 0) {
-    const [itemRows, orderNameRows] = await Promise.all([
-      db
-        .select({
-          orderId: orderItems.orderId,
-          productName: orderItems.productName,
-        })
-        .from(orderItems)
-        .where(inArray(orderItems.orderId, orderIds)),
-      db
-        .select({
-          orderId: orders.id,
-          systemMarketplaceName: sql<string | null>`NULLIF(${marketplaceConnections.metadata}->>'systemMarketplaceName', '')`,
-        })
-        .from(orders)
-        .leftJoin(marketplaceConnections, eq(marketplaceConnections.id, orders.connectionId))
-        .where(inArray(orders.id, orderIds)),
-    ])
-
-    for (const row of itemRows) {
-      if (!productNameByOrderId.has(row.orderId)) {
-        productNameByOrderId.set(row.orderId, row.productName)
-      }
-    }
-    for (const row of orderNameRows) {
-      if (row.systemMarketplaceName) marketplaceNameByOrderId.set(row.orderId, row.systemMarketplaceName)
-    }
+  const statsRow = extractRows<StatsDbRow>(statsResult)[0]
+  const stats: CsTicketStats = {
+    total: toNumber(statsRow?.total),
+    open: toNumber(statsRow?.open),
+    logistics: toNumber(statsRow?.logistics),
+    marketplaceReply: toNumber(statsRow?.marketplace_reply),
+    completed: toNumber(statsRow?.completed),
   }
 
-  const claimTickets: CsTicket[] = claimRows.filter((row) => row.claimType !== 'cancel').map((row) => {
-    const type = row.claimType as ClaimType
-    const status = row.claimStatus as ClaimStatus
-    const needsLogistics = type === 'return' || type === 'exchange'
-    const needsMarketplaceReply = status === 'requested' || status === 'processing'
-    return {
-      id: row.id,
-      source: 'claim',
-      workstream: needsLogistics ? 'logistics' : 'cs',
-      title: `${CLAIM_TYPE_LABELS[type] ?? type} 요청`,
-      description: row.reason,
-      status,
-      statusLabel: CLAIM_STATUS_LABELS[status] ?? status,
-      type,
-      typeLabel: CLAIM_TYPE_LABELS[type] ?? type,
-      marketplaceId: row.marketplaceId,
-      marketplaceName: (row.orderId ? marketplaceNameByOrderId.get(row.orderId) : null) ?? marketplaceName(row.marketplaceId),
-      marketplaceReferenceId: row.marketplaceClaimId,
-      orderId: row.orderId,
-      internalNo: row.internalNo,
-      marketplaceOrderId: row.marketplaceOrderId,
-      buyerName: row.buyerName,
-      recipientName: row.recipientName,
-      productName: row.orderId ? productNameByOrderId.get(row.orderId) ?? null : null,
-      requestedAt: row.requestedAt,
-      updatedAt: row.updatedAt,
-      needsLogistics,
-      needsMarketplaceReply,
-    }
-  })
+  const marketplaceRows = extractRows<MarketplaceDbRow>(marketplacesResult)
+  const marketplaces = marketplaceRows
+    .map((row) => ({
+      value: row.marketplace_id,
+      label: row.system_marketplace_name || marketplaceName(row.marketplace_id),
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'ko-KR'))
 
-  const inquiryTickets: CsTicket[] = inquiryRows.map((row) => {
-    const answered = Boolean(row.answeredAt)
-    const orderId = row.orderId
-    const marketplaceOrderId = row.orderMarketplaceOrderId ?? row.marketplaceOrderId
+  const total = toNumber(extractRows<{ total: number | string }>(totalResult)[0]?.total)
+  const ticketRows = extractRows<UnifiedTicketDbRow>(pageResult)
+
+  const tickets: CsTicket[] = ticketRows.map((row) => {
+    const resolvedMarketplaceName = row.system_marketplace_name || marketplaceName(row.marketplace_id)
+    if (row.source === 'claim') {
+      const type = row.type as ClaimType
+      const status = row.status as ClaimStatus
+      return {
+        id: row.id,
+        source: 'claim',
+        workstream: row.workstream,
+        title: `${CLAIM_TYPE_LABELS[type] ?? type} 요청`,
+        description: row.description,
+        answerText: null,
+        answeredAt: null,
+        status,
+        statusLabel: CLAIM_STATUS_LABELS[status] ?? status,
+        type,
+        typeLabel: CLAIM_TYPE_LABELS[type] ?? type,
+        marketplaceId: row.marketplace_id,
+        marketplaceName: resolvedMarketplaceName,
+        marketplaceReferenceId: row.marketplace_reference_id,
+        orderId: row.order_id,
+        internalNo: row.internal_no,
+        marketplaceOrderId: row.marketplace_order_id,
+        buyerName: row.buyer_name,
+        recipientName: row.recipient_name,
+        productName: row.product_name,
+        requestedAt: toDate(row.requested_at),
+        updatedAt: toDate(row.updated_at),
+        needsLogistics: Boolean(row.needs_logistics),
+        needsMarketplaceReply: Boolean(row.needs_marketplace_reply),
+      }
+    }
+
+    const answered = row.status === 'completed'
     return {
       id: row.id,
       source: 'inquiry',
       workstream: 'cs',
-      title: INQUIRY_TYPE_LABELS[row.inquiryType] ?? row.inquiryType,
-      description: row.question,
-      status: answered ? 'completed' : 'requested',
+      title: INQUIRY_TYPE_LABELS[row.type] ?? row.type,
+      description: row.description,
+      answerText: row.answer_text,
+      answeredAt: toNullableDate(row.answered_at),
+      status: row.status,
       statusLabel: answered ? '답변완료' : '미답변',
-      type: row.inquiryType,
-      typeLabel: INQUIRY_TYPE_LABELS[row.inquiryType] ?? row.inquiryType,
-      marketplaceId: row.marketplaceId,
-      marketplaceName: (orderId ? marketplaceNameByOrderId.get(orderId) : null) ?? marketplaceName(row.marketplaceId),
-      marketplaceReferenceId: row.marketplaceInquiryId,
-      orderId,
-      internalNo: row.orderInternalNo,
-      marketplaceOrderId,
-      buyerName: row.buyerName,
-      recipientName: row.recipientName,
-      productName: orderId ? productNameByOrderId.get(orderId) ?? null : null,
-      requestedAt: row.requestedAt,
-      updatedAt: row.updatedAt,
+      type: row.type,
+      typeLabel: INQUIRY_TYPE_LABELS[row.type] ?? row.type,
+      marketplaceId: row.marketplace_id,
+      marketplaceName: resolvedMarketplaceName,
+      marketplaceReferenceId: row.marketplace_reference_id,
+      orderId: row.order_id,
+      internalNo: row.internal_no,
+      marketplaceOrderId: row.marketplace_order_id,
+      buyerName: row.buyer_name,
+      recipientName: row.recipient_name,
+      productName: row.product_name,
+      requestedAt: toDate(row.requested_at),
+      updatedAt: toDate(row.updated_at),
       needsLogistics: false,
       needsMarketplaceReply: !answered,
     }
   })
 
-  const allTickets = [...claimTickets, ...inquiryTickets].sort(
-    (a, b) => b.requestedAt.getTime() - a.requestedAt.getTime(),
-  )
-
-  const stats: CsTicketStats = {
-    total: allTickets.length,
-    open: allTickets.filter((ticket) => !['completed', 'rejected', 'withdrawn'].includes(ticket.status)).length,
-    logistics: allTickets.filter((ticket) => ticket.needsLogistics && !['completed', 'rejected', 'withdrawn'].includes(ticket.status)).length,
-    marketplaceReply: allTickets.filter((ticket) => ticket.needsMarketplaceReply).length,
-    completed: allTickets.filter((ticket) => ticket.status === 'completed').length,
-  }
-
-  const search = filters.search?.trim().toLowerCase()
-  const filtered = allTickets.filter((ticket) => {
-    if (filters.source && filters.source !== 'all' && ticket.source !== filters.source) return false
-    if (!matchesWorkstream(ticket, filters.workstream)) return false
-    if (filters.marketplace && ticket.marketplaceId !== filters.marketplace) return false
-    if (filters.status && ticket.status !== filters.status) return false
-    if (search && !ticketHaystack(ticket).includes(search)) return false
-    return true
-  })
-
-  const marketplaces = Array.from(
-    new Map(allTickets.map((ticket) => [ticket.marketplaceId, ticket.marketplaceName])),
-    ([value, label]) => ({ value, label }),
-  ).sort((a, b) => a.label.localeCompare(b.label, 'ko-KR'))
-
-  const offset = (page - 1) * pageSize
-
   return {
-    tickets: filtered.slice(offset, offset + pageSize),
+    tickets,
     stats,
-    total: filtered.length,
+    total,
     marketplaces,
   }
 }

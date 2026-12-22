@@ -41,6 +41,14 @@ describe('menu authorization policy', () => {
     }
     expect(canAccessApi({ superAdmin: false, allowedMenus: ['/orders'] }, '/api/cs/manual', 'POST')).toBe(false)
   })
+  it('allows bot ingest API only for editable import/CS/claims menus', () => {
+    for (const menu of ['/orders/import', '/orders/claims', '/cs/inquiries', '/cs']) {
+      expect(canAccessApi({ superAdmin: false, allowedMenus: [menu] }, '/api/bot/ingest', 'POST')).toBe(true)
+      expect(canAccessApi({ superAdmin: false, allowedMenus: [menu], readOnlyMenus: [menu] }, '/api/bot/ingest', 'POST')).toBe(false)
+      expect(canAccessApi({ superAdmin: false, allowedMenus: [menu], readOnlyMenus: [menu] }, '/api/bot/ingest', 'GET')).toBe(true)
+    }
+    expect(canAccessApi({ superAdmin: false, allowedMenus: ['/purchasing/orders'] }, '/api/bot/ingest', 'POST')).toBe(false)
+  })
   it('preserves existing admin business access and reserves account administration for super admins', () => {
     expect(MENU_PATHS.every((path) => canAccessPage({ superAdmin: false, allowedMenus: null }, path))).toBe(true)
     expect(canAccessPage({ superAdmin: false, allowedMenus: null }, '/admin/accounts')).toBe(false)

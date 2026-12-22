@@ -41,6 +41,16 @@ describe('menu authorization policy', () => {
     }
     expect(canAccessApi({ superAdmin: false, allowedMenus: ['/orders'] }, '/api/cs/manual', 'POST')).toBe(false)
   })
+  it('allows Naver safe import only for editable import/claims/inquiries menus', () => {
+    for (const menu of ['/orders/import', '/orders/claims', '/cs/inquiries']) {
+      expect(canAccessApi({ superAdmin: false, allowedMenus: [menu] }, '/api/orders/naver-safe-import', 'POST')).toBe(true)
+      expect(
+        canAccessApi({ superAdmin: false, allowedMenus: [menu], readOnlyMenus: [menu] }, '/api/orders/naver-safe-import', 'POST'),
+      ).toBe(false)
+    }
+    expect(canAccessApi({ superAdmin: false, allowedMenus: ['/orders'] }, '/api/orders/naver-safe-import', 'POST')).toBe(false)
+    expect(canAccessApi({ superAdmin: false, allowedMenus: ['/dashboard'] }, '/api/orders/naver-safe-import', 'POST')).toBe(false)
+  })
   it('preserves existing admin business access and reserves account administration for super admins', () => {
     expect(MENU_PATHS.every((path) => canAccessPage({ superAdmin: false, allowedMenus: null }, path))).toBe(true)
     expect(canAccessPage({ superAdmin: false, allowedMenus: null }, '/admin/accounts')).toBe(false)

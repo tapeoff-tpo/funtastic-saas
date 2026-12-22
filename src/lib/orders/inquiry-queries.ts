@@ -82,7 +82,8 @@ export async function upsertInquiries(
           eq(inquiries.userId, userId),
           eq(inquiries.marketplaceId, marketplaceId),
           eq(inquiries.marketplaceInquiryId, item.marketplaceInquiryId),
-          sql`coalesce(${inquiries.rawData}->>'source', '') <> 'manual'`,
+          sql`coalesce(${inquiries.rawData}->>'source', '') NOT IN ('manual', 'naver-safe-import')`,
+          sql`coalesce(${inquiries.rawData}->>'naverSafeProtected', 'false') <> 'true'`,
         ),
       )
       .returning({ id: inquiries.id })

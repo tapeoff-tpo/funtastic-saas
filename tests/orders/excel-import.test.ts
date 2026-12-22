@@ -186,4 +186,162 @@ describe('parseOrderExcel', () => {
       deliveryMessage: '현관앞에 놓아주세요~ 감사합니다.',
     })
   })
+
+  it('auto-detects and parses Sabangnet 2-row order confirmation exports across multiple marketplaces', async () => {
+    const workbook = new ExcelJS.Workbook()
+    const sheet = workbook.addWorksheet('주문서확정관리_다운로드')
+    sheet.addRow([' 주문관리 > 주문서확정관리 > 다운로드'])
+    sheet.addRow([
+      'No',
+      '쇼핑몰\n쇼핑몰ID',
+      '수집일시\n[입력일시]',
+      '쇼핑몰 주문번호\n사방넷 주문번호',
+      '주문자\n수취인',
+      '쇼핑몰 수집 데이터',
+      '',
+      '',
+      '사방넷 확정 데이터',
+      '',
+      '',
+      '확정여부\n매입처',
+      '브랜드',
+      '쇼핑몰공급가',
+      '원가',
+      '원가2',
+      '상품약어',
+      '옵션별칭',
+    ])
+    sheet.addRow([
+      null,
+      null,
+      null,
+      null,
+      null,
+      '쇼핑몰상품코드\n매핑문자열',
+      '상품명\n옵   션',
+      '수량\n주문금액',
+      '품번코드-\n단품코드\n(SKU코드)',
+      '상품명\n옵   션',
+      '수량\n주문금액',
+    ])
+    // Item 1 (2 rows)
+    sheet.addRow([
+      1,
+      '펀타스틱 B2B',
+      '2026-12-18 08:26   ',
+      'ORD-20261218-0001',
+      '구매자A',
+      '826',
+      '시그올 스텐 토스트렉',
+      2,
+      '110317-',
+      '시그올 스텐 토스트렉(송신용)',
+      2,
+      '',
+      '펀타스틱',
+    ])
+    sheet.addRow([
+      null,
+      'admin(5016652)',
+      null,
+      '2152727401',
+      '수취인A',
+      '',
+      '플레이트 세트',
+      '24,000',
+      '●●●●',
+      '',
+      '24,000',
+      '',
+    ])
+    // Item 2 (same order, different option)
+    sheet.addRow([
+      2,
+      '펀타스틱 B2B',
+      '2026-12-18 08:26   ',
+      'ORD-20261218-0001',
+      '구매자A',
+      '530',
+      '테스트 단품',
+      3,
+      '102200-',
+      '테스트 단품',
+      3,
+      '',
+      '펀타스틱',
+    ])
+    sheet.addRow([
+      null,
+      'admin(5016652)',
+      null,
+      '2152727402',
+      '수취인A',
+      '',
+      '9*100',
+      '15,000',
+      '●●●●',
+      '',
+      '15,000',
+      '',
+    ])
+    // Item 3 (different marketplace with parenthetical suffix)
+    sheet.addRow([
+      3,
+      '현대홈쇼핑(3)',
+      '2026-12-18 08:22',
+      'HM-9991',
+      '구매자B',
+      '123456',
+      '홈쇼핑 상품',
+      1,
+      '●●●●●●-',
+      '',
+      1,
+    ])
+    sheet.addRow([
+      null,
+      'hsian(5004856)',
+      null,
+      '2152727403',
+      '수취인B',
+      '',
+      '기본',
+      '9,900',
+      '●●●●',
+      '',
+      '9,900',
+    ])
+
+    const buffer = await workbook.xlsx.writeBuffer()
+    const result = await parseOrderExcel(buffer)
+
+    expect(result.detectedFormat).toBe('sabangnet-order-confirmation')
+    expect(result.errors).toEqual([])
+    expect(result.rows).toHaveLength(3)
+    expect(result.rows[0]).toMatchObject({
+      marketplaceId: 'funtastic-b2b',
+      marketplaceName: '펀타스틱 B2B',
+      orderNumber: 'ORD-20261218-0001',
+      sabangnetOrderNumber: '2152727401',
+      marketplaceItemId: '826',
+      productName: '시그올 스텐 토스트렉',
+      optionText: '플레이트 세트',
+      quantity: 2,
+      totalAmount: 24000,
+      sabangnetProductCode: '110317',
+      importFormat: 'sabangnet-order-confirmation',
+    })
+    // Masked Sabangnet SKU must never leak into order_items.sku
+    expect(result.rows[0].sku).toBeUndefined()
+    expect(result.rows[2]).toMatchObject({
+      marketplaceId: 'hyundai-hmall',
+      orderNumber: 'HM-9991',
+      sabangnetProductCode: undefined,
+    })
+
+    // Ensure normalizeImportedOrderItem preserves marketplaceItemId for funtastic-b2b
+    const normalized = normalizeImportedOrderItem(result.rows[0], 'funtastic-b2b')
+    expect(normalized.marketplaceItemId).toBe('826')
+    expect(normalized.sku).toBeUndefined()
+  })
 })

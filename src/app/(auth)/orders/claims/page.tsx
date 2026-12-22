@@ -1,4 +1,8 @@
 import { createClient } from '@/lib/auth/server'
+import { getUserMenuAccess } from '@/lib/auth/menu-access'
+import { canEditMenu } from '@/lib/auth/menu-permissions'
+import { isManualCsRegistrationPaused } from '@/lib/cs/manual-registration-config'
+import { ManualRegistration } from '@/components/cs/manual-registration'
 import { redirect } from 'next/navigation'
 import Link from 'next/link'
 import { getClaims } from '@/lib/orders/claims-queries'
@@ -45,6 +49,8 @@ export default async function ClaimsPage({
   const claimStatus = (params.claimStatus as ClaimStatus | undefined) ?? undefined
   const page = params.page ? Number(params.page) : 1
   const workspaceUserId = await getWorkspaceUserId(user.id)
+  const access = await getUserMenuAccess(user.id)
+  const showManualRegistration = !isManualCsRegistrationPaused() && canEditMenu(access, '/orders/claims')
 
   const { claims, total } = await getClaims(workspaceUserId, {
     claimType: claimType || undefined,
@@ -73,6 +79,8 @@ export default async function ClaimsPage({
           전체 {total.toLocaleString('ko-KR')}건의 클레임
         </p>
       </div>
+
+      {showManualRegistration && <ManualRegistration source="claim" defaultType={claimType} />}
 
       {/* Claim type filter */}
       <div className="flex gap-2 border-b">

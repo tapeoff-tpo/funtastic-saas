@@ -42,7 +42,8 @@ export async function upsertInquiries(
       orderId = match?.id ?? null
     }
 
-    const result = await db
+    // The unique index arbitrates concurrent collectors without relying on clock precision.
+    const created = await db
       .insert(inquiries)
       .values({
         userId,
@@ -56,30 +57,36 @@ export async function upsertInquiries(
         requestedAt: item.requestedAt,
         rawData: item.rawData,
       })
-      .onConflictDoUpdate({
+      .onConflictDoNothing({
         target: [
           inquiries.userId,
           inquiries.marketplaceId,
           inquiries.marketplaceInquiryId,
         ],
-        set: {
-          answeredAt: item.answeredAt ?? null,
-          rawData: item.rawData,
-          updatedAt: sql`NOW()`,
-        },
       })
-      .returning({
-        id: inquiries.id,
-        createdAt: inquiries.createdAt,
-        updatedAt: inquiries.updatedAt,
-      })
-
-    const row = result[0]
-    if (row && row.createdAt.getTime() === row.updatedAt.getTime()) {
+      .returning({ id: inquiries.id })
+    if (created.length) {
       inserted++
-    } else {
-      updated++
+      continue
     }
+
+    const refreshed = await db
+      .update(inquiries)
+      .set({
+        answeredAt: item.answeredAt ?? null,
+        rawData: item.rawData,
+        updatedAt: sql`NOW()`,
+      })
+      .where(
+        and(
+          eq(inquiries.userId, userId),
+          eq(inquiries.marketplaceId, marketplaceId),
+          eq(inquiries.marketplaceInquiryId, item.marketplaceInquiryId),
+          sql`coalesce(${inquiries.rawData}->>'source', '') <> 'manual'`,
+        ),
+      )
+      .returning({ id: inquiries.id })
+    if (refreshed.length) updated++
   }
 
   return { inserted, updated }

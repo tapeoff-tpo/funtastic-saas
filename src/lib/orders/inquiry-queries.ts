@@ -74,7 +74,7 @@ export async function upsertInquiries(
       .update(inquiries)
       .set({
         answeredAt: item.answeredAt ?? null,
-        rawData: item.rawData,
+        rawData: sql`CASE WHEN COALESCE(${inquiries.rawData}, '{}'::jsonb) ? '_csDraft' THEN ${JSON.stringify(item.rawData)}::jsonb || jsonb_build_object('_csDraft', ${inquiries.rawData}->'_csDraft') ELSE ${JSON.stringify(item.rawData)}::jsonb END`,
         updatedAt: sql`NOW()`,
       })
       .where(

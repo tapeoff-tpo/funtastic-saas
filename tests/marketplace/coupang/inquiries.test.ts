@@ -46,7 +46,7 @@ describe('Coupang getInquiries', () => {
     const adapter = new CoupangAdapter({
       access_key: 'k',
       secret_key: 's',
-      vendor_id: 'V123',
+      vendor_id: 'A12345678',
     })
     const inquiries: NormalizedInquiry[] = await adapter.getInquiries(
       new Date('2026-04-19'),
@@ -69,7 +69,7 @@ describe('Coupang getInquiries', () => {
     const adapter = new CoupangAdapter({
       access_key: 'k',
       secret_key: 's',
-      vendor_id: 'V123',
+      vendor_id: 'A12345678',
     })
 
     const inquiries = await adapter.getInquiries(new Date('2026-04-19'))
@@ -83,7 +83,7 @@ describe('Coupang getInquiries', () => {
     const adapter = new CoupangAdapter({
       access_key: 'k',
       secret_key: 's',
-      vendor_id: 'V123',
+      vendor_id: 'A12345678',
     })
 
     const inquiries = await adapter.getInquiries(new Date('2026-04-19'))
@@ -106,7 +106,7 @@ describe('Coupang getInquiries', () => {
     const adapter = new CoupangAdapter({
       access_key: 'k',
       secret_key: 's',
-      vendor_id: 'V123',
+      vendor_id: 'A12345678',
     })
 
     const inquiries = await adapter.getInquiries(new Date('2026-04-19'))

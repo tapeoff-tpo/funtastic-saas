@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { CsCollectPanel } from '@/components/cs/cs-collect-panel'
 import { redirect } from 'next/navigation'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
@@ -45,6 +46,15 @@ export async function CsClaimPage({
             전체 클레임
           </Link>
         </div>
+      </div>
+
+      <div className="rounded border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950">
+        판매처 수집 → 사스 접수 → 물류 및 담당자 확인 → 해당 몰에서 처리 → 몰 결과 확인.
+        표의 상태는 사스 내부 상태이며 몰의 처리 결과를 증명하지 않습니다. 몰 처리 및 결과 자동 확인은 미구현입니다.
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <CsCollectPanel buttonLabel="API 클레임 수집" runningLabel="API 수집 중..." scope="claims" method="api" lookbackDays={7} compact />
+        <CsCollectPanel buttonLabel="RPA 클레임 수집" runningLabel="RPA 수집 중..." scope="claims" method="rpa" lookbackDays={7} compact />
       </div>
 
       <ClaimsTable claims={claims} total={total} page={page} pageSize={50} />

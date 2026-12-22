@@ -72,6 +72,7 @@ interface ShippingActionsProps {
   showMappingAction?: boolean
   showAllMappingsAction?: boolean
   showConfirmMappedAction?: boolean
+  showSplitSetsAction?: boolean
 }
 
 /** Download a file by fetching — allows catching errors from the server */
@@ -268,6 +269,7 @@ export function ShippingActions({
   showMappingAction = false,
   showAllMappingsAction = false,
   showConfirmMappedAction = false,
+  showSplitSetsAction = !showAllMappingsAction,
 }: ShippingActionsProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -883,14 +885,18 @@ export function ShippingActions({
   }
 
   const handleApplyExistingMappings = async () => {
-    if (ordersForMapping.length === 0) {
+    const orderIds = Array.from(new Set(
+      hasSelection
+        ? (selectedOrders.length > 0 ? selectedOrders.map((order) => order.id) : selectedOrderIds)
+        : ordersForMapping.map((order) => order.id),
+    ))
+    if (orderIds.length === 0) {
       toast.info('매핑할 주문이 없습니다.')
       return
     }
 
     setApplyingMappings(true)
     try {
-      const orderIds = Array.from(new Set(ordersForMapping.map((order) => order.id)))
       const res = await fetch('/api/orders/apply-mappings', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -1163,26 +1169,33 @@ export function ShippingActions({
       <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/30 p-2">
         {showMapping && (
           <>
-            <button
-              type="button"
-              onClick={() => void handleApplyExistingMappings()}
-              disabled={applyingMappings || ordersForMapping.length === 0}
-              className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
-              title={hasSelection ? '선택한 주문을 매핑완료 또는 재매핑 처리' : '현재 페이지 주문을 매핑완료 또는 재매핑 처리'}
-            >
-              {applyingMappings
-                ? '매핑 중...'
-                : `매핑${ordersForMapping.length > 0 ? ` (${ordersForMapping.length})` : ''}`}
-            </button>
-            {showAllMappingsAction && (
+            {showAllMappingsAction ? (
               <button
                 type="button"
-                onClick={() => void handleApplyAllUnmappedMappings()}
+                onClick={() => void (hasSelection ? handleApplyExistingMappings() : handleApplyAllUnmappedMappings())}
                 disabled={applyingMappings}
-                className="rounded-md border border-emerald-300 bg-white px-3 py-1.5 text-sm font-medium text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
-                title="신규 탭의 미매핑 주문 전체에 저장된 매핑을 적용합니다"
+                className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                title={hasSelection ? '선택한 주문을 매핑완료 또는 재매핑 처리' : '신규 탭의 미매핑 주문 전체에 저장된 매핑을 적용합니다'}
               >
-                {allMappingProgress == null ? '전체 매핑' : `전체 매핑 ${allMappingProgress.toLocaleString('ko-KR')}건`}
+                {applyingMappings
+                  ? (allMappingProgress != null
+                    ? `전체상품 매핑 중... (${allMappingProgress.toLocaleString('ko-KR')}건)`
+                    : '매핑 중...')
+                  : hasSelection
+                    ? `선택상품 매핑 (${selectedOrderIds.length}개)`
+                    : '전체상품 매핑하기'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleApplyExistingMappings()}
+                disabled={applyingMappings || ordersForMapping.length === 0}
+                className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                title={hasSelection ? '선택한 주문을 매핑완료 또는 재매핑 처리' : '현재 페이지 주문을 매핑완료 또는 재매핑 처리'}
+              >
+                {applyingMappings
+                  ? '매핑 중...'
+                  : `매핑${ordersForMapping.length > 0 ? ` (${ordersForMapping.length})` : ''}`}
               </button>
             )}
             {showConfirmMappedAction && (
@@ -1226,15 +1239,17 @@ export function ShippingActions({
                 ? '매핑해제 중...'
                 : `매핑해제${selectedMappableOrders.length > 0 ? ` (${selectedMappableOrders.length})` : ''}`}
             </button>
-            <button
-              type="button"
-              onClick={() => void handleSplitSetOrders()}
-              disabled={splittingSets || existingMappedOrders.length === 0}
-              className="rounded-md border border-sky-200 bg-white px-3 py-1.5 text-sm font-medium text-sky-700 hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50"
-              title={hasSelection ? '선택한 매핑완료 주문 중 세트 구성품을 주문 줄로 분리' : '현재 페이지의 매핑완료 주문 중 세트 구성품을 주문 줄로 분리'}
-            >
-              {splittingSets ? '분리 중...' : '세트분리'}
-            </button>
+            {showSplitSetsAction && (
+              <button
+                type="button"
+                onClick={() => void handleSplitSetOrders()}
+                disabled={splittingSets || existingMappedOrders.length === 0}
+                className="rounded-md border border-sky-200 bg-white px-3 py-1.5 text-sm font-medium text-sky-700 hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50"
+                title={hasSelection ? '선택한 매핑완료 주문 중 세트 구성품을 주문 줄로 분리' : '현재 페이지의 매핑완료 주문 중 세트 구성품을 주문 줄로 분리'}
+              >
+                {splittingSets ? '분리 중...' : '세트분리'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void handleConfirmMappedOrders()}

@@ -28,6 +28,7 @@ interface DataTableProps {
   showMappingAction?: boolean
   showAllMappingsAction?: boolean
   showConfirmMappedAction?: boolean
+  showSplitSetsAction?: boolean
   showMappingColumn?: boolean
   showScanColumn?: boolean
   canUnlockOrderSnapshots?: boolean
@@ -43,6 +44,7 @@ export function DataTable({
   showMappingAction = false,
   showAllMappingsAction = false,
   showConfirmMappedAction = false,
+  showSplitSetsAction = false,
   showMappingColumn: showMappingColumnProp = false,
   showScanColumn = false,
   canUnlockOrderSnapshots = false,
@@ -157,6 +159,7 @@ export function DataTable({
             showMappingAction={showMappingAction}
             showAllMappingsAction={showAllMappingsAction}
             showConfirmMappedAction={showConfirmMappedAction}
+            showSplitSetsAction={showSplitSetsAction}
           />
         </div>
         <div className="min-w-0">

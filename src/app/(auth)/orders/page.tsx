@@ -318,6 +318,7 @@ export default async function OrdersPage({
           showMappingAction={isNewTab || isMappingDoneTab}
           showAllMappingsAction={isNewTab}
           showConfirmMappedAction={isMappingDoneTab}
+          showSplitSetsAction={isMappingDoneTab}
           showMappingColumn={isNewTab || isMappingDoneTab || isConfirmedTab}
           showScanColumn={isScanFilterTab}
           canUnlockOrderSnapshots={profile?.role === 'super_admin'}

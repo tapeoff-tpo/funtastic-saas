@@ -183,6 +183,7 @@ export async function POST(request: NextRequest) {
     let insertedItems = 0
     let skipped = 0
     let skippedItems = 0
+    const insertedOrderIds: string[] = []
     const importErrors: Array<{ row: number; message: string }> = []
 
     const buildBaseRawData = (
@@ -297,6 +298,7 @@ export async function POST(request: NextRequest) {
           })
 
           await tx.insert(orderItems).values(orderItemValue(newOrder.id, first))
+          insertedOrderIds.push(newOrder.id)
 
           for (let index = 1; index < normalizedItems.length; index += 1) {
             const item = normalizedItems[index]
@@ -330,6 +332,7 @@ export async function POST(request: NextRequest) {
               .returning({ id: orders.id })
 
             await tx.insert(orderItems).values(orderItemValue(copy.id, item))
+            insertedOrderIds.push(copy.id)
           }
 
           inserted++
@@ -353,6 +356,7 @@ export async function POST(request: NextRequest) {
       detectedFormat: parseResult.detectedFormat ?? null,
       inserted,
       insertedItems,
+      insertedOrderIds,
       skipped,
       skippedItems,
       errors: [...parseResult.errors, ...importErrors],

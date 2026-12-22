@@ -2,7 +2,6 @@
 
 import { useState, useRef, useTransition, useMemo, useCallback, useEffect } from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
 import { useCollectPoll, type JobLogResult } from '@/lib/hooks/use-collect-poll'
 import { StatusBadge } from './status-badge'
 import { SyncedScrollContainer } from '@/components/ui/synced-scroll'
@@ -1043,7 +1042,6 @@ function ExcelUploadButton({
   disabled: boolean
   template: ExcelImportTemplateView | null
 }) {
-  const router = useRouter()
   const inputRef = useRef<HTMLInputElement>(null)
   const [uploading, setUploading] = useState(false)
   const [result, setResult] = useState<{ inserted: number; skipped: number } | null>(null)
@@ -1072,9 +1070,6 @@ function ExcelUploadButton({
           setError(firstError?.message ?? data.error ?? '업로드 실패')
         }
         setResult({ inserted: data.inserted ?? 0, skipped: data.skipped ?? 0 })
-        if ((data.inserted ?? 0) > 0) {
-          setTimeout(() => router.push('/orders?status=new'), 1500)
-        }
         setTimeout(() => setResult(null), 5000)
       }
     } catch {
@@ -1603,6 +1598,7 @@ interface OrderConfirmationPreviewResponse {
   skippedItems?: number
   inserted?: number
   insertedItems?: number
+  insertedOrderIds?: string[]
   skipped?: number
   mappingSummary?: {
     mappedItems: number
@@ -1861,7 +1857,7 @@ function OrderConfirmationExcelUpload() {
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t bg-muted/20 px-5 py-3">
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t bg-muted/20 px-5 py-3">
               <button
                 type="button"
                 onClick={closeModal}

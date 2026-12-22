@@ -273,7 +273,7 @@ function collapseRepeatedOptionText(value: string): string {
   return value
 }
 
-function optionTextEquals(left: string | null | undefined, right: string | null | undefined): boolean {
+export function optionTextEquals(left: string | null | undefined, right: string | null | undefined): boolean {
   return collapseRepeatedOptionText(normalizeMappingOptionText(left))
     === collapseRepeatedOptionText(normalizeMappingOptionText(right))
 }

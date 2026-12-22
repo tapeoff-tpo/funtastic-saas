@@ -70,3 +70,70 @@ export function hasExpiredManagedLoginSession(
 ): boolean {
   return (mode === 'week' || mode === 'session') && proof !== '1'
 }
+
+type RequestHeaderLookup = {
+  get(name: string): string | null | undefined
+}
+
+function isLoopbackHost(rawHost: string | null | undefined): boolean {
+  if (!rawHost) return false
+  const firstHost = rawHost.split(',')[0]?.trim().toLowerCase() ?? ''
+  if (!firstHost) return false
+  if (firstHost.startsWith('[')) {
+    const bracketEnd = firstHost.indexOf(']')
+    const ipv6Host = bracketEnd >= 0 ? firstHost.slice(0, bracketEnd + 1) : firstHost
+    return ipv6Host === '[::1]'
+  }
+  const hostname = firstHost.split(':')[0]
+  return hostname === 'localhost' || hostname === '127.0.0.1'
+}
+
+function parseUrlOrigin(rawUrl: string | null | undefined): {
+  protocol: string
+  host: string
+} | null {
+  if (!rawUrl) return null
+  try {
+    const parsed = new URL(rawUrl)
+    return { protocol: parsed.protocol.toLowerCase(), host: parsed.host }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Production always defaults to `Secure` session cookies.
+ * Only relax `Secure` to `false` for plain-HTTP requests served strictly on
+ * a loopback host (`localhost`, `127.0.0.1`, `[::1]`) so Safari and strict HTTP
+ * clients can complete local `next start` preview logins without weakening
+ * HTTPS production deployments.
+ */
+export function shouldUseSecureSessionCookie(
+  requestHeaders?: RequestHeaderLookup | null,
+  nodeEnv: string | undefined = process.env.NODE_ENV,
+): boolean {
+  if (nodeEnv !== 'production') return false
+  if (!requestHeaders) return true
+
+  const forwardedProto = requestHeaders.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase()
+  if (forwardedProto === 'https') return true
+
+  const hostHeader = requestHeaders.get('x-forwarded-host') || requestHeaders.get('host')
+  if (!isLoopbackHost(hostHeader)) return true
+
+  const origin = parseUrlOrigin(requestHeaders.get('origin'))
+  if (origin) {
+    if (origin.protocol === 'https:') return true
+    if (origin.protocol === 'http:' && isLoopbackHost(origin.host)) return false
+    return true
+  }
+
+  const referer = parseUrlOrigin(requestHeaders.get('referer'))
+  if (referer) {
+    if (referer.protocol === 'https:') return true
+    if (referer.protocol === 'http:' && isLoopbackHost(referer.host)) return false
+    return true
+  }
+
+  return !(forwardedProto === 'http' || !forwardedProto)
+}

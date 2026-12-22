@@ -685,7 +685,7 @@ export async function collectOrdersForConnection(params: {
         : { ...order, items }
       const orderKey = `${order.marketplaceId}:${order.marketplaceOrderId}`
       const isExistingOrder = existingOrderMatches.upsertKeys.has(orderKey)
-      const { upsertedOrder, splitCopyIds } = await saveOrderWithSplitRows({
+      const { upsertedOrder, splitCopyIds, skipped } = await saveOrderWithSplitRows({
         order,
         orderForSave,
         items,
@@ -693,6 +693,9 @@ export async function collectOrdersForConnection(params: {
         userId,
         marketplaceId,
       })
+      if (skipped || !upsertedOrder) {
+        continue
+      }
       ordersCollected++
       if (isExistingOrder) {
         ordersUpdated++
@@ -880,7 +883,7 @@ export async function saveNormalizedOrdersForConnection(params: {
       continue
     }
 
-    await saveOrderWithSplitRows({
+    const { skipped } = await saveOrderWithSplitRows({
       order,
       orderForSave,
       items,
@@ -888,6 +891,10 @@ export async function saveNormalizedOrdersForConnection(params: {
       userId,
       marketplaceId,
     })
+    if (skipped) {
+      ordersSkipped++
+      continue
+    }
     ordersCollected++
   }
 
@@ -951,7 +958,7 @@ export async function findExistingOrderMatches(
     const orderKey = `${order.marketplaceId}:${order.marketplaceOrderId}`
 
     if (exact) {
-      if (isProtectedExcelCollectedOrder(exact)) {
+      if (isProtectedExcelCollectedOrder(exact) || isProtectedNaverSafeOrder(exact)) {
         skipKeys.add(orderKey)
         continue
       }
@@ -985,6 +992,18 @@ function rawText(rawData: unknown, key: string): string {
   if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return ''
   const value = (rawData as Record<string, unknown>)[key]
   return typeof value === 'string' ? value.trim().toLowerCase() : ''
+}
+
+function isProtectedNaverSafeOrder(order: { rawData: unknown }): boolean {
+  if (!order.rawData || typeof order.rawData !== 'object' || Array.isArray(order.rawData)) {
+    return false
+  }
+  const record = order.rawData as Record<string, unknown>
+  return (
+    rawText(record, 'source') === 'naver-safe-import'
+    || record.naverSafeProtected === true
+    || rawText(record, 'naverSafeProtected') === 'true'
+  )
 }
 
 function isProtectedExcelCollectedOrder(order: {
@@ -1024,8 +1043,9 @@ async function saveOrderWithSplitRows(params: {
   userId: string
   marketplaceId: string
 }): Promise<{
-  upsertedOrder: { id: string; status: string; collectedAt: Date | null }
+  upsertedOrder: { id: string; status: string; collectedAt: Date | null } | null
   splitCopyIds: string[]
+  skipped: boolean
 }> {
   const {
     order,
@@ -1035,14 +1055,15 @@ async function saveOrderWithSplitRows(params: {
     userId,
     marketplaceId,
   } = params
-  const lockKey = ['order-collect', userId, order.marketplaceId, order.marketplaceOrderId].join(':')
+  // Global key lock shared with non-destructive importers (matches orders_marketplace_unique scope).
+  const lockKey = ['orders', order.marketplaceId, order.marketplaceOrderId].join(':')
 
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`)
 
     const [upsertedOrder] = await upsertOrder(tx, orderForSave, connectionId, userId)
     if (!upsertedOrder) {
-      throw new Error(`Failed to save order ${order.marketplaceId}:${order.marketplaceOrderId}`)
+      return { upsertedOrder: null, splitCopyIds: [], skipped: true }
     }
 
     // Absolute order storage rule: every marketplace order item is stored in a single visible row.
@@ -1054,7 +1075,7 @@ async function saveOrderWithSplitRows(params: {
       await fillMissingSpecialofferOptionText(tx, upsertedOrder.id, items[0])
     }
 
-    return { upsertedOrder, splitCopyIds }
+    return { upsertedOrder, splitCopyIds, skipped: false }
   })
 }
 
@@ -1117,6 +1138,10 @@ async function upsertOrder(
         rawData,
         updatedAt: new Date(),
       },
+      setWhere: and(
+        sql`coalesce(${orders.rawData}->>'source', '') <> 'naver-safe-import'`,
+        sql`coalesce(${orders.rawData}->>'naverSafeProtected', 'false') <> 'true'`,
+      ),
     })
     .returning({ id: orders.id, status: orders.status, collectedAt: orders.collectedAt })
 }
@@ -1807,7 +1832,8 @@ export async function upsertClaim(
       },
       setWhere: and(
         eq(claims.userId, userId),
-        sql`coalesce(${claims.rawData}->>'source', '') <> 'manual-cs'`,
+        sql`coalesce(${claims.rawData}->>'source', '') NOT IN ('manual-cs', 'naver-safe-import')`,
+        sql`coalesce(${claims.rawData}->>'naverSafeProtected', 'false') <> 'true'`,
       ),
     })
     .returning({ id: claims.id })

@@ -171,4 +171,56 @@ describe('CS collection source preservation', () => {
     const r2 = await pg.query("SELECT reason, claim_status FROM claims WHERE marketplace_claim_id='cross-workspace'")
     expect(r2.rows[0]).toMatchObject({ reason: 'remote', claim_status: 'completed' })
   })
+
+  it('preserves naver-safe-import claims and inquiries on duplicate collection', async () => {
+    await pg.query(
+      "INSERT INTO claims(user_id, marketplace_id, marketplace_claim_id, claim_type, claim_status, reason, raw_data, requested_at) VALUES ($1, 'naver', 'naver-safe-clm-1', 'return', 'requested', '원본 사유', '{\"source\":\"naver-safe-import\",\"naverSafeProtected\":true}', now())",
+      [uid],
+    )
+    expect(
+      await upsertClaim(
+        {
+          ...claim,
+          marketplaceId: 'naver',
+          marketplaceClaimId: 'naver-safe-clm-1',
+          claimType: 'return',
+          claimStatus: 'completed',
+          reason: '덮어쓰기 시도',
+        },
+        uid,
+      ),
+    ).toBe(false)
+    const claimRow = await pg.query(
+      "SELECT claim_status, reason, raw_data FROM claims WHERE marketplace_id='naver' AND marketplace_claim_id='naver-safe-clm-1'",
+    )
+    expect(claimRow.rows[0]).toMatchObject({
+      claim_status: 'requested',
+      reason: '원본 사유',
+      raw_data: { source: 'naver-safe-import', naverSafeProtected: true },
+    })
+
+    await pg.query(
+      "INSERT INTO inquiries(user_id, marketplace_id, marketplace_inquiry_id, inquiry_type, question, raw_data, requested_at) VALUES ($1, 'naver', 'naver-safe-inq-1', 'online', '원본 문의', '{\"source\":\"naver-safe-import\",\"naverSafeProtected\":true}', now())",
+      [uid],
+    )
+    expect(
+      await upsertInquiries(uid, 'naver', [
+        {
+          ...inquiry,
+          marketplaceId: 'naver',
+          marketplaceInquiryId: 'naver-safe-inq-1',
+          question: '덮어쓰기 문의',
+          answeredAt: new Date('2026-12-22T00:00:00Z'),
+        },
+      ]),
+    ).toEqual({ inserted: 0, updated: 0 })
+    const inqRow = await pg.query(
+      "SELECT question, answered_at, raw_data FROM inquiries WHERE marketplace_id='naver' AND marketplace_inquiry_id='naver-safe-inq-1'",
+    )
+    expect(inqRow.rows[0]).toMatchObject({
+      question: '원본 문의',
+      answered_at: null,
+      raw_data: { source: 'naver-safe-import', naverSafeProtected: true },
+    })
+  })
 })

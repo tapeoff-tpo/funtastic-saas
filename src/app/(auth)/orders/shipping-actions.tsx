@@ -96,6 +96,9 @@ interface ShippingActionsProps {
   showMappingManagementLink?: boolean
   hidePostMappingActions?: boolean
   showSplitSetsAction?: boolean
+  showLogisticsMessageAction?: boolean
+  allowSelectedExport?: boolean
+  templateRegistrationInDropdown?: boolean
 }
 
 /** Download a file by fetching — allows catching errors from the server */
@@ -296,6 +299,9 @@ export function ShippingActions({
   showMappingManagementLink = showAllMappingsAction || stage === 'mapping',
   hidePostMappingActions = showAllMappingsAction,
   showSplitSetsAction = !showAllMappingsAction,
+  showLogisticsMessageAction = true,
+  allowSelectedExport = true,
+  templateRegistrationInDropdown = false,
 }: ShippingActionsProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -797,6 +803,8 @@ export function ShippingActions({
     if (typeof window !== 'undefined') window.localStorage.setItem(EXPORT_SCOPE_KEY, scope)
   }
 
+  const effectiveExportScope: ExportScope = allowSelectedExport ? exportScope : 'filtered'
+
   const resolvedSelectedOrders = useMemo(() => {
     if (!hasSelection) return []
     if (selectedOrders.length > 0) return selectedOrders
@@ -834,11 +842,11 @@ export function ShippingActions({
   // 선택된 양식으로 주문 일괄 다운로드 — 단일 Excel 파일
   const handleExport = async (template: UserTemplate) => {
     const selectedScope = selectedOrderIds.length > 0 ? selectedOrderIds : []
-    if (exportScope === 'selected' && selectedScope.length === 0) {
+    if (effectiveExportScope === 'selected' && selectedScope.length === 0) {
       toast.error('선택된 주문이 없습니다.')
       return
     }
-    if (exportScope === 'filtered' && allOrders.length === 0) {
+    if (effectiveExportScope === 'filtered' && allOrders.length === 0) {
       toast.error('다운로드할 검색 결과가 없습니다.')
       return
     }
@@ -847,7 +855,7 @@ export function ShippingActions({
       const p = new URLSearchParams()
       let exportUrl = ''
       let exportInit: RequestInit | undefined
-      if (exportScope === 'selected') {
+      if (effectiveExportScope === 'selected') {
         exportUrl = '/api/shipping/export'
         exportInit = {
           method: 'POST',
@@ -869,14 +877,14 @@ export function ShippingActions({
         exportUrl = `/api/shipping/export?${p.toString()}`
       }
       const date = new Date().toISOString().slice(0, 10)
-      const filenameScope = exportScope === 'selected' ? '선택자료' : '전체자료'
+      const filenameScope = effectiveExportScope === 'selected' ? '선택자료' : '전체자료'
       const result = await downloadExcel(
         exportUrl,
         `${template.name}_${filenameScope}_${date}.xlsx`,
         exportInit,
       )
       if (result.success) {
-        const countText = exportScope === 'selected' ? ` ${selectedScope.length}건` : ''
+        const countText = effectiveExportScope === 'selected' ? ` ${selectedScope.length}건` : ''
         toast.success(`${template.name} ${filenameScope}${countText} 다운로드`)
       } else {
         toast.error(`다운로드 실패: ${result.error}`)
@@ -1197,7 +1205,7 @@ export function ShippingActions({
   const showMarketplaceInvoiceUpload = currentStatus === 'preparing' || currentStatus === 'ready' || currentStatus === 'shipped'
   const showShipping = !hideFulfillmentActions && !hidePostMappingActions && showMarketplaceInvoiceUpload
   const showPrint = !hideFulfillmentActions && !hidePostMappingActions && (!stage || stage === 'shipping' || stage === 'done')
-  const showLogisticsMessage = !hidePostMappingActions
+  const showLogisticsMessage = !hidePostMappingActions && showLogisticsMessageAction
 
   return (
     <>
@@ -1345,14 +1353,16 @@ export function ShippingActions({
                 className="rounded-l-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                 title={
                   !activeTemplate
-                    ? '먼저 우측 [엑셀양식등록] 에서 양식을 만드세요'
-                    : `양식: ${activeTemplate.name} — ${exportScope === 'selected' ? '선택자료' : '검색된 전체자료'}`
+                    ? (templateRegistrationInDropdown
+                        ? '먼저 드롭다운의 [발주서 양식등록]에서 양식을 만드세요'
+                        : '먼저 우측 [엑셀양식등록] 에서 양식을 만드세요')
+                    : `양식: ${activeTemplate.name} — ${effectiveExportScope === 'selected' ? '선택자료' : '검색된 전체자료'}`
                 }
               >
                 {classifying
                   ? '다운로드 중...'
                   : activeTemplate
-                    ? formatExportButtonLabel(activeTemplate.name, exportScope, selectedOrderIds.length)
+                    ? formatExportButtonLabel(activeTemplate.name, effectiveExportScope, selectedOrderIds.length)
                     : '엑셀 다운로드 (양식 없음)'}
               </button>
               <button
@@ -1368,31 +1378,35 @@ export function ShippingActions({
 
               {exportMenuOpen && (
                 <div className="absolute left-0 top-full z-20 mt-1 w-72 overflow-hidden rounded-md border bg-white shadow-lg">
-                  <div className="border-b px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    다운로드 자료 선택
-                  </div>
-                  <div className="border-b p-2">
-                    {[
-                      { value: 'filtered' as const, label: '검색된 전체자료', description: '현재 검색/필터 조건 전체' },
-                      { value: 'selected' as const, label: '선택자료', description: selectedOrderIds.length > 0 ? `체크한 ${selectedOrderIds.length}건` : '체크한 주문 없음' },
-                    ].map((option) => {
-                      const active = exportScope === option.value
-                      return (
-                        <button
-                          key={option.value}
-                          type="button"
-                          onClick={() => pickExportScope(option.value)}
-                          className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted ${active ? 'font-semibold text-blue-700' : ''}`}
-                        >
-                          <span className="w-3 text-center">{active ? '●' : ''}</span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate">{option.label}</span>
-                            <span className="block truncate text-[11px] font-normal text-muted-foreground">{option.description}</span>
-                          </span>
-                        </button>
-                      )
-                    })}
-                  </div>
+                  {allowSelectedExport && (
+                    <>
+                      <div className="border-b px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        다운로드 자료 선택
+                      </div>
+                      <div className="border-b p-2">
+                        {[
+                          { value: 'filtered' as const, label: '검색된 전체자료', description: '현재 검색/필터 조건 전체' },
+                          { value: 'selected' as const, label: '선택자료', description: selectedOrderIds.length > 0 ? `체크한 ${selectedOrderIds.length}건` : '체크한 주문 없음' },
+                        ].map((option) => {
+                          const active = exportScope === option.value
+                          return (
+                            <button
+                              key={option.value}
+                              type="button"
+                              onClick={() => pickExportScope(option.value)}
+                              className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted ${active ? 'font-semibold text-blue-700' : ''}`}
+                            >
+                              <span className="w-3 text-center">{active ? '●' : ''}</span>
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate">{option.label}</span>
+                                <span className="block truncate text-[11px] font-normal text-muted-foreground">{option.description}</span>
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </>
+                  )}
                   <div className="border-b px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                     다운로드 양식 선택
                   </div>
@@ -1402,7 +1416,9 @@ export function ShippingActions({
                   {userTemplates !== null && userTemplates.length === 0 && (
                     <div className="px-3 py-3 text-xs text-muted-foreground">
                       등록된 양식이 없습니다.<br />
-                      우측 [엑셀양식등록] 버튼으로 추가하세요.
+                      {templateRegistrationInDropdown
+                        ? '아래 [발주서 양식등록]에서 추가하세요.'
+                        : '우측 [엑셀양식등록] 버튼으로 추가하세요.'}
                     </div>
                   )}
                   {userTemplates !== null && userTemplates.length > 0 && userTemplates.map((t) => {
@@ -1420,19 +1436,36 @@ export function ShippingActions({
                       </button>
                     )
                   })}
+                  {templateRegistrationInDropdown && (
+                    <div className="border-t p-1.5">
+                      <a
+                        href="/shipping/templates"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => setExportMenuOpen(false)}
+                        className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-50"
+                        title="새 양식 만들기 또는 기존 양식 수정"
+                      >
+                        <Settings className="h-3.5 w-3.5 shrink-0" />
+                        <span>발주서 양식등록</span>
+                      </a>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
 
-            <a
-              href="/shipping/templates"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="rounded-md border bg-white px-3 py-1.5 text-sm font-medium hover:bg-muted"
-              title="새 양식 만들기 또는 기존 양식 수정"
-            >
-              엑셀양식등록
-            </a>
+            {!templateRegistrationInDropdown && (
+              <a
+                href="/shipping/templates"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-md border bg-white px-3 py-1.5 text-sm font-medium hover:bg-muted"
+                title="새 양식 만들기 또는 기존 양식 수정"
+              >
+                엑셀양식등록
+              </a>
+            )}
 
             {!hideFulfillmentActions && (
               <button
@@ -1522,11 +1555,13 @@ export function ShippingActions({
         onOpenChange={setExcelImportOpen}
       />
 
-      <LogisticsMessageDialog
-        open={logisticsMsgOpen}
-        onOpenChange={setLogisticsMsgOpen}
-        selectedOrderIds={selectedOrderIds}
-      />
+      {showLogisticsMessage && (
+        <LogisticsMessageDialog
+          open={logisticsMsgOpen}
+          onOpenChange={setLogisticsMsgOpen}
+          selectedOrderIds={selectedOrderIds}
+        />
+      )}
 
       {showInventoryMappingAction && (
         <InventoryMappingDialog

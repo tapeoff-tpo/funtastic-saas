@@ -322,6 +322,9 @@ export default async function OrdersPage({
           showMappingManagementLink={isNewTab}
           hidePostMappingActions={isNewTab}
           showSplitSetsAction={isMappingDoneTab}
+          showLogisticsMessageAction={!isMappingDoneTab}
+          allowSelectedExport={!isMappingDoneTab}
+          templateRegistrationInDropdown={isMappingDoneTab}
           showMappingColumn={isNewTab || isMappingDoneTab || isConfirmedTab}
           showScanColumn={isScanFilterTab}
           canUnlockOrderSnapshots={profile?.role === 'super_admin'}

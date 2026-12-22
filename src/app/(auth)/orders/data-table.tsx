@@ -32,6 +32,9 @@ interface DataTableProps {
   showMappingManagementLink?: boolean
   hidePostMappingActions?: boolean
   showSplitSetsAction?: boolean
+  showLogisticsMessageAction?: boolean
+  allowSelectedExport?: boolean
+  templateRegistrationInDropdown?: boolean
   showMappingColumn?: boolean
   showScanColumn?: boolean
   canUnlockOrderSnapshots?: boolean
@@ -51,6 +54,9 @@ export function DataTable({
   showMappingManagementLink,
   hidePostMappingActions,
   showSplitSetsAction = false,
+  showLogisticsMessageAction,
+  allowSelectedExport,
+  templateRegistrationInDropdown,
   showMappingColumn: showMappingColumnProp = false,
   showScanColumn = false,
   canUnlockOrderSnapshots = false,
@@ -169,6 +175,9 @@ export function DataTable({
             showMappingManagementLink={showMappingManagementLink}
             hidePostMappingActions={hidePostMappingActions}
             showSplitSetsAction={showSplitSetsAction}
+            showLogisticsMessageAction={showLogisticsMessageAction}
+            allowSelectedExport={allowSelectedExport}
+            templateRegistrationInDropdown={templateRegistrationInDropdown}
           />
         </div>
         <div className="min-w-0">

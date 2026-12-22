@@ -258,12 +258,15 @@ describe('ShippingActions mapping toolbar on /orders', () => {
     expect(exportBtn).toBeInTheDocument()
     expect(exportBtn).toHaveAttribute('title', '양식: CJ대한통운 발주서 양식 — 검색된 전체자료')
 
-    // Dropdown still lists full template names and scope options
+    // Dropdown still lists full template names and scope options without duplicating 발주서 양식등록
+    expect(screen.getByRole('link', { name: '엑셀양식등록' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '물류메세지 등록' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '다운로드 양식 변경' }))
     expect(screen.getByText('CJ대한통운 발주서 양식')).toBeInTheDocument()
     expect(screen.getByText('경동택배 발주서 양식')).toBeInTheDocument()
     expect(screen.getByText('검색된 전체자료')).toBeInTheDocument()
     expect(screen.getByText('선택자료')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '발주서 양식등록' })).not.toBeInTheDocument()
 
     // Switch scope to selected and verify compact label updates with selection count
     fireEvent.click(screen.getByText('선택자료'))
@@ -300,13 +303,15 @@ describe('ShippingActions mapping toolbar on /orders', () => {
     })
   })
 
-  it('hides 매핑, 전체확인완료, 재고매핑, 매핑관리 and keeps 세트분리 on the 매핑 완료 tab', async () => {
-    const mappedOrders = [makeOrder('m1', 'mapped')]
+  it('cleans up mapping-done toolbar: hides 물류메세지/선택 다운로드/외부 엑셀양식등록 and moves 발주서 양식등록 into dropdown', async () => {
+    // Even if another tab persisted selected scope in localStorage, mapping-done must stay on 전체
+    window.localStorage.setItem('orders.export.scope', 'selected')
+    const mappedOrders = [makeOrder('m1', 'mapped'), makeOrder('m2', 'mapped')]
 
-    render(
+    const { rerender } = render(
       <ShippingActions
-        selectedOrderIds={['m1']}
-        selectedOrders={mappedOrders}
+        selectedOrderIds={[]}
+        selectedOrders={[]}
         allOrders={mappedOrders}
         showMappingAction
         showAllMappingsAction={false}
@@ -314,6 +319,9 @@ describe('ShippingActions mapping toolbar on /orders', () => {
         showInventoryMappingAction={false}
         showMappingManagementLink={false}
         showSplitSetsAction
+        showLogisticsMessageAction={false}
+        allowSelectedExport={false}
+        templateRegistrationInDropdown
       />,
     )
 
@@ -322,15 +330,58 @@ describe('ShippingActions mapping toolbar on /orders', () => {
     expect(screen.queryByRole('button', { name: /전체\s*확인\s*완료/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /재고매핑/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: '매핑관리' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '물류메세지 등록' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '엑셀양식등록' })).not.toBeInTheDocument()
 
-    // Essential actions remain on 매핑 완료 tab
-    expect(screen.getByRole('button', { name: '매핑해제 (1)' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '확정 (1)' })).toBeInTheDocument()
+    // With 0 selected -> always CJ 발주서 다운로드 · 전체
+    expect(await screen.findByRole('button', { name: 'CJ 발주서 다운로드 · 전체' })).toBeInTheDocument()
+
+    // With N selected -> still CJ 발주서 다운로드 · 전체 (never switches to 선택)
+    rerender(
+      <ShippingActions
+        selectedOrderIds={['m1', 'm2']}
+        selectedOrders={mappedOrders}
+        allOrders={mappedOrders}
+        showMappingAction
+        showAllMappingsAction={false}
+        showConfirmMappedAction={false}
+        showInventoryMappingAction={false}
+        showMappingManagementLink={false}
+        showSplitSetsAction
+        showLogisticsMessageAction={false}
+        allowSelectedExport={false}
+        templateRegistrationInDropdown
+      />,
+    )
+
+    expect(screen.getByRole('button', { name: '매핑해제 (2)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '확정 (2)' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '사은품세팅' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '사은품 규칙 설정' })).toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: 'CJ 발주서 다운로드 · 전체' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '엑셀양식등록' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '물류메세지 등록' })).toBeInTheDocument()
+    const exportBtn = screen.getByRole('button', { name: 'CJ 발주서 다운로드 · 전체' })
+    expect(exportBtn).toBeInTheDocument()
+    expect(exportBtn).toHaveAttribute('title', '양식: CJ대한통운 발주서 양식 — 검색된 전체자료')
+    expect(screen.queryByRole('button', { name: /선택/ })).not.toBeInTheDocument()
+
+    // Clicking export on 매핑 완료 always downloads filtered scope even with rows selected
+    fireEvent.click(exportBtn)
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('/api/shipping/export?scope=filtered'),
+        undefined,
+      )
+    })
+
+    // Dropdown hides scope picker (선택자료) and exposes 발주서 양식등록 link
+    fireEvent.click(screen.getByRole('button', { name: '다운로드 양식 변경' }))
+    expect(screen.queryByText('다운로드 자료 선택')).not.toBeInTheDocument()
+    expect(screen.queryByText('선택자료')).not.toBeInTheDocument()
+    expect(screen.getByText('CJ대한통운 발주서 양식')).toBeInTheDocument()
+    const registerLink = screen.getByRole('link', { name: '발주서 양식등록' })
+    expect(registerLink).toHaveAttribute('href', '/shipping/templates')
+    expect(registerLink).toHaveAttribute('target', '_blank')
+    fireEvent.click(registerLink)
+    expect(screen.queryByRole('link', { name: '발주서 양식등록' })).not.toBeInTheDocument()
 
     const splitBtn = screen.getByRole('button', { name: '세트분리' })
     expect(splitBtn).toBeEnabled()
@@ -341,7 +392,7 @@ describe('ShippingActions mapping toolbar on /orders', () => {
         '/api/orders/split-sets',
         expect.objectContaining({
           method: 'POST',
-          body: JSON.stringify({ orderIds: ['m1'] }),
+          body: JSON.stringify({ orderIds: ['m1', 'm2'] }),
         }),
       )
     })

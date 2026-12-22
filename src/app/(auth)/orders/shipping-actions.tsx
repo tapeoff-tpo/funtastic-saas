@@ -63,6 +63,26 @@ const RPA_INVOICE_ACTIVE_POLL_INTERVAL_MS = 5_000
 const RPA_INVOICE_BACKGROUND_POLL_INTERVAL_MS = 15_000
 type ExportScope = 'filtered' | 'selected'
 
+export function formatExportTemplateShortName(name: string): string {
+  const shortened = name
+    .replace(/CJ대한통운/g, 'CJ')
+    .replace(/\s*양식\s*$/, '')
+    .trim()
+  return shortened || name.trim()
+}
+
+export function formatExportButtonLabel(
+  templateName: string,
+  exportScope: ExportScope,
+  selectedCount: number,
+): string {
+  const shortName = formatExportTemplateShortName(templateName)
+  if (exportScope === 'selected') {
+    return `${shortName} 다운로드 · 선택${selectedCount > 0 ? ` (${selectedCount}건)` : ''}`
+  }
+  return `${shortName} 다운로드 · 전체`
+}
+
 interface ShippingActionsProps {
   selectedOrderIds: string[]
   selectedOrders?: OrderRow[]
@@ -72,6 +92,13 @@ interface ShippingActionsProps {
   showMappingAction?: boolean
   showAllMappingsAction?: boolean
   showConfirmMappedAction?: boolean
+  showInventoryMappingAction?: boolean
+  showMappingManagementLink?: boolean
+  hidePostMappingActions?: boolean
+  showSplitSetsAction?: boolean
+  showLogisticsMessageAction?: boolean
+  allowSelectedExport?: boolean
+  templateRegistrationInDropdown?: boolean
 }
 
 /** Download a file by fetching — allows catching errors from the server */
@@ -268,6 +295,13 @@ export function ShippingActions({
   showMappingAction = false,
   showAllMappingsAction = false,
   showConfirmMappedAction = false,
+  showInventoryMappingAction = showAllMappingsAction || stage === 'mapping',
+  showMappingManagementLink = showAllMappingsAction || stage === 'mapping',
+  hidePostMappingActions = showAllMappingsAction,
+  showSplitSetsAction = !showAllMappingsAction,
+  showLogisticsMessageAction = true,
+  allowSelectedExport = true,
+  templateRegistrationInDropdown = false,
 }: ShippingActionsProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -319,14 +353,16 @@ export function ShippingActions({
     if (savedScope === 'filtered' || savedScope === 'selected') setExportScope(savedScope)
   }, [])
 
+  const showInvoice = !hidePostMappingActions && (!stage || stage === 'invoice' || stage === 'confirm')
+
   // 컴포넌트 mount 시 양식 목록 1회 fetch (메인 버튼 라벨 표시용)
   useEffect(() => {
-    if (userTemplates !== null) return
+    if (!showInvoice || userTemplates !== null) return
     fetch('/api/shipping/templates')
       .then((r) => r.ok ? r.json() : { templates: [] })
       .then((d: { templates: UserTemplate[] }) => setUserTemplates(d.templates ?? []))
       .catch(() => setUserTemplates([]))
-  }, [userTemplates])
+  }, [showInvoice, userTemplates])
 
   // 드롭다운 외부 클릭 시 닫기
   useEffect(() => {
@@ -767,8 +803,17 @@ export function ShippingActions({
     if (typeof window !== 'undefined') window.localStorage.setItem(EXPORT_SCOPE_KEY, scope)
   }
 
-  // For 일괄 매핑: 선택된 주문이 있으면 그 중 미매핑만, 없으면 전체 미매핑 카운트
-  const ordersForMapping = selectedOrders.length > 0 ? selectedOrders : allOrders
+  const effectiveExportScope: ExportScope = allowSelectedExport ? exportScope : 'filtered'
+
+  const resolvedSelectedOrders = useMemo(() => {
+    if (!hasSelection) return []
+    if (selectedOrders.length > 0) return selectedOrders
+    const selectedIdSet = new Set(selectedOrderIds)
+    return allOrders.filter((order) => selectedIdSet.has(order.id))
+  }, [allOrders, hasSelection, selectedOrderIds, selectedOrders])
+
+  // For 일괄 매핑/재고매핑: 선택된 주문이 있으면 선택 주문, 없으면 전체 주문
+  const ordersForMapping = hasSelection ? resolvedSelectedOrders : allOrders
   const existingMappedOrders = useMemo(() => {
     return ordersForMapping.filter((order) => order.mappingStatus === 'mapped')
   }, [ordersForMapping])
@@ -797,11 +842,11 @@ export function ShippingActions({
   // 선택된 양식으로 주문 일괄 다운로드 — 단일 Excel 파일
   const handleExport = async (template: UserTemplate) => {
     const selectedScope = selectedOrderIds.length > 0 ? selectedOrderIds : []
-    if (exportScope === 'selected' && selectedScope.length === 0) {
+    if (effectiveExportScope === 'selected' && selectedScope.length === 0) {
       toast.error('선택된 주문이 없습니다.')
       return
     }
-    if (exportScope === 'filtered' && allOrders.length === 0) {
+    if (effectiveExportScope === 'filtered' && allOrders.length === 0) {
       toast.error('다운로드할 검색 결과가 없습니다.')
       return
     }
@@ -810,7 +855,7 @@ export function ShippingActions({
       const p = new URLSearchParams()
       let exportUrl = ''
       let exportInit: RequestInit | undefined
-      if (exportScope === 'selected') {
+      if (effectiveExportScope === 'selected') {
         exportUrl = '/api/shipping/export'
         exportInit = {
           method: 'POST',
@@ -832,14 +877,14 @@ export function ShippingActions({
         exportUrl = `/api/shipping/export?${p.toString()}`
       }
       const date = new Date().toISOString().slice(0, 10)
-      const filenameScope = exportScope === 'selected' ? '선택자료' : '전체자료'
+      const filenameScope = effectiveExportScope === 'selected' ? '선택자료' : '전체자료'
       const result = await downloadExcel(
         exportUrl,
         `${template.name}_${filenameScope}_${date}.xlsx`,
         exportInit,
       )
       if (result.success) {
-        const countText = exportScope === 'selected' ? ` ${selectedScope.length}건` : ''
+        const countText = effectiveExportScope === 'selected' ? ` ${selectedScope.length}건` : ''
         toast.success(`${template.name} ${filenameScope}${countText} 다운로드`)
       } else {
         toast.error(`다운로드 실패: ${result.error}`)
@@ -883,14 +928,18 @@ export function ShippingActions({
   }
 
   const handleApplyExistingMappings = async () => {
-    if (ordersForMapping.length === 0) {
+    const orderIds = Array.from(new Set(
+      hasSelection
+        ? (selectedOrders.length > 0 ? selectedOrders.map((order) => order.id) : selectedOrderIds)
+        : ordersForMapping.map((order) => order.id),
+    ))
+    if (orderIds.length === 0) {
       toast.info('매핑할 주문이 없습니다.')
       return
     }
 
     setApplyingMappings(true)
     try {
-      const orderIds = Array.from(new Set(ordersForMapping.map((order) => order.id)))
       const res = await fetch('/api/orders/apply-mappings', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -1152,37 +1201,32 @@ export function ShippingActions({
   // Determine which action groups to show based on stage
   const showMapping = showMappingAction || stage === 'mapping'
   const hideFulfillmentActions = showMappingAction
-  const showInvoice = !stage || stage === 'invoice' || stage === 'confirm'
   const currentStatus = searchParams.get('status')
   const showMarketplaceInvoiceUpload = currentStatus === 'preparing' || currentStatus === 'ready' || currentStatus === 'shipped'
-  const showShipping = !hideFulfillmentActions && showMarketplaceInvoiceUpload
-  const showPrint = !hideFulfillmentActions && (!stage || stage === 'shipping' || stage === 'done')
+  const showShipping = !hideFulfillmentActions && !hidePostMappingActions && showMarketplaceInvoiceUpload
+  const showPrint = !hideFulfillmentActions && !hidePostMappingActions && (!stage || stage === 'shipping' || stage === 'done')
+  const showLogisticsMessage = !hidePostMappingActions && showLogisticsMessageAction
 
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/30 p-2">
         {showMapping && (
           <>
-            <button
-              type="button"
-              onClick={() => void handleApplyExistingMappings()}
-              disabled={applyingMappings || ordersForMapping.length === 0}
-              className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
-              title={hasSelection ? '선택한 주문을 매핑완료 또는 재매핑 처리' : '현재 페이지 주문을 매핑완료 또는 재매핑 처리'}
-            >
-              {applyingMappings
-                ? '매핑 중...'
-                : `매핑${ordersForMapping.length > 0 ? ` (${ordersForMapping.length})` : ''}`}
-            </button>
             {showAllMappingsAction && (
               <button
                 type="button"
-                onClick={() => void handleApplyAllUnmappedMappings()}
+                onClick={() => void (hasSelection ? handleApplyExistingMappings() : handleApplyAllUnmappedMappings())}
                 disabled={applyingMappings}
-                className="rounded-md border border-emerald-300 bg-white px-3 py-1.5 text-sm font-medium text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
-                title="신규 탭의 미매핑 주문 전체에 저장된 매핑을 적용합니다"
+                className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                title={hasSelection ? '선택한 주문을 매핑완료 또는 재매핑 처리' : '신규 탭의 미매핑 주문 전체에 저장된 매핑을 적용합니다'}
               >
-                {allMappingProgress == null ? '전체 매핑' : `전체 매핑 ${allMappingProgress.toLocaleString('ko-KR')}건`}
+                {applyingMappings
+                  ? (allMappingProgress != null
+                    ? `전체상품 매핑 중... (${allMappingProgress.toLocaleString('ko-KR')}건)`
+                    : '매핑 중...')
+                  : hasSelection
+                    ? `선택상품 매핑 (${selectedOrderIds.length}개)`
+                    : '전체상품 매핑하기'}
               </button>
             )}
             {showConfirmMappedAction && (
@@ -1196,25 +1240,32 @@ export function ShippingActions({
                 {allMappedConfirmProgress == null ? '전체 확인 완료' : `전체 확인 ${allMappedConfirmProgress.toLocaleString('ko-KR')}건`}
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                if (mappingTargets.length === 0) {
-                  toast.info('미매핑 상품이 없습니다.')
-                  return
-                }
-                setMappingDialogOpen(true)
-              }}
-              className="rounded-md bg-orange-500 px-3 py-1.5 text-sm font-medium text-white hover:bg-orange-600"
-            >
-              재고매핑 {ordersForMapping.length > 0 ? `(${ordersForMapping.length}건)` : ''}
-            </button>
-            <Link
-              href="/products/mapping"
-              className="rounded-md border border-orange-200 bg-white px-3 py-1.5 text-sm font-medium text-orange-700 hover:bg-orange-50"
-            >
-              매핑관리
-            </Link>
+            {showInventoryMappingAction && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (mappingTargets.length === 0) {
+                    toast.info(hasSelection ? '선택한 주문에 미매핑 상품이 없습니다.' : '미매핑 상품이 없습니다.')
+                    return
+                  }
+                  setMappingDialogOpen(true)
+                }}
+                className="rounded-md bg-orange-500 px-3 py-1.5 text-sm font-medium text-white hover:bg-orange-600"
+                title={hasSelection ? '선택한 주문의 미매핑 상품을 재고매핑합니다' : '전체 주문의 미매핑 상품을 재고매핑합니다'}
+              >
+                {hasSelection
+                  ? `선택 재고매핑 (${selectedOrderIds.length}개)`
+                  : '전체 재고매핑하기'}
+              </button>
+            )}
+            {showMappingManagementLink && (
+              <Link
+                href="/products/mapping"
+                className="rounded-md border border-orange-200 bg-white px-3 py-1.5 text-sm font-medium text-orange-700 hover:bg-orange-50"
+              >
+                매핑관리
+              </Link>
+            )}
             <button
               type="button"
               onClick={() => void handleUnapplyMappings()}
@@ -1226,46 +1277,52 @@ export function ShippingActions({
                 ? '매핑해제 중...'
                 : `매핑해제${selectedMappableOrders.length > 0 ? ` (${selectedMappableOrders.length})` : ''}`}
             </button>
-            <button
-              type="button"
-              onClick={() => void handleSplitSetOrders()}
-              disabled={splittingSets || existingMappedOrders.length === 0}
-              className="rounded-md border border-sky-200 bg-white px-3 py-1.5 text-sm font-medium text-sky-700 hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50"
-              title={hasSelection ? '선택한 매핑완료 주문 중 세트 구성품을 주문 줄로 분리' : '현재 페이지의 매핑완료 주문 중 세트 구성품을 주문 줄로 분리'}
-            >
-              {splittingSets ? '분리 중...' : '세트분리'}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleConfirmMappedOrders()}
-              disabled={confirmingMapped || existingMappedOrders.length === 0}
-              className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-              title={hasSelection ? '선택한 매핑완료 주문을 확인 탭으로 이동 (몰 API 호출 없음)' : '현재 페이지의 매핑완료 주문을 확인 탭으로 이동 (몰 API 호출 없음)'}
-            >
-              {confirmingMapped
-                ? '확정 중...'
-                : `확정${existingMappedOrders.length > 0 ? ` (${existingMappedOrders.length})` : ''}`}
-            </button>
-            <div className="inline-flex">
+            {showSplitSetsAction && (
               <button
                 type="button"
-                onClick={() => void handleApplyGifts()}
-                disabled={applyingGifts || allOrders.length === 0}
-                className="rounded-l-md border border-pink-200 bg-white px-3 py-1.5 text-sm font-medium text-pink-700 hover:bg-pink-50 disabled:cursor-not-allowed disabled:opacity-50"
-                title={hasSelection ? '선택한 신규 주문에 사은품 규칙 적용' : '현재 페이지 신규 주문에 사은품 규칙 적용'}
+                onClick={() => void handleSplitSetOrders()}
+                disabled={splittingSets || existingMappedOrders.length === 0}
+                className="rounded-md border border-sky-200 bg-white px-3 py-1.5 text-sm font-medium text-sky-700 hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50"
+                title={hasSelection ? '선택한 매핑완료 주문 중 세트 구성품을 주문 줄로 분리' : '현재 페이지의 매핑완료 주문 중 세트 구성품을 주문 줄로 분리'}
               >
-                {applyingGifts ? '적용 중...' : '사은품세팅'}
+                {splittingSets ? '분리 중...' : '세트분리'}
               </button>
-              <button
-                type="button"
-                onClick={() => setGiftRulesOpen(true)}
-                className="flex items-center justify-center rounded-r-md border border-l-0 border-pink-200 bg-white px-2.5 py-1.5 text-pink-700 hover:bg-pink-50"
-                title="사은품 규칙 설정"
-                aria-label="사은품 규칙 설정"
-              >
-                <Settings className="h-4 w-4" />
-              </button>
-            </div>
+            )}
+            {!hidePostMappingActions && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmMappedOrders()}
+                  disabled={confirmingMapped || existingMappedOrders.length === 0}
+                  className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  title={hasSelection ? '선택한 매핑완료 주문을 확인 탭으로 이동 (몰 API 호출 없음)' : '현재 페이지의 매핑완료 주문을 확인 탭으로 이동 (몰 API 호출 없음)'}
+                >
+                  {confirmingMapped
+                    ? '확정 중...'
+                    : `확정${existingMappedOrders.length > 0 ? ` (${existingMappedOrders.length})` : ''}`}
+                </button>
+                <div className="inline-flex">
+                  <button
+                    type="button"
+                    onClick={() => void handleApplyGifts()}
+                    disabled={applyingGifts || allOrders.length === 0}
+                    className="rounded-l-md border border-pink-200 bg-white px-3 py-1.5 text-sm font-medium text-pink-700 hover:bg-pink-50 disabled:cursor-not-allowed disabled:opacity-50"
+                    title={hasSelection ? '선택한 신규 주문에 사은품 규칙 적용' : '현재 페이지 신규 주문에 사은품 규칙 적용'}
+                  >
+                    {applyingGifts ? '적용 중...' : '사은품세팅'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGiftRulesOpen(true)}
+                    className="flex items-center justify-center rounded-r-md border border-l-0 border-pink-200 bg-white px-2.5 py-1.5 text-pink-700 hover:bg-pink-50"
+                    title="사은품 규칙 설정"
+                    aria-label="사은품 규칙 설정"
+                  >
+                    <Settings className="h-4 w-4" />
+                  </button>
+                </div>
+              </>
+            )}
           </>
         )}
 
@@ -1296,14 +1353,16 @@ export function ShippingActions({
                 className="rounded-l-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                 title={
                   !activeTemplate
-                    ? '먼저 우측 [엑셀양식등록] 에서 양식을 만드세요'
-                    : `양식: ${activeTemplate.name} — ${exportScope === 'selected' ? '선택자료' : '검색된 전체자료'}`
+                    ? (templateRegistrationInDropdown
+                        ? '먼저 드롭다운의 [발주서 양식등록]에서 양식을 만드세요'
+                        : '먼저 우측 [엑셀양식등록] 에서 양식을 만드세요')
+                    : `양식: ${activeTemplate.name} — ${effectiveExportScope === 'selected' ? '선택자료' : '검색된 전체자료'}`
                 }
               >
                 {classifying
                   ? '다운로드 중...'
                   : activeTemplate
-                    ? `${activeTemplate.name} 다운로드 · ${exportScope === 'selected' ? `선택자료${hasSelection ? ` (${selectedOrderIds.length}건)` : ''}` : '전체자료'}`
+                    ? formatExportButtonLabel(activeTemplate.name, effectiveExportScope, selectedOrderIds.length)
                     : '엑셀 다운로드 (양식 없음)'}
               </button>
               <button
@@ -1319,31 +1378,35 @@ export function ShippingActions({
 
               {exportMenuOpen && (
                 <div className="absolute left-0 top-full z-20 mt-1 w-72 overflow-hidden rounded-md border bg-white shadow-lg">
-                  <div className="border-b px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    다운로드 자료 선택
-                  </div>
-                  <div className="border-b p-2">
-                    {[
-                      { value: 'filtered' as const, label: '검색된 전체자료', description: '현재 검색/필터 조건 전체' },
-                      { value: 'selected' as const, label: '선택자료', description: selectedOrderIds.length > 0 ? `체크한 ${selectedOrderIds.length}건` : '체크한 주문 없음' },
-                    ].map((option) => {
-                      const active = exportScope === option.value
-                      return (
-                        <button
-                          key={option.value}
-                          type="button"
-                          onClick={() => pickExportScope(option.value)}
-                          className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted ${active ? 'font-semibold text-blue-700' : ''}`}
-                        >
-                          <span className="w-3 text-center">{active ? '●' : ''}</span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate">{option.label}</span>
-                            <span className="block truncate text-[11px] font-normal text-muted-foreground">{option.description}</span>
-                          </span>
-                        </button>
-                      )
-                    })}
-                  </div>
+                  {allowSelectedExport && (
+                    <>
+                      <div className="border-b px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        다운로드 자료 선택
+                      </div>
+                      <div className="border-b p-2">
+                        {[
+                          { value: 'filtered' as const, label: '검색된 전체자료', description: '현재 검색/필터 조건 전체' },
+                          { value: 'selected' as const, label: '선택자료', description: selectedOrderIds.length > 0 ? `체크한 ${selectedOrderIds.length}건` : '체크한 주문 없음' },
+                        ].map((option) => {
+                          const active = exportScope === option.value
+                          return (
+                            <button
+                              key={option.value}
+                              type="button"
+                              onClick={() => pickExportScope(option.value)}
+                              className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted ${active ? 'font-semibold text-blue-700' : ''}`}
+                            >
+                              <span className="w-3 text-center">{active ? '●' : ''}</span>
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate">{option.label}</span>
+                                <span className="block truncate text-[11px] font-normal text-muted-foreground">{option.description}</span>
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </>
+                  )}
                   <div className="border-b px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                     다운로드 양식 선택
                   </div>
@@ -1353,7 +1416,9 @@ export function ShippingActions({
                   {userTemplates !== null && userTemplates.length === 0 && (
                     <div className="px-3 py-3 text-xs text-muted-foreground">
                       등록된 양식이 없습니다.<br />
-                      우측 [엑셀양식등록] 버튼으로 추가하세요.
+                      {templateRegistrationInDropdown
+                        ? '아래 [발주서 양식등록]에서 추가하세요.'
+                        : '우측 [엑셀양식등록] 버튼으로 추가하세요.'}
                     </div>
                   )}
                   {userTemplates !== null && userTemplates.length > 0 && userTemplates.map((t) => {
@@ -1371,19 +1436,36 @@ export function ShippingActions({
                       </button>
                     )
                   })}
+                  {templateRegistrationInDropdown && (
+                    <div className="border-t p-1.5">
+                      <a
+                        href="/shipping/templates"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => setExportMenuOpen(false)}
+                        className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-50"
+                        title="새 양식 만들기 또는 기존 양식 수정"
+                      >
+                        <Settings className="h-3.5 w-3.5 shrink-0" />
+                        <span>발주서 양식등록</span>
+                      </a>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
 
-            <a
-              href="/shipping/templates"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="rounded-md border bg-white px-3 py-1.5 text-sm font-medium hover:bg-muted"
-              title="새 양식 만들기 또는 기존 양식 수정"
-            >
-              엑셀양식등록
-            </a>
+            {!templateRegistrationInDropdown && (
+              <a
+                href="/shipping/templates"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-md border bg-white px-3 py-1.5 text-sm font-medium hover:bg-muted"
+                title="새 양식 만들기 또는 기존 양식 수정"
+              >
+                엑셀양식등록
+              </a>
+            )}
 
             {!hideFulfillmentActions && (
               <button
@@ -1444,14 +1526,16 @@ export function ShippingActions({
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={() => setLogisticsMsgOpen(true)}
-          disabled={!hasSelection}
-          className="rounded-md border bg-white px-3 py-1.5 text-sm font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          물류메세지 등록
-        </button>
+        {showLogisticsMessage && (
+          <button
+            type="button"
+            onClick={() => setLogisticsMsgOpen(true)}
+            disabled={!hasSelection}
+            className="rounded-md border bg-white px-3 py-1.5 text-sm font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            물류메세지 등록
+          </button>
+        )}
 
         {stage && (
           <span className="ml-auto text-xs text-muted-foreground">
@@ -1471,18 +1555,23 @@ export function ShippingActions({
         onOpenChange={setExcelImportOpen}
       />
 
-      <LogisticsMessageDialog
-        open={logisticsMsgOpen}
-        onOpenChange={setLogisticsMsgOpen}
-        selectedOrderIds={selectedOrderIds}
-      />
+      {showLogisticsMessage && (
+        <LogisticsMessageDialog
+          open={logisticsMsgOpen}
+          onOpenChange={setLogisticsMsgOpen}
+          selectedOrderIds={selectedOrderIds}
+        />
+      )}
 
-      <InventoryMappingDialog
-        open={mappingDialogOpen}
-        onOpenChange={setMappingDialogOpen}
-        targets={mappingTargets}
-        onSaved={() => router.refresh()}
-      />
+      {showInventoryMappingAction && (
+        <InventoryMappingDialog
+          open={mappingDialogOpen}
+          onOpenChange={setMappingDialogOpen}
+          targets={mappingTargets}
+          isSelectedScope={hasSelection}
+          onSaved={() => router.refresh()}
+        />
+      )}
 
       <GiftRulesDialog
         open={giftRulesOpen}
@@ -1622,11 +1711,13 @@ function InventoryMappingDialog({
   open,
   onOpenChange,
   targets,
+  isSelectedScope,
   onSaved,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   targets: MappingTarget[]
+  isSelectedScope: boolean
   onSaved: () => void
 }) {
   const [selectedKey, setSelectedKey] = useState('')
@@ -1831,7 +1922,9 @@ function InventoryMappingDialog({
 
         <div className="grid min-h-0 grid-cols-1 gap-3 overflow-hidden p-4 lg:grid-cols-[320px_1fr]">
           <div className="min-h-0 rounded-md border">
-            <div className="border-b bg-muted/40 px-3 py-2 text-xs font-medium">미매핑 상품</div>
+            <div className="border-b bg-muted/40 px-3 py-2 text-xs font-medium">
+              {isSelectedScope ? `선택 주문 미매핑 상품 (${activeTargets.length}건)` : `미매핑 상품 (${activeTargets.length}건)`}
+            </div>
             <div className="max-h-full overflow-auto">
               {activeTargets.map((target) => {
                 const key = getMappingTargetKey(target)
@@ -1859,7 +1952,9 @@ function InventoryMappingDialog({
               })}
               {activeTargets.length === 0 && (
                 <div className="px-3 py-6 text-center text-xs text-muted-foreground">
-                  현재 페이지의 미매핑 상품을 모두 처리했습니다.
+                  {isSelectedScope
+                    ? '선택한 주문의 미매핑 상품을 모두 처리했습니다.'
+                    : '현재 페이지의 미매핑 상품을 모두 처리했습니다.'}
                 </div>
               )}
             </div>

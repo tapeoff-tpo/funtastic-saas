@@ -28,6 +28,13 @@ interface DataTableProps {
   showMappingAction?: boolean
   showAllMappingsAction?: boolean
   showConfirmMappedAction?: boolean
+  showInventoryMappingAction?: boolean
+  showMappingManagementLink?: boolean
+  hidePostMappingActions?: boolean
+  showSplitSetsAction?: boolean
+  showLogisticsMessageAction?: boolean
+  allowSelectedExport?: boolean
+  templateRegistrationInDropdown?: boolean
   showMappingColumn?: boolean
   showScanColumn?: boolean
   canUnlockOrderSnapshots?: boolean
@@ -43,6 +50,13 @@ export function DataTable({
   showMappingAction = false,
   showAllMappingsAction = false,
   showConfirmMappedAction = false,
+  showInventoryMappingAction,
+  showMappingManagementLink,
+  hidePostMappingActions,
+  showSplitSetsAction = false,
+  showLogisticsMessageAction,
+  allowSelectedExport,
+  templateRegistrationInDropdown,
   showMappingColumn: showMappingColumnProp = false,
   showScanColumn = false,
   canUnlockOrderSnapshots = false,
@@ -146,9 +160,15 @@ export function DataTable({
 
   return (
     <div className="min-w-0 space-y-2">
-      {/* Action bar + toolbar merged — ShippingActions + 선택 카운트 + 열 표시 in one row */}
-      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
-        <div className="col-span-2 min-w-0">
+      {/* Action bar + toolbar merged — left primary actions, right secondary actions & page size */}
+      <div
+        data-testid="orders-toolbar"
+        className="flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between lg:gap-4"
+      >
+        <div
+          data-testid="orders-toolbar-primary"
+          className="min-w-0"
+        >
           <ShippingActions
             selectedOrderIds={selectedIds}
             selectedOrders={selectedOrders}
@@ -157,117 +177,129 @@ export function DataTable({
             showMappingAction={showMappingAction}
             showAllMappingsAction={showAllMappingsAction}
             showConfirmMappedAction={showConfirmMappedAction}
+            showInventoryMappingAction={showInventoryMappingAction}
+            showMappingManagementLink={showMappingManagementLink}
+            hidePostMappingActions={hidePostMappingActions}
+            showSplitSetsAction={showSplitSetsAction}
+            showLogisticsMessageAction={showLogisticsMessageAction}
+            allowSelectedExport={allowSelectedExport}
+            templateRegistrationInDropdown={templateRegistrationInDropdown}
           />
         </div>
-        <div className="min-w-0">
-          <ShipAllCurrentOrdersButton
-            onChanged={() => {
-              setRowSelection({})
-              router.refresh()
-            }}
-          />
-        </div>
-        {selectedCount > 0 && (
-          <span className="col-span-2 text-sm text-muted-foreground">
-            {selectedCount}건 선택됨
-          </span>
-        )}
-        <div className="min-w-0">
-          <button
-            type="button"
-            disabled={selectedCount === 0 || deletePending}
-            onClick={() => {
-              if (selectedCount === 0) return
-              // 1차 확인 — 단순 confirm
-              if (
-                !confirm(
-                  `선택한 ${selectedCount}건의 주문을 삭제하시겠습니까?\n\n` +
-                    `※ 관련 송장/클레임 정보도 함께 삭제됩니다.\n` +
-                    `※ 재고 변동 이력은 보존됩니다.`,
-                )
-              ) {
-                return
-              }
-              // 2차 확인 — 되돌릴 수 없음을 명시
-              if (!confirm(`정말 삭제하시겠습니까?\n이 작업은 되돌릴 수 없습니다.`)) {
-                return
-              }
-              startDelete(async () => {
-                const result = await bulkDeleteOrdersAction(selectedIds)
-                if (result.errors.length > 0) {
-                  alert(`삭제 실패: ${result.errors.join('\n')}`)
-                  return
-                }
-                alert(`${result.deleted}건 삭제 완료`)
+        <div
+          data-testid="orders-toolbar-secondary"
+          className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:justify-end lg:ml-auto lg:min-w-[360px] lg:flex-1 lg:pt-2 xl:min-w-[484px]"
+        >
+          {selectedCount > 0 && (
+            <span className="col-span-2 whitespace-nowrap text-sm text-muted-foreground">
+              {selectedCount}건 선택됨
+            </span>
+          )}
+          <div className="min-w-0">
+            <ShipAllCurrentOrdersButton
+              onChanged={() => {
                 setRowSelection({})
                 router.refresh()
-              })
+              }}
+            />
+          </div>
+          <div className="min-w-0">
+            <button
+              type="button"
+              disabled={selectedCount === 0 || deletePending}
+              onClick={() => {
+                if (selectedCount === 0) return
+                // 1차 확인 — 단순 confirm
+                if (
+                  !confirm(
+                    `선택한 ${selectedCount}건의 주문을 삭제하시겠습니까?\n\n` +
+                      `※ 관련 송장/클레임 정보도 함께 삭제됩니다.\n` +
+                      `※ 재고 변동 이력은 보존됩니다.`,
+                  )
+                ) {
+                  return
+                }
+                // 2차 확인 — 되돌릴 수 없음을 명시
+                if (!confirm(`정말 삭제하시겠습니까?\n이 작업은 되돌릴 수 없습니다.`)) {
+                  return
+                }
+                startDelete(async () => {
+                  const result = await bulkDeleteOrdersAction(selectedIds)
+                  if (result.errors.length > 0) {
+                    alert(`삭제 실패: ${result.errors.join('\n')}`)
+                    return
+                  }
+                  alert(`${result.deleted}건 삭제 완료`)
+                  setRowSelection({})
+                  router.refresh()
+                })
+              }}
+              className="w-full whitespace-nowrap rounded-md border border-red-200 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+            >
+              {deletePending ? '삭제 중...' : `주문 삭제${selectedCount > 0 ? ` (${selectedCount})` : ''}`}
+            </button>
+          </div>
+          <div className="relative min-w-0">
+            <button
+              type="button"
+              onClick={() => setShowColumnToggle((v) => !v)}
+              className="w-full whitespace-nowrap rounded-md border px-3 py-1.5 text-sm hover:bg-muted sm:w-auto"
+            >
+              열 표시
+            </button>
+            {showColumnToggle && (
+              <div className="absolute right-0 top-full z-10 mt-1 min-w-[160px] rounded-md border bg-white p-2 shadow-lg">
+                {table.getAllLeafColumns()
+                  .filter((col) => col.getCanHide())
+                  .map((col) => (
+                    <label key={col.id} className="flex items-center gap-2 px-2 py-1 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={col.getIsVisible()}
+                        onChange={col.getToggleVisibilityHandler()}
+                        className="h-3.5 w-3.5 rounded border-gray-300"
+                      />
+                      {typeof col.columnDef.header === 'string'
+                        ? col.columnDef.header
+                        : col.id}
+                    </label>
+                  ))}
+              </div>
+            )}
+          </div>
+          <div className="min-w-0">
+            <ManualStatusChangeButton
+              selectedIds={selectedIds}
+              selectedOrders={selectedOrders}
+              canUnlockOrderSnapshots={canUnlockOrderSnapshots}
+              onChanged={() => {
+                setRowSelection({})
+                router.refresh()
+              }}
+            />
+          </div>
+          <div className="min-w-0">
+            <ManualInvoiceButton
+              selectedOrders={selectedOrders}
+              onChanged={() => {
+                setRowSelection({})
+                router.refresh()
+              }}
+            />
+          </div>
+          <PageSizeSelector
+            pageSize={pageSize}
+            total={total}
+            pageSizeOptions={[25, 50, 100, 200, 500, 1000]}
+            onPageSizeChange={(s) => {
+              void setPageSize(s)
             }}
-            className="w-full rounded-md border border-red-200 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {deletePending ? '삭제 중...' : `주문 삭제${selectedCount > 0 ? ` (${selectedCount})` : ''}`}
-          </button>
-        </div>
-        <div className="relative min-w-0">
-          <button
-            type="button"
-            onClick={() => setShowColumnToggle((v) => !v)}
-            className="w-full rounded-md border px-3 py-1.5 text-sm hover:bg-muted"
-          >
-            열 표시
-          </button>
-          {showColumnToggle && (
-            <div className="absolute right-0 top-full z-10 mt-1 min-w-[160px] rounded-md border bg-white p-2 shadow-lg">
-              {table.getAllLeafColumns()
-                .filter((col) => col.getCanHide())
-                .map((col) => (
-                  <label key={col.id} className="flex items-center gap-2 px-2 py-1 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={col.getIsVisible()}
-                      onChange={col.getToggleVisibilityHandler()}
-                      className="h-3.5 w-3.5 rounded border-gray-300"
-                    />
-                    {typeof col.columnDef.header === 'string'
-                      ? col.columnDef.header
-                      : col.id}
-                  </label>
-                ))}
-            </div>
-          )}
-        </div>
-        <div className="min-w-0">
-          <ManualStatusChangeButton
-            selectedIds={selectedIds}
-            selectedOrders={selectedOrders}
-            canUnlockOrderSnapshots={canUnlockOrderSnapshots}
-            onChanged={() => {
-              setRowSelection({})
-              router.refresh()
+            onPageChange={(p) => {
+              void setPage(p)
             }}
+            className="col-span-2 w-full justify-between sm:w-auto sm:justify-end"
           />
         </div>
-        <div className="min-w-0">
-          <ManualInvoiceButton
-            selectedOrders={selectedOrders}
-            onChanged={() => {
-              setRowSelection({})
-              router.refresh()
-            }}
-          />
-        </div>
-        <PageSizeSelector
-          pageSize={pageSize}
-          total={total}
-          pageSizeOptions={[25, 50, 100, 200, 500, 1000]}
-          onPageSizeChange={(s) => {
-            void setPageSize(s)
-          }}
-          onPageChange={(p) => {
-            void setPage(p)
-          }}
-          className="col-span-2 w-full justify-between sm:ml-auto sm:w-auto sm:justify-start"
-        />
       </div>
 
       {/* Table */}

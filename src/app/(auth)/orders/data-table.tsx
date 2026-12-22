@@ -30,6 +30,7 @@ interface DataTableProps {
   showConfirmMappedAction?: boolean
   showInventoryMappingAction?: boolean
   showMappingManagementLink?: boolean
+  hidePostMappingActions?: boolean
   showSplitSetsAction?: boolean
   showMappingColumn?: boolean
   showScanColumn?: boolean
@@ -48,6 +49,7 @@ export function DataTable({
   showConfirmMappedAction = false,
   showInventoryMappingAction,
   showMappingManagementLink,
+  hidePostMappingActions,
   showSplitSetsAction = false,
   showMappingColumn: showMappingColumnProp = false,
   showScanColumn = false,
@@ -165,6 +167,7 @@ export function DataTable({
             showConfirmMappedAction={showConfirmMappedAction}
             showInventoryMappingAction={showInventoryMappingAction}
             showMappingManagementLink={showMappingManagementLink}
+            hidePostMappingActions={hidePostMappingActions}
             showSplitSetsAction={showSplitSetsAction}
           />
         </div>

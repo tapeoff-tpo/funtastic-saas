@@ -138,16 +138,24 @@ describe('ShippingActions mapping toolbar on /orders', () => {
       />,
     )
 
-    // 세트분리 button must not exist in 신규 tab
+    // 세트분리 & post-mapping buttons from 확정 onward must not exist in 신규 tab
     expect(screen.queryByRole('button', { name: '세트분리' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^확정/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '사은품세팅' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '사은품 규칙 설정' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /발주서 다운로드|엑셀 다운로드/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '다운로드 양식 변경' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '엑셀양식등록' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '물류메세지 등록' })).not.toBeInTheDocument()
     // Old separate buttons must not exist
     expect(screen.queryByRole('button', { name: '전체 매핑' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^매핑(\s*\(\d+\))?$/ })).not.toBeInTheDocument()
 
-    // 0 selected -> 전체상품 매핑하기 & 전체 재고매핑하기
+    // 0 selected -> 전체상품 매핑하기 & 전체 재고매핑하기 & 매핑관리 & 매핑해제
     const allButton = screen.getByRole('button', { name: '전체상품 매핑하기' })
     expect(screen.getByRole('button', { name: '전체 재고매핑하기' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '매핑관리' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '매핑해제' })).toBeInTheDocument()
     fireEvent.click(allButton)
 
     await waitFor(() => {
@@ -227,22 +235,21 @@ describe('ShippingActions mapping toolbar on /orders', () => {
     expect(screen.getByRole('button', { name: '선택 재고매핑 (1개)' })).toBeInTheDocument()
   })
 
-  it('shortens CJ order form download label while preserving dropdown options and export behavior', async () => {
+  it('shortens CJ order form download label on tabs that show export while preserving dropdown options and export behavior', async () => {
     expect(formatExportButtonLabel('CJ대한통운 발주서 양식', 'filtered', 0)).toBe('CJ 발주서 다운로드 · 전체')
     expect(formatExportButtonLabel('CJ대한통운 발주서 양식', 'selected', 0)).toBe('CJ 발주서 다운로드 · 선택')
     expect(formatExportButtonLabel('CJ대한통운 발주서 양식', 'selected', 2)).toBe('CJ 발주서 다운로드 · 선택 (2건)')
 
-    const orders = [makeOrder('o1'), makeOrder('o2')]
+    const orders = [makeOrder('o1', 'mapped'), makeOrder('o2', 'mapped')]
     const { rerender } = render(
       <ShippingActions
         selectedOrderIds={[]}
         selectedOrders={[]}
         allOrders={orders}
-        showMappingAction
-        showAllMappingsAction
+        showMappingAction={false}
+        showAllMappingsAction={false}
         showConfirmMappedAction={false}
-        showInventoryMappingAction
-        showMappingManagementLink
+        hidePostMappingActions={false}
         showSplitSetsAction={false}
       />,
     )
@@ -267,11 +274,10 @@ describe('ShippingActions mapping toolbar on /orders', () => {
         selectedOrderIds={['o1', 'o2']}
         selectedOrders={orders}
         allOrders={orders}
-        showMappingAction
-        showAllMappingsAction
+        showMappingAction={false}
+        showAllMappingsAction={false}
         showConfirmMappedAction={false}
-        showInventoryMappingAction
-        showMappingManagementLink
+        hidePostMappingActions={false}
         showSplitSetsAction={false}
       />,
     )
@@ -321,6 +327,10 @@ describe('ShippingActions mapping toolbar on /orders', () => {
     expect(screen.getByRole('button', { name: '매핑해제 (1)' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '확정 (1)' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '사은품세팅' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '사은품 규칙 설정' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'CJ 발주서 다운로드 · 전체' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '엑셀양식등록' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '물류메세지 등록' })).toBeInTheDocument()
 
     const splitBtn = screen.getByRole('button', { name: '세트분리' })
     expect(splitBtn).toBeEnabled()

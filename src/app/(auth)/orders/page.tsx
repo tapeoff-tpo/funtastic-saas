@@ -320,6 +320,7 @@ export default async function OrdersPage({
           showConfirmMappedAction={false}
           showInventoryMappingAction={isNewTab}
           showMappingManagementLink={isNewTab}
+          hidePostMappingActions={isNewTab}
           showSplitSetsAction={isMappingDoneTab}
           showMappingColumn={isNewTab || isMappingDoneTab || isConfirmedTab}
           showScanColumn={isScanFilterTab}

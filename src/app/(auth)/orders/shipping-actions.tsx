@@ -94,6 +94,7 @@ interface ShippingActionsProps {
   showConfirmMappedAction?: boolean
   showInventoryMappingAction?: boolean
   showMappingManagementLink?: boolean
+  hidePostMappingActions?: boolean
   showSplitSetsAction?: boolean
 }
 
@@ -293,6 +294,7 @@ export function ShippingActions({
   showConfirmMappedAction = false,
   showInventoryMappingAction = showAllMappingsAction || stage === 'mapping',
   showMappingManagementLink = showAllMappingsAction || stage === 'mapping',
+  hidePostMappingActions = showAllMappingsAction,
   showSplitSetsAction = !showAllMappingsAction,
 }: ShippingActionsProps) {
   const router = useRouter()
@@ -345,14 +347,16 @@ export function ShippingActions({
     if (savedScope === 'filtered' || savedScope === 'selected') setExportScope(savedScope)
   }, [])
 
+  const showInvoice = !hidePostMappingActions && (!stage || stage === 'invoice' || stage === 'confirm')
+
   // 컴포넌트 mount 시 양식 목록 1회 fetch (메인 버튼 라벨 표시용)
   useEffect(() => {
-    if (userTemplates !== null) return
+    if (!showInvoice || userTemplates !== null) return
     fetch('/api/shipping/templates')
       .then((r) => r.ok ? r.json() : { templates: [] })
       .then((d: { templates: UserTemplate[] }) => setUserTemplates(d.templates ?? []))
       .catch(() => setUserTemplates([]))
-  }, [userTemplates])
+  }, [showInvoice, userTemplates])
 
   // 드롭다운 외부 클릭 시 닫기
   useEffect(() => {
@@ -1189,11 +1193,11 @@ export function ShippingActions({
   // Determine which action groups to show based on stage
   const showMapping = showMappingAction || stage === 'mapping'
   const hideFulfillmentActions = showMappingAction
-  const showInvoice = !stage || stage === 'invoice' || stage === 'confirm'
   const currentStatus = searchParams.get('status')
   const showMarketplaceInvoiceUpload = currentStatus === 'preparing' || currentStatus === 'ready' || currentStatus === 'shipped'
-  const showShipping = !hideFulfillmentActions && showMarketplaceInvoiceUpload
-  const showPrint = !hideFulfillmentActions && (!stage || stage === 'shipping' || stage === 'done')
+  const showShipping = !hideFulfillmentActions && !hidePostMappingActions && showMarketplaceInvoiceUpload
+  const showPrint = !hideFulfillmentActions && !hidePostMappingActions && (!stage || stage === 'shipping' || stage === 'done')
+  const showLogisticsMessage = !hidePostMappingActions
 
   return (
     <>
@@ -1276,37 +1280,41 @@ export function ShippingActions({
                 {splittingSets ? '분리 중...' : '세트분리'}
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => void handleConfirmMappedOrders()}
-              disabled={confirmingMapped || existingMappedOrders.length === 0}
-              className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-              title={hasSelection ? '선택한 매핑완료 주문을 확인 탭으로 이동 (몰 API 호출 없음)' : '현재 페이지의 매핑완료 주문을 확인 탭으로 이동 (몰 API 호출 없음)'}
-            >
-              {confirmingMapped
-                ? '확정 중...'
-                : `확정${existingMappedOrders.length > 0 ? ` (${existingMappedOrders.length})` : ''}`}
-            </button>
-            <div className="inline-flex">
-              <button
-                type="button"
-                onClick={() => void handleApplyGifts()}
-                disabled={applyingGifts || allOrders.length === 0}
-                className="rounded-l-md border border-pink-200 bg-white px-3 py-1.5 text-sm font-medium text-pink-700 hover:bg-pink-50 disabled:cursor-not-allowed disabled:opacity-50"
-                title={hasSelection ? '선택한 신규 주문에 사은품 규칙 적용' : '현재 페이지 신규 주문에 사은품 규칙 적용'}
-              >
-                {applyingGifts ? '적용 중...' : '사은품세팅'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setGiftRulesOpen(true)}
-                className="flex items-center justify-center rounded-r-md border border-l-0 border-pink-200 bg-white px-2.5 py-1.5 text-pink-700 hover:bg-pink-50"
-                title="사은품 규칙 설정"
-                aria-label="사은품 규칙 설정"
-              >
-                <Settings className="h-4 w-4" />
-              </button>
-            </div>
+            {!hidePostMappingActions && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmMappedOrders()}
+                  disabled={confirmingMapped || existingMappedOrders.length === 0}
+                  className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  title={hasSelection ? '선택한 매핑완료 주문을 확인 탭으로 이동 (몰 API 호출 없음)' : '현재 페이지의 매핑완료 주문을 확인 탭으로 이동 (몰 API 호출 없음)'}
+                >
+                  {confirmingMapped
+                    ? '확정 중...'
+                    : `확정${existingMappedOrders.length > 0 ? ` (${existingMappedOrders.length})` : ''}`}
+                </button>
+                <div className="inline-flex">
+                  <button
+                    type="button"
+                    onClick={() => void handleApplyGifts()}
+                    disabled={applyingGifts || allOrders.length === 0}
+                    className="rounded-l-md border border-pink-200 bg-white px-3 py-1.5 text-sm font-medium text-pink-700 hover:bg-pink-50 disabled:cursor-not-allowed disabled:opacity-50"
+                    title={hasSelection ? '선택한 신규 주문에 사은품 규칙 적용' : '현재 페이지 신규 주문에 사은품 규칙 적용'}
+                  >
+                    {applyingGifts ? '적용 중...' : '사은품세팅'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGiftRulesOpen(true)}
+                    className="flex items-center justify-center rounded-r-md border border-l-0 border-pink-200 bg-white px-2.5 py-1.5 text-pink-700 hover:bg-pink-50"
+                    title="사은품 규칙 설정"
+                    aria-label="사은품 규칙 설정"
+                  >
+                    <Settings className="h-4 w-4" />
+                  </button>
+                </div>
+              </>
+            )}
           </>
         )}
 
@@ -1485,14 +1493,16 @@ export function ShippingActions({
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={() => setLogisticsMsgOpen(true)}
-          disabled={!hasSelection}
-          className="rounded-md border bg-white px-3 py-1.5 text-sm font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          물류메세지 등록
-        </button>
+        {showLogisticsMessage && (
+          <button
+            type="button"
+            onClick={() => setLogisticsMsgOpen(true)}
+            disabled={!hasSelection}
+            className="rounded-md border bg-white px-3 py-1.5 text-sm font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            물류메세지 등록
+          </button>
+        )}
 
         {stage && (
           <span className="ml-auto text-xs text-muted-foreground">

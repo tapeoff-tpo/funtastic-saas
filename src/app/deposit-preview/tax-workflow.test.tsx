@@ -3,6 +3,12 @@ import { expect, it, vi } from 'vitest'
 import { TaxWorkflow } from './tax-workflow'
 import { defaultDepositPeriod } from '@/lib/purchasing/deposit-period'
 
+const { writeVoucher } = vi.hoisted(() => ({ writeVoucher: vi.fn() }))
+vi.mock('xlsx', async (importOriginal) => ({
+  ...await importOriginal<typeof import('xlsx')>(),
+  writeFile: writeVoucher,
+}))
+
 it('lists newest deposits on refresh and ignores previously saved payer-name rules', async () => {
   const workspaceId = 'refresh-test'
   const customers = [{ id: 'customer-1', name: '가온유통', businessNo: '' }]
@@ -248,6 +254,38 @@ it('shows same-name candidates and uses a unique PIN to distinguish them', async
     expect(screen.getByRole('button', { name: '후보 0건' })).toBeVisible()
     expect(matches['same-name']).toMatchObject({ customer: 'B', mode: '수동' })
     expect(matches['with-pin']).toMatchObject({ customer: 'A', mode: '자동' })
+  } finally {
+    localStorage.removeItem(key)
+    sessionStorage.removeItem(key + ':deposits:preview')
+  }
+})
+
+it('exports the sales voucher format for matched live deposits with rounded VAT amounts', async () => {
+  const workspaceId = 'voucher-export'
+  const key = 'funtastic-tax-workflow-preview-v1:b2b:' + workspaceId
+  const refreshDepositsAction = vi.fn().mockResolvedValue({
+    status: 'ready',
+    deposits: [{ id: 'voucher', day: '2026-12-15 10:00:00', payer: '예시상사', amount: 10001 }],
+  })
+  try {
+    render(<TaxWorkflow workspaceId={workspaceId} refreshDepositsAction={refreshDepositsAction}
+      customers={[{ id: 'A', name: '예시상사', businessNo: '012-34-56789' }]} />)
+    fireEvent.click(screen.getByRole('button', { name: '입금 내역 새로고침' }))
+    await screen.findByText('입금 내역 1건을 불러왔습니다.')
+    fireEvent.click(screen.getByRole('button', { name: '자동 매칭' }))
+    fireEvent.click(screen.getByRole('button', { name: '월별 세금계산서' }))
+    expect(screen.getByLabelText('전표일자')).toHaveValue('2026-12-30')
+    fireEvent.click(screen.getByRole('button', { name: '매출전표 엑셀 내려받기' }))
+    await vi.waitFor(() => expect(writeVoucher).toHaveBeenCalledTimes(1))
+    const [book, filename] = writeVoucher.mock.calls[0]
+    const xlsx = await import('xlsx')
+    const reopened = xlsx.read(xlsx.write(book, { type: 'array', bookType: 'xlsx' }))
+    expect(filename).toBe('2026-12-매출전표.xlsx')
+    expect(reopened.SheetNames).toEqual(['1_매출전표 I'])
+    const sheet = reopened.Sheets['1_매출전표 I']
+    expect([sheet.A2.v, sheet.C2.v, sheet.D2.v, sheet.E2.v, sheet.H2.v, sheet.J2.v, sheet.K2.v])
+      .toEqual(['20261230', '0123456789', '예시상사', 9092, 909, '4019', '001'])
+    expect(sheet.M2).toBeUndefined()
   } finally {
     localStorage.removeItem(key)
     sessionStorage.removeItem(key + ':deposits:preview')

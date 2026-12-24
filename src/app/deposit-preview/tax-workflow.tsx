@@ -62,7 +62,7 @@ function save(key: string, state: State) {
   window.dispatchEvent(new Event(localEvent))
 }
 
-export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDepositsAction, lookupOrdersAction }: { customers: TaxCustomer[]; workspaceId?: string; snapshotOwnerId?: string; refreshDepositsAction?: (period: DepositPeriod) => Promise<Source>; lookupOrdersAction?: (id: string) => Promise<DepositOrderLookup> }) {
+export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDepositsAction, lookupOrdersAction, reactivateCustomerAction }: { customers: TaxCustomer[]; workspaceId?: string; snapshotOwnerId?: string; refreshDepositsAction?: (period: DepositPeriod) => Promise<Source>; lookupOrdersAction?: (id: string) => Promise<DepositOrderLookup>; reactivateCustomerAction?: (id: string) => Promise<boolean> }) {
   const [requestSource, setSource] = useState<Source | undefined>(() => refreshDepositsAction ? { status: 'idle', deposits: [] } : undefined)
   const [refreshing, setRefreshing] = useState(false)
   const key = refreshDepositsAction ? storageKey + ':b2b:' + (workspaceId ?? 'preview') : workspaceId ? storageKey + ':' + workspaceId : storageKey
@@ -485,6 +485,7 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
                       </div>
                       {lookupOrdersAction && (
                         <DepositOrderCheck depositId={deposit.id} lookup={lookupOrdersAction} customers={customers}
+                          onReactivate={reactivateCustomerAction}
                           onConfirm={match ? undefined : (customer, orderNo) => assign(deposit, customer, orderNo)} />
                       )}
                     </td>

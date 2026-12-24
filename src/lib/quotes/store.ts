@@ -488,6 +488,20 @@ export async function updateQuoteClient(input: {
   return updated ? quoteClientMetadata(updated) : null
 }
 
+export async function reactivateQuoteClient(input: { userId: string; actorUserId: string; id: string }): Promise<boolean> {
+  const ownedClient = and(eq(quoteClients.userId, input.userId), eq(quoteClients.id, input.id))
+  const [updated] = await db.update(quoteClients).set({
+    dormant: false,
+    updatedByUserId: input.actorUserId,
+    updatedAt: new Date(),
+  }).where(and(ownedClient, eq(quoteClients.dormant, true))).returning({ id: quoteClients.id })
+  if (updated) return true
+
+  const [active] = await db.select({ id: quoteClients.id }).from(quoteClients)
+    .where(and(ownedClient, eq(quoteClients.dormant, false))).limit(1)
+  return Boolean(active)
+}
+
 export async function deleteQuoteClient(input: { userId: string; id: string }) {
   const [deleted] = await db.delete(quoteClients)
     .where(and(eq(quoteClients.userId, input.userId), eq(quoteClients.id, input.id)))

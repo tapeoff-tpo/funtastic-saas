@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { TaxWorkflow } from './tax-workflow'
@@ -321,6 +322,47 @@ it('looks up orders only when expanded and saves the explicitly selected candida
     expect(within(row).getByText('확인한 주문 FT-002')).toBeVisible()
     const saved = JSON.parse(localStorage.getItem(key) ?? '{}')
     expect(saved.matches).toEqual({ 'D-102': { customer: 'B', mode: '수동', reviewed: false, orderNo: 'FT-002' } })
+  } finally {
+    localStorage.removeItem(key)
+  }
+})
+it('reactivates a dormant order candidate before allowing a manual deposit match', async () => {
+  const workspaceId = 'order-reactivation'
+  const key = 'funtastic-tax-workflow-preview-v1:' + workspaceId
+  const reactivateCustomer = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  const lookupOrdersAction = vi.fn().mockResolvedValue({
+    status: 'ready', truncated: false,
+    orders: [{
+      orderNo: 'FT-DORMANT', orderer: '김민수', company: '새봄상사', pin: '98765', businessNo: '',
+      orderedAt: '2026-12-12T00:10:00.000Z', amount: 220000, linked: true,
+      items: [], moreItems: false,
+    }],
+  })
+  function Workflow() {
+    const [dormant, setDormant] = useState(true)
+    return <TaxWorkflow workspaceId={workspaceId} lookupOrdersAction={lookupOrdersAction} customers={[
+      { id: 'B', name: '새봄상사', businessNo: '123-45-22222', b2bPin: '98765', dormant },
+    ]} reactivateCustomerAction={async (id) => {
+      const success = await reactivateCustomer(id)
+      if (success) setDormant(false)
+      return success
+    }} />
+  }
+
+  try {
+    render(<Workflow />)
+    const row = within(screen.getByText('2026-12-12').closest('tr')!)
+    fireEvent.click(row.getByText('주문 확인'))
+    const reactivate = await row.findByRole('button', { name: '휴면 해제' })
+    expect(row.queryByRole('button', { name: '이 거래처로 매칭' })).not.toBeInTheDocument()
+    fireEvent.click(reactivate)
+    expect(await row.findByRole('alert')).toHaveTextContent('휴면을 해제하지 못했습니다.')
+    fireEvent.click(row.getByRole('button', { name: '휴면 해제' }))
+    const match = await row.findByRole('button', { name: '이 거래처로 매칭' })
+    expect(reactivateCustomer.mock.calls).toEqual([['B'], ['B']])
+    expect(localStorage.getItem(key)).toBeNull()
+    fireEvent.click(match)
+    expect(row.getByText('확인한 주문 FT-DORMANT')).toBeVisible()
   } finally {
     localStorage.removeItem(key)
   }

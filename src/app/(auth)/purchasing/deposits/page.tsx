@@ -1,9 +1,10 @@
 import { redirect } from 'next/navigation'
 import { TaxWorkflow } from '@/app/deposit-preview/tax-workflow'
-import { lookupB2bDepositOrders, refreshB2bDeposits } from './actions'
+import { lookupB2bDepositOrders, reactivateDepositCustomer, refreshB2bDeposits } from './actions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCurrentUser } from '@/lib/auth/current-user'
-import { assertMenuAccess } from '@/lib/auth/menu-access'
+import { assertMenuAccess, getUserMenuAccess } from '@/lib/auth/menu-access'
+import { canEditMenu } from '@/lib/auth/menu-permissions'
 import { listQuoteClients } from '@/lib/quotes/store'
 
 export const metadata = { title: '입금·세금계산서' }
@@ -15,7 +16,7 @@ export default async function DepositsPage() {
   await assertMenuAccess('/purchasing/deposits')
   await assertMenuAccess('/operations/clients')
   const workspaceId = await getWorkspaceUserId(user.id)
-  const directory = await listQuoteClients(workspaceId)
+  const [directory, access] = await Promise.all([listQuoteClients(workspaceId), getUserMenuAccess(user.id, user)])
   const customers = directory.map((client) => ({
     id: client.id,
     name: client.clientName,
@@ -25,5 +26,6 @@ export default async function DepositsPage() {
     b2bPin: client.b2bPin,
   }))
 
-  return <TaxWorkflow customers={customers} workspaceId={workspaceId} snapshotOwnerId={user.id} refreshDepositsAction={refreshB2bDeposits} lookupOrdersAction={lookupB2bDepositOrders} />
+  return <TaxWorkflow customers={customers} workspaceId={workspaceId} snapshotOwnerId={user.id} refreshDepositsAction={refreshB2bDeposits} lookupOrdersAction={lookupB2bDepositOrders}
+    reactivateCustomerAction={canEditMenu(access, '/operations/clients') ? reactivateDepositCustomer : undefined} />
 }

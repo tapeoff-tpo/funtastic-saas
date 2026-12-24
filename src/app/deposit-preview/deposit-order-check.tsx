@@ -24,14 +24,17 @@ function findCustomer(order: DepositOrder, customers: TaxCustomer[]) {
   return customer
 }
 
-export function DepositOrderCheck({ depositId, lookup, customers, onConfirm }: {
+export function DepositOrderCheck({ depositId, lookup, customers, onConfirm, onReactivate }: {
   depositId: string
   lookup: (depositId: string) => Promise<DepositOrderLookup>
   customers: TaxCustomer[]
   onConfirm?: (customerId: string, orderNo: string) => void
+  onReactivate?: (customerId: string) => Promise<boolean>
 }) {
   const [result, setResult] = useState<DepositOrderLookup>()
   const [loading, setLoading] = useState(false)
+  const [reactivating, setReactivating] = useState<string>()
+  const [reactivateFeedback, setReactivateFeedback] = useState<{ customerId: string; success: boolean }>()
 
   async function load() {
     setLoading(true)
@@ -41,6 +44,19 @@ export function DepositOrderCheck({ depositId, lookup, customers, onConfirm }: {
       setResult({ status: 'unavailable' })
     } finally {
       setLoading(false)
+    }
+  }
+
+  async function reactivate(customerId: string) {
+    if (!onReactivate || reactivating) return
+    setReactivating(customerId)
+    setReactivateFeedback(undefined)
+    try {
+      setReactivateFeedback({ customerId, success: await onReactivate(customerId) })
+    } catch {
+      setReactivateFeedback({ customerId, success: false })
+    } finally {
+      setReactivating(undefined)
     }
   }
 
@@ -77,6 +93,17 @@ export function DepositOrderCheck({ depositId, lookup, customers, onConfirm }: {
                   {customer ? (
                     <>
                       <span>SaaS 거래처 <strong>{customer.name}</strong>{customer.businessNo && ' · ' + customer.businessNo}{customer.dormant && ' · 휴면'}</span>
+                      {customer.dormant && onReactivate && (
+                        <button type="button" className={button + ' disabled:opacity-50'} disabled={Boolean(reactivating)}
+                          onClick={() => void reactivate(customer.id)}>
+                          {reactivating === customer.id ? '해제 중…' : '휴면 해제'}
+                        </button>
+                      )}
+                      {reactivateFeedback?.customerId === customer.id && (
+                        reactivateFeedback.success
+                          ? <span role="status" className="text-muted-foreground">휴면 상태를 해제했습니다.</span>
+                          : <span role="alert" className="text-destructive">휴면을 해제하지 못했습니다. 다시 시도해 주세요.</span>
+                      )}
                       {onConfirm && !customer.dormant && (
                         <button type="button" className={button} onClick={() => onConfirm(customer.id, order.orderNo)}>
                           이 거래처로 매칭

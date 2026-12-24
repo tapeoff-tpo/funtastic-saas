@@ -26,3 +26,32 @@ export function repairToken(workspaceId: string, input: RepairRequest, order: un
   const proposal = { orderId, orderNumber, marketplaceId, itemId, productName, optionText, marketplaceItemId, sku }
   return createHash('sha256').update(JSON.stringify({ workspaceId, proposal, order, item })).digest('hex')
 }
+
+const safeMarketplaceStatuses = new Set(['new', '신규', '신규주문', '결제완료', '입금완료', '배송준비', '배송준비중'])
+const safeCollectionStatuses = new Set(['new', 'ready'])
+export function assessRepairOrder(order: { status: string; previousStatus: string | null; mappedAt: Date | null; mappedByUserId: string | null; preparingAt: Date | null; isCopy: boolean; marketplaceStatus: string | null; marketplaceCollectionStatus: string | null; rawData: unknown }, hasShipment: boolean, hasClaim: boolean): string[] {
+  const reasons: string[] = []
+  if (order.status !== 'new' || order.previousStatus || order.preparingAt) reasons.push('LOCAL_STATUS_UNSAFE')
+  if (order.mappedAt || order.mappedByUserId) reasons.push('ORDER_MAPPED')
+  if (order.isCopy) reasons.push('COPY_ORDER')
+  if (hasShipment) reasons.push('SHIPMENT_RECORD_PRESENT')
+  if (hasClaim) reasons.push('CLAIM_RECORD_PRESENT')
+  const status = order.marketplaceStatus?.trim().toLowerCase()
+  if (!status) reasons.push('MARKETPLACE_STATUS_MISSING')
+  else if (!safeMarketplaceStatuses.has(status)) reasons.push('MARKETPLACE_STATUS_UNSAFE_OR_UNKNOWN')
+  const collectionStatus = order.marketplaceCollectionStatus?.trim().toLowerCase()
+  if (collectionStatus && !safeCollectionStatuses.has(collectionStatus)) reasons.push('COLLECTION_STATUS_UNSAFE_OR_UNKNOWN')
+  if (order.rawData && typeof order.rawData === 'object' && !Array.isArray(order.rawData)) {
+    const raw = order.rawData as Record<string, unknown>
+    if (['itemSplit', 'setSplit', 'preMappingSetSplit'].some(key => raw[key] != null)) reasons.push('SPLIT_EVIDENCE')
+    if (['items', 'orderItems', 'order_items'].some(key => Array.isArray(raw[key]) && (raw[key] as unknown[]).length > 1)) reasons.push('MULTIPLE_SOURCE_ITEMS')
+    if (['status', 'orderStatus', 'shippingStatus', 'claimStatus'].some(key => {
+      const value = raw[key]
+      if (value == null || value === '') return false
+      if (typeof value !== 'string') return true
+      const normalized = value.trim().toLowerCase()
+      return !safeMarketplaceStatuses.has(normalized) && !(key === 'claimStatus' && ['none', '없음'].includes(normalized))
+    })) reasons.push('CONFLICTING_SOURCE_STATUS')
+  } else if (order.rawData != null) reasons.push('SOURCE_DATA_AMBIGUOUS')
+  return reasons
+}

@@ -2,7 +2,7 @@ import { revalidatePath } from 'next/cache'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { assertMenuAccess } from '@/lib/auth/menu-access'
+import { assertMenuAccess, assertMenuEdit } from '@/lib/auth/menu-access'
 import { createClient } from '@/lib/auth/server'
 import { createQuoteClient, listQuoteClientGroups, listQuoteClients, listQuoteClientsPage } from '@/lib/quotes/store'
 
@@ -12,6 +12,7 @@ const clientSchema = z.object({
   clientName: z.string().max(1_000).default(''),
   clientGroup: z.string().max(300).optional(),
   funtasticId: z.string().max(200).optional(),
+  b2bPin: z.string().trim().regex(/^(?:[0-9]{5})?$/).nullish(),
   representativeName: z.string().max(300).default(''),
   contactName: z.string().max(300).default(''),
   contactPhone: z.string().max(200).default(''),
@@ -66,6 +67,7 @@ export async function POST(request: NextRequest) {
     if (!current) return NextResponse.json({ error: '로그인이 필요합니다.' }, { status: 401 })
     const body = z.object({ client: clientSchema }).safeParse(await request.json().catch(() => null))
     if (!body.success) return NextResponse.json({ error: '거래처 정보를 확인해주세요.' }, { status: 400 })
+    if (body.data.client.b2bPin) await assertMenuEdit('/operations/clients')
     const client = await createQuoteClient({ ...current, client: body.data.client })
     revalidatePath('/operations/clients')
     revalidatePath('/purchasing/quotes')

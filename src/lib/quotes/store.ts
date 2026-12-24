@@ -455,12 +455,26 @@ export async function createQuoteClient(input: {
 }): Promise<QuoteWorkspaceClient> {
   const client = normalizedQuoteClient(input.client)
   if (!client.clientName) throw new Error('거래처명을 입력해주세요.')
-  const [created] = await db.insert(quoteClients).values({
-    ...client,
-    userId: input.userId,
-    createdByUserId: input.actorUserId,
-    updatedByUserId: input.actorUserId,
-  }).returning(quoteClientColumns)
+  const b2bPin = input.client.b2bPin?.trim() || null
+  if (b2bPin && !/^[0-9]{5}$/.test(b2bPin)) throw new Error('B2B 입금 PIN은 숫자 5자리로 입력해주세요.')
+
+  const [created] = await db.transaction(async (tx) => {
+    if (b2bPin) {
+      // Serialize registrations using the same workspace PIN.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'quote-client-pin:' + input.userId + ':' + b2bPin}, 0))`)
+      const [existing] = await tx.select({ id: quoteClients.id }).from(quoteClients)
+        .where(and(eq(quoteClients.userId, input.userId), eq(quoteClients.b2bPin, b2bPin))).limit(1)
+      if (existing) throw new Error('이미 다른 거래처에 등록된 B2B 입금 PIN입니다.')
+    }
+
+    return tx.insert(quoteClients).values({
+      ...client,
+      b2bPin,
+      userId: input.userId,
+      createdByUserId: input.actorUserId,
+      updatedByUserId: input.actorUserId,
+    }).returning(quoteClientColumns)
+  })
   if (!created) throw new Error('거래처 정보를 저장하지 못했습니다.')
   return quoteClientMetadata(created)
 }

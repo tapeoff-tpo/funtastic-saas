@@ -291,3 +291,37 @@ it('exports the sales voucher format for matched live deposits with rounded VAT 
     sessionStorage.removeItem(key + ':deposits:preview')
   }
 })
+
+it('looks up orders only when expanded and saves the explicitly selected candidate and order number', async () => {
+  const workspaceId = 'order-check'
+  const key = 'funtastic-tax-workflow-preview-v1:' + workspaceId
+  const lookupOrdersAction = vi.fn().mockResolvedValue({
+    status: 'ready', truncated: false,
+    orders: [
+      { orderNo: 'FT-001', orderer: '이서진', company: '새봄상사', pin: '56789', businessNo: '',
+        orderedAt: '2026-12-12T00:05:00.000Z', amount: 220000, linked: true,
+        items: [{ productName: '수납 바구니', quantity: 10 }], moreItems: false },
+      { orderNo: 'FT-002', orderer: '김민수', company: '새봄상사', pin: '98765', businessNo: '',
+        orderedAt: '2026-12-12T00:10:00.000Z', amount: 220000, linked: false,
+        items: [{ productName: '서랍 정리함', quantity: 20 }], moreItems: false },
+    ],
+  })
+  try {
+    render(<TaxWorkflow workspaceId={workspaceId} lookupOrdersAction={lookupOrdersAction} customers={[
+      { id: 'A', name: '새봄상사', businessNo: '123-45-11111', b2bPin: '56789' },
+      { id: 'B', name: '새봄상사', businessNo: '123-45-22222', b2bPin: '98765' },
+    ]} />)
+    const row = screen.getByText('2026-12-12').closest('tr')!
+    expect(lookupOrdersAction).not.toHaveBeenCalled()
+    fireEvent.click(within(row).getByText('주문 확인'))
+    await within(row).findByText('서랍 정리함 × 20')
+    expect(lookupOrdersAction).toHaveBeenCalledExactlyOnceWith('D-102')
+    expect(localStorage.getItem(key)).toBeNull()
+    fireEvent.click(within(row).getAllByRole('button', { name: '이 거래처로 매칭' })[1])
+    expect(within(row).getByText('확인한 주문 FT-002')).toBeVisible()
+    const saved = JSON.parse(localStorage.getItem(key) ?? '{}')
+    expect(saved.matches).toEqual({ 'D-102': { customer: 'B', mode: '수동', reviewed: false, orderNo: 'FT-002' } })
+  } finally {
+    localStorage.removeItem(key)
+  }
+})

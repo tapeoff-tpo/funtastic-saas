@@ -1,5 +1,6 @@
 import 'server-only'
 import { z } from 'zod'
+import { depositOrderCandidatesSchema, type DepositOrderLookup } from './deposit-order-candidates'
 import { isDepositPeriod, type DepositPeriod } from './deposit-period'
 
 const depositSchema = z.object({
@@ -14,24 +15,30 @@ const responseSchema = z.object({
   deposits: z.array(depositSchema).max(500),
 })
 
+function depositRequest(path: string, token: string) {
+  const origin = new URL(process.env.B2B_DEPOSIT_ORIGIN || 'https://funtasticb2b.com')
+  const isLocal = process.env.NODE_ENV === 'development' && origin.hostname === '127.0.0.1'
+  if (origin.protocol !== 'https:' && !isLocal) throw new Error('HTTPS required')
+  return {
+    url: new URL(path, origin),
+    options: {
+      headers: { Authorization: 'Bearer ' + token },
+      cache: 'no-store' as const,
+      redirect: 'error' as const,
+      signal: AbortSignal.timeout(20000),
+    },
+  }
+}
+
 export async function getB2bDeposits(period: DepositPeriod) {
   if (!isDepositPeriod(period)) return { status: 'invalid-period' as const, deposits: [] }
   const token = process.env.SAAS_DEPOSIT_SYNC_TOKEN?.trim()
   if (!token) return { status: 'unconfigured' as const, deposits: [] }
 
   try {
-    const origin = new URL(process.env.B2B_DEPOSIT_ORIGIN || 'https://funtasticb2b.com')
-    const isLocal = process.env.NODE_ENV === 'development' && origin.hostname === '127.0.0.1'
-    if (origin.protocol !== 'https:' && !isLocal) throw new Error('HTTPS required')
-    const url = new URL('/api/integrations/saas/deposits', origin)
+    const { url, options } = depositRequest('/api/integrations/saas/deposits', token)
     url.searchParams.set('from', period.from)
     url.searchParams.set('to', period.to)
-    const options = {
-      headers: { Authorization: 'Bearer ' + token },
-      cache: 'no-store' as const,
-      redirect: 'error' as const,
-      signal: AbortSignal.timeout(20000),
-    }
     const deposits = new Map<string, z.infer<typeof depositSchema>>()
     const cursors = new Set<string>()
     for (;;) {
@@ -51,5 +58,21 @@ export async function getB2bDeposits(period: DepositPeriod) {
     }
   } catch {
     return { status: 'unavailable' as const, deposits: [] }
+  }
+}
+
+export async function getB2bDepositOrders(depositId: string): Promise<DepositOrderLookup> {
+  const token = process.env.SAAS_DEPOSIT_SYNC_TOKEN?.trim()
+  if (!token || typeof depositId !== 'string' || !/^b2b:[a-z0-9_-]{1,100}$/i.test(depositId)) {
+    return { status: 'unavailable' }
+  }
+  try {
+    const { url, options } = depositRequest('/api/integrations/saas/deposits/orders', token)
+    url.searchParams.set('depositId', depositId.slice(4))
+    const response = await fetch(url, options)
+    if (!response.ok) return { status: 'unavailable' }
+    return { status: 'ready', ...depositOrderCandidatesSchema.parse(await response.json()) }
+  } catch {
+    return { status: 'unavailable' }
   }
 }

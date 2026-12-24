@@ -1,6 +1,8 @@
 'use client'
 
 import Link from 'next/link'
+import type { DepositOrderLookup } from '@/lib/purchasing/deposit-order-candidates'
+import { DepositOrderCheck } from './deposit-order-check'
 import { defaultDepositPeriod, isDepositPeriod, type DepositPeriod } from '@/lib/purchasing/deposit-period'
 import { useMemo, useSyncExternalStore, useState } from 'react'
 
@@ -8,7 +10,7 @@ export type TaxCustomer = { id: string; name: string; businessNo: string; contac
 
 
 type Deposit = { id: string; day: string; payer: string; amount: number; salesMonth?: string }
-type Match = { customer: string; mode: '수동' | '자동'; reviewed: boolean }
+type Match = { customer: string; mode: '수동' | '자동'; reviewed: boolean; orderNo?: string }
 type State = { deposits: Deposit[]; rules: Record<string, string>; matches: Record<string, Match> }
 
 const initial: State = {
@@ -60,7 +62,7 @@ function save(key: string, state: State) {
   window.dispatchEvent(new Event(localEvent))
 }
 
-export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDepositsAction }: { customers: TaxCustomer[]; workspaceId?: string; snapshotOwnerId?: string; refreshDepositsAction?: (period: DepositPeriod) => Promise<Source> }) {
+export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDepositsAction, lookupOrdersAction }: { customers: TaxCustomer[]; workspaceId?: string; snapshotOwnerId?: string; refreshDepositsAction?: (period: DepositPeriod) => Promise<Source>; lookupOrdersAction?: (id: string) => Promise<DepositOrderLookup> }) {
   const [requestSource, setSource] = useState<Source | undefined>(() => refreshDepositsAction ? { status: 'idle', deposits: [] } : undefined)
   const [refreshing, setRefreshing] = useState(false)
   const key = refreshDepositsAction ? storageKey + ':b2b:' + (workspaceId ?? 'preview') : workspaceId ? storageKey + ':' + workspaceId : storageKey
@@ -243,12 +245,11 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
     setMessage('실제 입금 ' + deposits.length + '건을 현재 탭에 불러왔습니다.')
   }
 
-  function assign(deposit: Deposit) {
-    const customer = selected[deposit.id]
+  function assign(deposit: Deposit, customer = selected[deposit.id], orderNo?: string) {
     if (!activeIds.has(customer)) return
     saveWorkflow({
       ...state,
-      matches: { ...state.matches, [deposit.id]: { customer, mode: '수동', reviewed: false } },
+      matches: { ...state.matches, [deposit.id]: { customer, mode: '수동', reviewed: false, orderNo } },
     })
     setSelected((current) => ({ ...current, [deposit.id]: '' }))
     setCustomerSearch(null)
@@ -417,6 +418,7 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
                     <td>{deposit.day}</td><td>{deposit.payer || "미기재"}</td><td>{money.format(deposit.amount)}</td>
                     <td>
                       {match && <div className="mb-1 font-medium">{customerNames.get(match.customer) ?? '거래처 확인 필요'} · {match.mode}</div>}
+                      {match?.orderNo && <p className="mb-1 text-xs text-muted-foreground">확인한 주문 {match.orderNo}</p>}
                       {candidates && (
                         <div className="mb-2 rounded-md border bg-muted/40 p-2">
                           <p className="text-xs font-medium">매칭 후보 {candidates.length}곳 · 직접 확인</p>
@@ -481,6 +483,10 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
                         </div>
                         <button type="button" className={control + ' disabled:opacity-50'} disabled={!selected[deposit.id]} onClick={() => assign(deposit)}>매칭 저장</button>
                       </div>
+                      {lookupOrdersAction && (
+                        <DepositOrderCheck depositId={deposit.id} lookup={lookupOrdersAction} customers={customers}
+                          onConfirm={match ? undefined : (customer, orderNo) => assign(deposit, customer, orderNo)} />
+                      )}
                     </td>
                   </tr>
                 )

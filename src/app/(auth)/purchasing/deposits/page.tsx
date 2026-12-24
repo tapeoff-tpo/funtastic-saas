@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 import { TaxWorkflow } from '@/app/deposit-preview/tax-workflow'
-import { refreshB2bDeposits } from './actions'
+import { lookupB2bDepositOrders, refreshB2bDeposits } from './actions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { assertMenuAccess } from '@/lib/auth/menu-access'
@@ -25,5 +25,5 @@ export default async function DepositsPage() {
     b2bPin: client.b2bPin,
   }))
 
-  return <TaxWorkflow customers={customers} workspaceId={workspaceId} snapshotOwnerId={user.id} refreshDepositsAction={refreshB2bDeposits} />
+  return <TaxWorkflow customers={customers} workspaceId={workspaceId} snapshotOwnerId={user.id} refreshDepositsAction={refreshB2bDeposits} lookupOrdersAction={lookupB2bDepositOrders} />
 }

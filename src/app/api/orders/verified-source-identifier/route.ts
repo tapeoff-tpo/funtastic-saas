@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { and, eq, inArray } from 'drizzle-orm'
 import { db } from '@/lib/db'
-import { claims, inventory, mappingCodes, mappingComponents, mappingSources, orderItems, orderItemSourceIdentifiers, orders, products, productVariants, shipments } from '@/lib/db/schema'
+import { claims, inventory, mappingCodes, mappingComponents, mappingSources, marketplaceConnections, orderItems, orderItemSourceIdentifiers, orders, products, productVariants, shipments } from '@/lib/db/schema'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
 import { canEditMenu } from '@/lib/auth/menu-permissions'
@@ -30,6 +30,9 @@ export async function POST(request: Request) {
     const result = await db.transaction(async tx => {
       const [order] = await tx.select().from(orders).where(and(eq(orders.id, input.orderId), eq(orders.userId, workspaceId))).for('update')
       if (!order) throw new Error('ineligible')
+      if (!order.connectionId) throw new Error('account unverified')
+      const [connection] = await tx.select({ storeAlias: marketplaceConnections.storeAlias }).from(marketplaceConnections).where(and(eq(marketplaceConnections.id, order.connectionId), eq(marketplaceConnections.userId, workspaceId), eq(marketplaceConnections.marketplaceId, input.marketplaceId))).for('update')
+      if (!connection || connection.storeAlias !== input.sourceAccount) throw new Error('account mismatch')
       const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id)).for('update')
       if (items.length !== 1) throw new Error('ineligible')
       const item = items[0]

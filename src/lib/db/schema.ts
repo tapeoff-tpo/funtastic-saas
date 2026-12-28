@@ -217,6 +217,24 @@ export const orderItems = pgTable(
   ],
 )
 
+// Verified marketplace identifiers supplement, but never replace, collected item data.
+export const orderItemSourceIdentifiers = pgTable('order_item_source_identifiers', {
+  orderItemId: uuid('order_item_id').primaryKey().references(() => orderItems.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id').notNull(),
+  marketplaceId: varchar('marketplace_id', { length: 50 }).notNull(),
+  marketplaceProductId: varchar('marketplace_product_id', { length: 100 }).notNull(),
+  mappingCodeId: uuid('mapping_code_id').notNull(),
+  componentSku: varchar('component_sku', { length: 100 }).notNull(),
+  marketplaceOptionId: text('marketplace_option_id').notNull(),
+  productName: text('product_name').notNull(),
+  optionText: text('option_text'),
+  sourceItemId: text('source_item_id').notNull(),
+  sourceAccount: text('source_account').notNull(),
+  evidenceHash: varchar('evidence_hash', { length: 64 }).notNull(),
+  verifiedBy: uuid('verified_by').notNull(),
+  verifiedAt: timestamp('verified_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [uniqueIndex('order_item_source_identifier_origin_unique').on(table.userId, table.marketplaceId, table.sourceAccount, table.sourceItemId)])
+
 export const orderMemos = pgTable(
   'order_memos',
   {

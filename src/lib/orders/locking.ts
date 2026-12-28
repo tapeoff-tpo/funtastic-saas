@@ -5,6 +5,7 @@ import {
   mappingComponents,
   mappingSources,
   orderItems,
+  orderItemSourceIdentifiers,
   orders,
   products,
   productVariants,
@@ -184,6 +185,7 @@ export async function lockOrderItemsForOrders(
       orderId: orderItems.orderId,
       marketplaceId: orders.marketplaceId,
       marketplaceItemId: orderItems.marketplaceItemId,
+      verifiedProductId: orderItemSourceIdentifiers.marketplaceProductId,
       productName: orderItems.productName,
       optionText: orderItems.optionText,
       quantity: orderItems.quantity,
@@ -198,6 +200,17 @@ export async function lockOrderItemsForOrders(
     })
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .leftJoin(orderItemSourceIdentifiers, and(
+      eq(orderItemSourceIdentifiers.orderItemId, orderItems.id),
+      eq(orderItemSourceIdentifiers.userId, orders.userId),
+      eq(orderItemSourceIdentifiers.marketplaceId, orders.marketplaceId),
+      eq(orderItemSourceIdentifiers.productName, orderItems.productName),
+      sql`${orderItemSourceIdentifiers.optionText} IS NOT DISTINCT FROM ${orderItems.optionText}`,
+      sql`EXISTS (SELECT 1 FROM mapping_sources ms WHERE ms.user_id = ${orders.userId} AND ms.marketplace_id = ${orders.marketplaceId} AND ms.marketplace_product_id = ${orderItemSourceIdentifiers.marketplaceProductId} AND ms.marketplace_option_id = ${orderItemSourceIdentifiers.marketplaceOptionId} AND ms.mapping_code_id = ${orderItemSourceIdentifiers.mappingCodeId})`,
+      sql`EXISTS (SELECT 1 FROM mapping_codes mc WHERE mc.id = ${orderItemSourceIdentifiers.mappingCodeId} AND mc.user_id = ${orders.userId} AND mc.is_active = true)`,
+      sql`(SELECT count(*) FROM mapping_components c WHERE c.user_id = ${orders.userId} AND c.mapping_code_id = ${orderItemSourceIdentifiers.mappingCodeId}) = 1`,
+      sql`EXISTS (SELECT 1 FROM mapping_components c WHERE c.user_id = ${orders.userId} AND c.mapping_code_id = ${orderItemSourceIdentifiers.mappingCodeId} AND c.sku = ${orderItemSourceIdentifiers.componentSku} AND c.quantity = 1)`,
+    ))
     .where(and(eq(orders.userId, userId), inArray(orderItems.orderId, uniqueOrderIds)))
 
   const unlockedItems = itemRows.filter((item) =>
@@ -271,6 +284,7 @@ export async function lockOrderItemsForOrders(
   const componentSkus = componentRows.map((component) => component.sku)
   const candidateSkus = unlockedItems.flatMap((item) => [
     item.marketplaceItemId ?? '',
+    item.verifiedProductId ?? '',
     item.sku ?? '',
     ...getRawMappingCandidateIdsForItem(item.rawData, item.marketplaceItemId),
   ])
@@ -294,7 +308,7 @@ export async function lockOrderItemsForOrders(
 
   const buildSnapshot = (item: typeof unlockedItems[number]): Snapshot | null => {
     const candidateIds = Array.from(new Set(
-      [item.marketplaceItemId, item.sku, ...getRawMappingCandidateIdsForItem(item.rawData, item.marketplaceItemId)]
+      [item.marketplaceItemId, item.sku, item.verifiedProductId, ...getRawMappingCandidateIdsForItem(item.rawData, item.marketplaceItemId)]
         .map((id) => id?.trim())
         .filter((id): id is string => Boolean(id))
         .filter((id) => !isIgnoredMappingCandidate(item.marketplaceId, id)),

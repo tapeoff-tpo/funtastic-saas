@@ -9,6 +9,7 @@ import { db } from '@/lib/db'
 import { claims, orders, orderItems } from '@/lib/db/schema'
 import { eq, and, desc, count, inArray, sql } from 'drizzle-orm'
 import type { ClaimType, ClaimStatus } from './types'
+import type { ClaimWorkflow } from '@/lib/cs/claim-workflow'
 
 const DEFAULT_PAGE_SIZE = 50
 
@@ -29,6 +30,7 @@ export interface ClaimWithOrder {
   claimType: ClaimType
   claimStatus: ClaimStatus
   reason: string | null
+  workflow: ClaimWorkflow | null
   requestedAt: Date
   createdAt: Date
   updatedAt: Date
@@ -76,6 +78,7 @@ export async function getClaims(
       claimType: claims.claimType,
       claimStatus: claims.claimStatus,
       reason: claims.reason,
+      workflow: sql<ClaimWorkflow | null>`${claims.rawData}->'_csWorkflow'`,
       requestedAt: claims.requestedAt,
       createdAt: claims.createdAt,
       updatedAt: claims.updatedAt,
@@ -121,6 +124,7 @@ export async function getClaims(
     claimType: row.claimType as ClaimType,
     claimStatus: row.claimStatus as ClaimStatus,
     reason: row.reason,
+    workflow: row.workflow ?? null,
     requestedAt: row.requestedAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,

@@ -1850,6 +1850,7 @@ export async function upsertClaim(
         eq(claims.userId, userId),
         sql`coalesce(${claims.rawData}->>'source', '') NOT IN ('manual-cs', 'naver-safe-import')`,
         sql`coalesce(${claims.rawData}->>'naverSafeProtected', 'false') <> 'true'`,
+        sql`NOT (coalesce(${claims.rawData}, '{}'::jsonb) ? '_csWorkflow')`,
       ),
     })
     .returning({ id: claims.id })

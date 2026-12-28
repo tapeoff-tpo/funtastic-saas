@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
+import { ClaimWorkflowEditor } from '@/components/cs/claim-workflow-editor'
 import { updateClaimStatus, updateClaimMemo } from '@/lib/orders/claims-actions'
 import type { ClaimWithOrder } from '@/lib/orders/claims-queries'
 import type { ClaimStatus } from '@/lib/orders/types'
@@ -128,6 +129,10 @@ function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
         />
       </td>
 
+      <td className="px-3 py-3">
+        <ClaimWorkflowEditor id={claim.id} workflow={claim.workflow} />
+      </td>
+
       {/* 액션 */}
       <td className="px-3 py-3">
         <div className="flex flex-col gap-1">
@@ -193,6 +198,7 @@ export function ClaimsTable({ claims, total, page, pageSize }: ClaimsTableProps)
               <th className="px-3 py-3">상태</th>
               <th className="px-3 py-3">접수일</th>
               <th className="px-3 py-3">사유/메모</th>
+              <th className="px-3 py-3">물류 / 담당 / 몰</th>
               <th className="px-3 py-3">액션</th>
             </tr>
           </thead>

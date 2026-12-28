@@ -82,8 +82,18 @@ export async function collectCsForConnection(params: {
           if (await upsertClaim(claim, userId)) claimsCollected++
         }
       } catch (error) {
-        if (!(error instanceof MarketplaceApiError && error.statusCode === 501)) throw error
+        if (error instanceof MarketplaceApiError && error.statusCode === 501) {
+          if (scope === 'claims') {
+            throw new Error('이 판매처의 클레임 수집은 지원되지 않습니다.')
+          }
+        } else {
+          throw error
+        }
       }
+    }
+
+    if (scope === 'inquiries' && !adapter.getInquiries) {
+      throw new Error('이 판매처의 문의 수집은 지원되지 않습니다.')
     }
 
     if (scope !== 'claims' && adapter.getInquiries) {

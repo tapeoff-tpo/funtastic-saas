@@ -15,8 +15,6 @@ import { eq, and } from 'drizzle-orm'
 import { createClient } from '@/lib/auth/server'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import type { ClaimStatus } from './types'
-import { isValidTransition } from './types'
-import { updateOrderStatus } from './actions'
 
 type ActionResult = { success: boolean; error?: string }
 
@@ -40,40 +38,7 @@ export async function updateClaimStatus(
 
   const workspaceUserId = await getWorkspaceUserId(user.id)
 
-  if (status === 'completed') {
-    const [claim] = await db
-      .select({
-        id: claims.id,
-        orderId: claims.orderId,
-        claimType: claims.claimType,
-        orderStatus: orders.status,
-      })
-      .from(claims)
-      .leftJoin(orders, and(eq(orders.id, claims.orderId), eq(orders.userId, workspaceUserId)))
-      .where(and(
-        eq(claims.id, claimId),
-        eq(claims.userId, workspaceUserId),
-      ))
-      .limit(1)
-
-    if (!claim) {
-      return { success: false, error: 'Claim not found or access denied' }
-    }
-
-    if (claim.orderId && !claim.orderStatus) {
-      return { success: false, error: '연결된 주문을 확인할 수 없습니다.' }
-    }
-
-    if (claim.orderId && claim.orderStatus && claim.claimType === 'cancel' && claim.orderStatus !== 'cancelled') {
-      if (!isValidTransition(claim.orderStatus, 'cancelled')) {
-        return { success: false, error: '이 주문은 취소로 변경할 수 없는 상태입니다.' }
-      }
-      const statusResult = await updateOrderStatus(claim.orderId, 'cancelled')
-      if (!statusResult.success) {
-        return { success: false, error: statusResult.error ?? '주문 취소 처리 실패' }
-      }
-    }
-  }
+  // 사스 클레임 상태 변경은 주문 취소나 외부 몰 처리를 수행하지 않습니다.
 
   const [updated] = await db
     .update(claims)

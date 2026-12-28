@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { DataTable } from './data-table'
 import type { OrderRow } from './columns'
@@ -134,7 +134,23 @@ describe('DataTable orders toolbar layout', () => {
     const pageSizeText = within(secondary).getByText('페이지당')
     const pageSizeContainer = pageSizeText.parentElement
     expect(pageSizeContainer).not.toBeNull()
-    expect(pageSizeContainer?.className).toContain('sm:justify-end')
+    expect(pageSizeContainer?.className).toContain('justify-end')
+    expect(pageSizeContainer?.className).toContain('items-center')
+    expect(pageSizeContainer?.className).toContain('col-span-2')
+    expect(within(pageSizeContainer as HTMLElement).getByText('총 1건')).toBeInTheDocument()
     expect(pageSizeContainer?.className).not.toContain('sm:ml-auto')
+  })
+
+  it('keeps page size selection and page navigation functional', () => {
+    mockSetQuery.mockClear()
+    render(<DataTable data={[makeOrder('o1')]} total={100} page={1} pageSize={25} />)
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '50' } })
+    expect(mockSetQuery).toHaveBeenCalledWith(50)
+    expect(mockSetQuery).toHaveBeenCalledWith(1)
+
+    mockSetQuery.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: '2' }))
+    expect(mockSetQuery).toHaveBeenCalledWith(2)
   })
 })

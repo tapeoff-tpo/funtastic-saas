@@ -4,6 +4,12 @@ import { db } from '@/lib/db'
 import { commonAuthProfiles, marketplaceConnections } from '@/lib/db/schema'
 import { marketplaceRegistry } from '@/lib/marketplace/registry'
 import { getIntegrationMethod, getSupportedIntegrationMethods } from '@/lib/marketplace/integration-methods'
+import {
+  getConnectionDisplayStatus,
+  hasPreservedVaultSecrets,
+  isApiPausedExcel,
+  isHiddenFromCollect,
+} from '@/lib/marketplace/connection-state'
 import '@/lib/marketplace/adapters/configs'
 import { IntegrationForms } from '@/components/marketplace/integration-forms'
 import { ConnectionList } from './connection-list'
@@ -84,6 +90,11 @@ export default async function MarketplaceSettingsPage() {
     storeAlias: connection.storeAlias,
     displayName: connection.displayName,
     status: connection.status,
+    displayStatus: getConnectionDisplayStatus(connection),
+    isManual: connection.isManual,
+    isApiPausedExcel: isApiPausedExcel(connection),
+    isHidden: isHiddenFromCollect(connection),
+    hasVaultSecrets: hasPreservedVaultSecrets(connection),
     integrationMethod: getIntegrationMethod(connection.marketplaceId, {
       isManual: connection.isManual,
       authType: connection.authType,

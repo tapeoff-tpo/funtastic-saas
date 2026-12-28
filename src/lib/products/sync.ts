@@ -15,6 +15,7 @@ import {
 } from '@/lib/db/schema'
 import { eq, and } from 'drizzle-orm'
 import { marketplaceRegistry } from '@/lib/marketplace/registry'
+import { isEligibleForAutoSchedule } from '@/lib/marketplace/connection-state'
 import { getMappedMarketplaceCategory } from './categories'
 import type { NormalizedProduct } from '@/lib/marketplace/types'
 
@@ -195,15 +196,17 @@ export async function syncProductToAllMarketplaces(
   }
 
   // Get all active connections for user
-  const connections = await db
+  const candidateConnections = await db
     .select()
     .from(marketplaceConnections)
     .where(
       and(
         eq(marketplaceConnections.userId, product.userId),
         eq(marketplaceConnections.status, 'connected'),
+        eq(marketplaceConnections.isManual, false),
       ),
     )
+  const connections = candidateConnections.filter((conn) => isEligibleForAutoSchedule(conn))
 
   const results: Array<{ marketplaceId: string; connectionId: string } & SyncResult> = []
 

@@ -1,4 +1,4 @@
-import type { ConnectionStatus } from '@/lib/marketplace/types'
+import type { ConnectionDisplayStatus } from '@/lib/marketplace/connection-state'
 import { StatusBadge } from './status-badge'
 import { CollectButton } from './collect-button'
 import {
@@ -11,7 +11,7 @@ import {
 interface HealthCardProps {
   marketplaceId: string
   displayName: string
-  status: ConnectionStatus
+  status: ConnectionDisplayStatus
   lastCheckedAt: Date | null
   lastErrorMessage: string | null
   expiresAt: Date | null
@@ -44,7 +44,8 @@ export function HealthCard({
   lastErrorMessage,
   expiresAt,
 }: HealthCardProps) {
-  const isDisconnected = status === 'disconnected'
+  const isCollectDisabled =
+    status === 'disconnected' || status === 'paused_excel' || status === 'hidden'
 
   return (
     <Card>
@@ -75,7 +76,7 @@ export function HealthCard({
         <CollectButton
           marketplaceId={marketplaceId}
           displayName={displayName}
-          disabled={isDisconnected}
+          disabled={isCollectDisabled}
         />
       </CardContent>
     </Card>

@@ -1,7 +1,14 @@
+import { useState } from 'react'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { TaxWorkflow } from './tax-workflow'
 import { defaultDepositPeriod } from '@/lib/purchasing/deposit-period'
+
+const { writeVoucher } = vi.hoisted(() => ({ writeVoucher: vi.fn() }))
+vi.mock('xlsx', async (importOriginal) => ({
+  ...await importOriginal<typeof import('xlsx')>(),
+  writeFile: writeVoucher,
+}))
 
 it('lists newest deposits on refresh and ignores previously saved payer-name rules', async () => {
   const workspaceId = 'refresh-test'
@@ -251,5 +258,112 @@ it('shows same-name candidates and uses a unique PIN to distinguish them', async
   } finally {
     localStorage.removeItem(key)
     sessionStorage.removeItem(key + ':deposits:preview')
+  }
+})
+
+it('exports the sales voucher format for matched live deposits with rounded VAT amounts', async () => {
+  const workspaceId = 'voucher-export'
+  const key = 'funtastic-tax-workflow-preview-v1:b2b:' + workspaceId
+  const refreshDepositsAction = vi.fn().mockResolvedValue({
+    status: 'ready',
+    deposits: [{ id: 'voucher', day: '2026-12-15 10:00:00', payer: '예시상사', amount: 10001 }],
+  })
+  try {
+    render(<TaxWorkflow workspaceId={workspaceId} refreshDepositsAction={refreshDepositsAction}
+      customers={[{ id: 'A', name: '예시상사', businessNo: '012-34-56789' }]} />)
+    fireEvent.click(screen.getByRole('button', { name: '입금 내역 새로고침' }))
+    await screen.findByText('입금 내역 1건을 불러왔습니다.')
+    fireEvent.click(screen.getByRole('button', { name: '자동 매칭' }))
+    fireEvent.click(screen.getByRole('button', { name: '월별 세금계산서' }))
+    expect(screen.getByLabelText('전표일자')).toHaveValue('2026-12-30')
+    fireEvent.click(screen.getByRole('button', { name: '매출전표 엑셀 내려받기' }))
+    await vi.waitFor(() => expect(writeVoucher).toHaveBeenCalledTimes(1))
+    const [book, filename] = writeVoucher.mock.calls[0]
+    const xlsx = await import('xlsx')
+    const reopened = xlsx.read(xlsx.write(book, { type: 'array', bookType: 'xlsx' }))
+    expect(filename).toBe('2026-12-매출전표.xlsx')
+    expect(reopened.SheetNames).toEqual(['1_매출전표 I'])
+    const sheet = reopened.Sheets['1_매출전표 I']
+    expect([sheet.A2.v, sheet.C2.v, sheet.D2.v, sheet.E2.v, sheet.H2.v, sheet.J2.v, sheet.K2.v])
+      .toEqual(['20261230', '0123456789', '예시상사', 9092, 909, '4019', '001'])
+    expect(sheet.M2).toBeUndefined()
+  } finally {
+    localStorage.removeItem(key)
+    sessionStorage.removeItem(key + ':deposits:preview')
+  }
+})
+
+it('looks up orders only when expanded and saves the explicitly selected candidate and order number', async () => {
+  const workspaceId = 'order-check'
+  const key = 'funtastic-tax-workflow-preview-v1:' + workspaceId
+  const lookupOrdersAction = vi.fn().mockResolvedValue({
+    status: 'ready', truncated: false,
+    orders: [
+      { orderNo: 'FT-001', orderer: '이서진', company: '새봄상사', pin: '56789', businessNo: '',
+        orderedAt: '2026-12-12T00:05:00.000Z', amount: 220000, linked: true,
+        items: [{ productName: '수납 바구니', quantity: 10 }], moreItems: false },
+      { orderNo: 'FT-002', orderer: '김민수', company: '새봄상사', pin: '98765', businessNo: '',
+        orderedAt: '2026-12-12T00:10:00.000Z', amount: 220000, linked: false,
+        items: [{ productName: '서랍 정리함', quantity: 20 }], moreItems: false },
+    ],
+  })
+  try {
+    render(<TaxWorkflow workspaceId={workspaceId} lookupOrdersAction={lookupOrdersAction} customers={[
+      { id: 'A', name: '새봄상사', businessNo: '123-45-11111', b2bPin: '56789' },
+      { id: 'B', name: '새봄상사', businessNo: '123-45-22222', b2bPin: '98765' },
+    ]} />)
+    const row = screen.getByText('2026-12-12').closest('tr')!
+    expect(lookupOrdersAction).not.toHaveBeenCalled()
+    fireEvent.click(within(row).getByText('주문 확인'))
+    await within(row).findByText('서랍 정리함 × 20')
+    expect(lookupOrdersAction).toHaveBeenCalledExactlyOnceWith('D-102')
+    expect(localStorage.getItem(key)).toBeNull()
+    fireEvent.click(within(row).getAllByRole('button', { name: '이 거래처로 매칭' })[1])
+    expect(within(row).getByText('확인한 주문 FT-002')).toBeVisible()
+    const saved = JSON.parse(localStorage.getItem(key) ?? '{}')
+    expect(saved.matches).toEqual({ 'D-102': { customer: 'B', mode: '수동', reviewed: false, orderNo: 'FT-002' } })
+  } finally {
+    localStorage.removeItem(key)
+  }
+})
+it('reactivates a dormant order candidate before allowing a manual deposit match', async () => {
+  const workspaceId = 'order-reactivation'
+  const key = 'funtastic-tax-workflow-preview-v1:' + workspaceId
+  const reactivateCustomer = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  const lookupOrdersAction = vi.fn().mockResolvedValue({
+    status: 'ready', truncated: false,
+    orders: [{
+      orderNo: 'FT-DORMANT', orderer: '김민수', company: '새봄상사', pin: '98765', businessNo: '',
+      orderedAt: '2026-12-12T00:10:00.000Z', amount: 220000, linked: true,
+      items: [], moreItems: false,
+    }],
+  })
+  function Workflow() {
+    const [dormant, setDormant] = useState(true)
+    return <TaxWorkflow workspaceId={workspaceId} lookupOrdersAction={lookupOrdersAction} customers={[
+      { id: 'B', name: '새봄상사', businessNo: '123-45-22222', b2bPin: '98765', dormant },
+    ]} reactivateCustomerAction={async (id) => {
+      const success = await reactivateCustomer(id)
+      if (success) setDormant(false)
+      return success
+    }} />
+  }
+
+  try {
+    render(<Workflow />)
+    const row = within(screen.getByText('2026-12-12').closest('tr')!)
+    fireEvent.click(row.getByText('주문 확인'))
+    const reactivate = await row.findByRole('button', { name: '휴면 해제' })
+    expect(row.queryByRole('button', { name: '이 거래처로 매칭' })).not.toBeInTheDocument()
+    fireEvent.click(reactivate)
+    expect(await row.findByRole('alert')).toHaveTextContent('휴면을 해제하지 못했습니다.')
+    fireEvent.click(row.getByRole('button', { name: '휴면 해제' }))
+    const match = await row.findByRole('button', { name: '이 거래처로 매칭' })
+    expect(reactivateCustomer.mock.calls).toEqual([['B'], ['B']])
+    expect(localStorage.getItem(key)).toBeNull()
+    fireEvent.click(match)
+    expect(row.getByText('확인한 주문 FT-DORMANT')).toBeVisible()
+  } finally {
+    localStorage.removeItem(key)
   }
 })

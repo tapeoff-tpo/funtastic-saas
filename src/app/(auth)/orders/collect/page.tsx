@@ -3,6 +3,13 @@ import { createClient } from '@/lib/auth/server'
 import { db } from '@/lib/db'
 import { excelImportTemplates, jobLogs, marketplaceConnections } from '@/lib/db/schema'
 import { getIntegrationMethod } from '@/lib/marketplace/integration-methods'
+import {
+  getConnectionDisplayStatus,
+  getEffectiveCollectIntegrationMethod,
+  hasPreservedVaultSecrets,
+  isApiPausedExcel,
+  isVisibleInOrdersCollect,
+} from '@/lib/marketplace/connection-state'
 import { DEFAULT_ORDER_IMPORT_TEMPLATES } from '@/lib/orders/default-import-templates'
 import { MarketplaceDashboard } from '@/components/marketplace/marketplace-dashboard'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
@@ -62,17 +69,21 @@ export default async function OrdersCollectPage() {
 
   const dashboardConnections = connections
     .filter((c) => !isDomechangoManualConnection(c))
-    .filter((c) => c.status !== 'disconnected')
+    .filter((c) => isVisibleInOrdersCollect(c))
     .map((c) => ({
       id: c.id,
       marketplaceId: c.marketplaceId,
       displayName: c.displayName,
       status: c.status,
+      displayStatus: getConnectionDisplayStatus(c),
+      apiPausedExcel: isApiPausedExcel(c),
+      hasVaultSecrets: hasPreservedVaultSecrets(c),
       lastCheckedAt: c.lastCheckedAt,
       lastErrorMessage: c.lastErrorMessage,
       expiresAt: c.expiresAt,
       isManual: c.isManual,
-      integrationMethod: getIntegrationMethod(c.marketplaceId, {
+      integrationMethod: getEffectiveCollectIntegrationMethod(c),
+      originalIntegrationMethod: getIntegrationMethod(c.marketplaceId, {
         isManual: c.isManual,
         authType: c.authType,
       }),

@@ -297,7 +297,7 @@ export function DataTable({
             onPageChange={(p) => {
               void setPage(p)
             }}
-            className="col-span-2 w-full justify-between sm:w-auto sm:justify-end"
+            className="col-span-2 w-full justify-end px-1 py-1 sm:w-auto"
           />
         </div>
       </div>

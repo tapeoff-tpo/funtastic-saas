@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MarketplaceDashboard } from './marketplace-dashboard'
 
@@ -65,5 +65,71 @@ describe('MarketplaceDashboard (/orders/collect)', () => {
     expect(screen.queryByRole('button', { name: /세트 분리/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /수동 매핑/ })).not.toBeInTheDocument()
     expect(screen.queryByText(/매핑 전 세트 분리/)).not.toBeInTheDocument()
+  })
+
+  it('excludes API-paused Excel-only connections from 전체 수집 and error counts while keeping Excel and 양식 buttons', () => {
+    render(
+      <MarketplaceDashboard
+        connections={[
+          {
+            id: 'conn-active-api',
+            marketplaceId: 'coupang',
+            displayName: '쿠팡 (정상)',
+            status: 'connected',
+            displayStatus: 'connected',
+            apiPausedExcel: false,
+            lastCheckedAt: new Date('2026-12-22T01:00:00Z'),
+            lastErrorMessage: null,
+            expiresAt: null,
+            isManual: false,
+            integrationMethod: 'api',
+            latestJobLog: null,
+          },
+          {
+            id: 'conn-paused-excel',
+            marketplaceId: 'naver',
+            displayName: '네이버 스마트스토어 (오류중지)',
+            status: 'disconnected',
+            displayStatus: 'paused_excel',
+            apiPausedExcel: true,
+            lastCheckedAt: new Date('2026-12-21T01:00:00Z'),
+            lastErrorMessage: '구 오류 메시지 노출 금지',
+            expiresAt: null,
+            isManual: false,
+            integrationMethod: 'excel',
+            originalIntegrationMethod: 'api',
+            latestJobLog: {
+              status: 'failed',
+              ordersCollected: 0,
+              claimsCollected: 0,
+              errorMessage: '구 수집 실패 로그 노출 금지',
+              progressMessage: null,
+              completedAt: new Date('2026-12-21T01:00:00Z'),
+              createdAt: new Date('2026-12-21T01:00:00Z'),
+            },
+          },
+        ]}
+        importTemplates={[]}
+      />,
+    )
+
+    // Only the active API connection is counted in 전체 수집 (1)
+    expect(screen.getByRole('button', { name: '전체 수집 (1)' })).toBeInTheDocument()
+
+    // Error filter chip count must be 0
+    const errorChip = screen.getByRole('button', { name: /오류\s*0/ })
+    expect(errorChip).toBeInTheDocument()
+
+    // Paused row stays visible with neutral badge, Excel + 양식 buttons, and NO 수집 button or checkbox
+    const pausedRow = document.querySelector('tr[data-connection-id="conn-paused-excel"]') as HTMLElement
+    expect(pausedRow).not.toBeNull()
+    expect(within(pausedRow).getByText('네이버 스마트스토어 (오류중지)')).toBeInTheDocument()
+    expect(within(pausedRow).getByText('API 중지 · 엑셀 전용')).toBeInTheDocument()
+    expect(within(pausedRow).getByRole('button', { name: '엑셀' })).toBeInTheDocument()
+    expect(within(pausedRow).getByRole('button', { name: '양식' })).toBeInTheDocument()
+    expect(within(pausedRow).queryByRole('button', { name: '수집' })).not.toBeInTheDocument()
+    expect(within(pausedRow).queryByRole('checkbox')).not.toBeInTheDocument()
+    expect(within(pausedRow).queryByText('구 오류 메시지 노출 금지')).not.toBeInTheDocument()
+    expect(within(pausedRow).queryByText('구 수집 실패 로그 노출 금지')).not.toBeInTheDocument()
   })
 })

@@ -8,6 +8,7 @@ import { SyncedScrollContainer } from '@/components/ui/synced-scroll'
 import { useColumnSizing } from '@/lib/hooks/use-column-sizing'
 import { getIntegrationInfo, type IntegrationMethod } from '@/lib/marketplace/integration-methods'
 import { getMarketplacePortalLink } from '@/lib/marketplace/portal-links'
+import type { ConnectionDisplayStatus } from '@/lib/marketplace/connection-state'
 import type { ConnectionStatus } from '@/lib/marketplace/types'
 import {
   createExcelImportTemplate,
@@ -26,11 +27,15 @@ interface Connection {
   marketplaceId: string
   displayName: string
   status: string
+  displayStatus?: ConnectionDisplayStatus
+  apiPausedExcel?: boolean
+  hasVaultSecrets?: boolean
   lastCheckedAt: Date | null
   lastErrorMessage: string | null
   expiresAt: Date | null
   isManual: boolean
   integrationMethod: IntegrationMethod
+  originalIntegrationMethod?: IntegrationMethod
   linkedMarketplaces?: string[]
   latestJobLog?: {
     status: string
@@ -135,12 +140,24 @@ function formatCollectionCount(log: Pick<NonNullable<Connection['latestJobLog']>
   return parts.join(' · ')
 }
 
+function isPausedExcelConnection(c: Connection): boolean {
+  return Boolean(c.apiPausedExcel || c.displayStatus === 'paused_excel')
+}
+
+function isCollectableConnection(c: Connection): boolean {
+  return !c.isManual && !isPausedExcelConnection(c) && c.status !== 'disconnected'
+}
+
+function isErrorConnection(c: Connection): boolean {
+  return isCollectableConnection(c) && c.status === 'error'
+}
+
 /**
  * 위험순 점수 — 작을수록 화면 상단으로.
- * 0 오류 → 1 만료임박 → 2 미수집(lastCheckedAt 없음) → 3 연결됨(오래된순) → 4 엑셀(수동)
+ * 0 오류 → 1 만료임박 → 2 미수집(lastCheckedAt 없음) → 3 연결됨(오래된순) → 4 엑셀(수동) / API 중지
  */
 function riskScore(c: Connection): number {
-  if (c.isManual) return 4
+  if (c.isManual || isPausedExcelConnection(c)) return 4
   if (c.status === 'error') return 0
   if (c.expiresAt && isExpiringSoon(c.expiresAt)) return 1
   if (c.lastCheckedAt == null) return 2
@@ -236,7 +253,7 @@ export function MarketplaceDashboard({ connections, importTemplates: initialImpo
   }, [logs])
 
   const connectedMarkets = useMemo(
-    () => connections.filter((c) => c.status !== 'disconnected' && !c.isManual),
+    () => connections.filter((c) => isCollectableConnection(c)),
     [connections]
   )
 
@@ -245,8 +262,9 @@ export function MarketplaceDashboard({ connections, importTemplates: initialImpo
     const c = { all: connections.length, api: 0, hub: 0, rpa: 0, excel: 0, connected: 0, error: 0, expiring: 0 }
     for (const conn of connections) {
       c[conn.integrationMethod]++
-      if (conn.status === 'error') c.error++
-      else {
+      if (isErrorConnection(conn)) {
+        c.error++
+      } else if (isCollectableConnection(conn)) {
         c.connected++
         if (conn.expiresAt && isExpiringSoon(conn.expiresAt)) c.expiring++
       }
@@ -263,9 +281,9 @@ export function MarketplaceDashboard({ connections, importTemplates: initialImpo
         if (filter === 'hub') return c.integrationMethod === 'hub'
         if (filter === 'rpa') return c.integrationMethod === 'rpa'
         if (filter === 'excel') return c.integrationMethod === 'excel'
-        if (filter === 'connected') return !c.isManual && c.status !== 'disconnected' && c.status !== 'error'
-        if (filter === 'error') return c.status === 'error'
-        if (filter === 'expiring') return !c.isManual && !!c.expiresAt && isExpiringSoon(c.expiresAt)
+        if (filter === 'connected') return isCollectableConnection(c) && c.status !== 'error'
+        if (filter === 'error') return isErrorConnection(c)
+        if (filter === 'expiring') return isCollectableConnection(c) && !!c.expiresAt && isExpiringSoon(c.expiresAt)
         return true
       })
       .filter((c) => (q ? c.displayName.toLowerCase().includes(q) : true))
@@ -282,7 +300,7 @@ export function MarketplaceDashboard({ connections, importTemplates: initialImpo
   }, [connections, filter, search])
 
   const eligibleSelectable = useMemo(
-    () => visible.filter((c) => !c.isManual && c.status !== 'disconnected'),
+    () => visible.filter((c) => isCollectableConnection(c)),
     [visible]
   )
   const visibleSections = useMemo(() => {
@@ -396,7 +414,7 @@ export function MarketplaceDashboard({ connections, importTemplates: initialImpo
     { id: 'select', label: '', size: 36 },
     { id: 'type', label: '타입', size: 50 },
     { id: 'name', label: '마켓명', size: 200 },
-    { id: 'status', label: '상태', size: 90 },
+    { id: 'status', label: '상태', size: 145 },
     { id: 'lastCheck', label: '마지막수집', size: 110 },
     { id: 'expires', label: '만료', size: 90 },
     { id: 'note', label: '알림', size: 260 },
@@ -866,12 +884,12 @@ function ConnRow({
   zebra: boolean
   sizeOf: (id: string) => number
 }) {
-  const isDisconnected = conn.status === 'disconnected'
   const isManual = conn.isManual
+  const isPausedExcel = isPausedExcelConnection(conn)
   const integrationInfo = getIntegrationInfo(conn.integrationMethod)
-  const eligibleForCollect = conn.integrationMethod !== 'excel' && !isDisconnected
-  const expiringSoon = !!conn.expiresAt && isExpiringSoon(conn.expiresAt)
-  const errorMsg = conn.status === 'error' ? conn.lastErrorMessage : null
+  const eligibleForCollect = isCollectableConnection(conn) && conn.integrationMethod !== 'excel'
+  const expiringSoon = isCollectableConnection(conn) && !!conn.expiresAt && isExpiringSoon(conn.expiresAt)
+  const errorMsg = isErrorConnection(conn) ? conn.lastErrorMessage : null
   const latestJobMessage = conn.latestJobLog ? formatLatestJobLog(conn.latestJobLog) : null
   const latestJobCount = conn.latestJobLog?.status === 'completed'
     ? formatCollectionCount(conn.latestJobLog)
@@ -883,6 +901,7 @@ function ConnRow({
 
   return (
     <tr
+      data-connection-id={conn.id}
       className={`group border-b transition-colors hover:bg-muted/50 ${zebra ? 'bg-gray-50/50' : 'bg-white'}`}
     >
       {/* select */}
@@ -922,7 +941,9 @@ function ConnRow({
       </td>
       {/* status */}
       <td style={{ width: sizeOf('status') }} className="px-2 py-1.5 align-middle">
-        {isManual ? (
+        {isPausedExcel ? (
+          <StatusBadge status="paused_excel" />
+        ) : isManual ? (
           <span className="text-muted-foreground">—</span>
         ) : (
           <StatusBadge status={conn.status as ConnectionStatus} />
@@ -930,11 +951,11 @@ function ConnRow({
       </td>
       {/* lastCheck */}
       <td style={{ width: sizeOf('lastCheck') }} className="whitespace-nowrap px-2 py-1.5 align-middle text-muted-foreground">
-        {isManual ? '—' : conn.lastCheckedAt ? formatRelativeTime(conn.lastCheckedAt) : '확인 안됨'}
+        {isManual || isPausedExcel ? '—' : conn.lastCheckedAt ? formatRelativeTime(conn.lastCheckedAt) : '확인 안됨'}
       </td>
       {/* expires */}
       <td style={{ width: sizeOf('expires') }} className="whitespace-nowrap px-2 py-1.5 align-middle">
-        {isManual || !conn.expiresAt ? (
+        {isManual || isPausedExcel || !conn.expiresAt ? (
           <span className="text-muted-foreground">—</span>
         ) : expiringSoon ? (
           <span className="text-amber-600">{conn.expiresAt.toLocaleDateString('ko-KR')}</span>
@@ -944,7 +965,9 @@ function ConnRow({
       </td>
       {/* note */}
       <td style={{ minWidth: sizeOf('note') }} className="overflow-hidden px-2 py-1.5 align-middle">
-        {errorMsg ? (
+        {isPausedExcel ? (
+          <span className="text-muted-foreground">API 수집 중지 · 엑셀 업로드 전용 (API 키 보존됨)</span>
+        ) : errorMsg ? (
           <span className="line-clamp-2 text-red-600" title={errorMsg}>
             {errorMsg}
           </span>

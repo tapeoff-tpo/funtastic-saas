@@ -84,20 +84,22 @@ describe('isolated verified source identifier', () => {
     await client.exec(`UPDATE orders SET connection_id = '00000000-0000-4000-8000-000000000009'`)
     expect((await post({ ...input, sourceAccount: 'another-account' })).status).toBe(409)
   })
-  it('permits only the owner-confirmed legacy batch under one connected account', async () => {
+  it('permits only the owner-confirmed Excel batch and does not depend on API status', async () => {
     await client.exec(`UPDATE orders SET connection_id = NULL, raw_data = '{"itemSplit":{"partIndex":2,"splitAt":"2026-12-28T03:16:30.000Z"},"sourceFileName":"09_funtastic_b2b.xlsx","collectionSource":"order-excel"}'`)
     expect((await post(input)).status).toBe(409)
-    const attested = { ...input, ownerConfirmedSingleAccount: true }
+    const attested = { ...input, sourceAccount: 'admin', ownerConfirmedSingleAccount: true }
     expect((await post({ ...attested, sourceItemId: 'other', sourceItems: [{ ...input.sourceItems[0], sourceItemId: 'other' }] })).status).toBe(409)
     expect((await post({ ...attested, orderNumber: 'other' })).status).toBe(409)
     const preview = await (await post(attested)).json()
     expect(preview.canApply).toBe(true)
-    await client.exec(`INSERT INTO marketplace_connections (id,user_id,marketplace_id,store_alias,status) VALUES ('00000000-0000-4000-8000-000000000011','${workspace}','funtastic-b2b','second-account','connected')`)
-    expect((await post({ ...attested, apply: true, previewToken: preview.previewToken })).status).toBe(409)
-    await client.exec("DELETE FROM marketplace_connections WHERE id = '00000000-0000-4000-8000-000000000011'")
-    const fresh = await (await post(attested)).json()
-    expect((await post({ ...attested, apply: true, previewToken: fresh.previewToken })).status).toBe(200)
+    await client.exec("UPDATE marketplace_connections SET status = 'error'")
+    expect((await post({ ...attested, apply: true, previewToken: preview.previewToken })).status).toBe(200)
     expect((await client.query('SELECT connection_id, raw_data FROM orders')).rows[0]).toEqual({ connection_id: null, raw_data: { itemSplit: { partIndex: 2, splitAt: '2026-12-28T03:16:30.000Z' }, sourceFileName: '09_funtastic_b2b.xlsx', collectionSource: 'order-excel' } })
+  })
+  it('blocks identifier attachment when exact name and option match multiple SKUs', async () => {
+    await client.exec(`INSERT INTO inventory (id, user_id, sku, product_name, option_name) VALUES (gen_random_uuid(), '${workspace}', 'SKU-2', 'fixture product', 'blue')`)
+    expect((await post(input)).status).toBe(409)
+    expect((await client.query('SELECT count(*)::int AS n FROM order_item_source_identifiers')).rows[0]).toEqual({ n: 0 })
   })
   it('does not reuse evidence after the mapping component changes', async () => {
     const preview = await (await post(input)).json()

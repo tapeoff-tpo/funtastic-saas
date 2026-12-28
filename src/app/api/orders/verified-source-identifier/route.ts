@@ -36,11 +36,12 @@ export async function POST(request: Request) {
       const split = sourceData?.itemSplit && typeof sourceData.itemSplit === 'object' && !Array.isArray(sourceData.itemSplit) ? sourceData.itemSplit as Record<string, unknown> : null
       const legacyBatch = !order.connectionId && input.ownerConfirmedSingleAccount
         && isApprovedLegacyItem(input)
+        && input.sourceAccount === 'admin'
         && sourceData?.sourceFileName === '09_funtastic_b2b.xlsx'
         && sourceData?.collectionSource === 'order-excel'
         && typeof split?.splitAt === 'string' && split.splitAt.startsWith('2026-12-28T03:16:')
-      const connection = order.connectionId ? connections.find(c => c.id === order.connectionId) : legacyBatch && connections.length === 1 ? connections[0] : null
-      if (!connection || connection.status !== 'connected' || connection.storeAlias !== input.sourceAccount) throw new Error('account mismatch')
+      const connection = order.connectionId ? connections.find(c => c.id === order.connectionId) : null
+      if (!legacyBatch && (!connection || connection.storeAlias !== input.sourceAccount)) throw new Error('account mismatch')
       const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id)).for('update')
       if (items.length !== 1) throw new Error('ineligible')
       const item = items[0]
@@ -72,7 +73,13 @@ export async function POST(request: Request) {
         tx.select({ sku: productVariants.sku }).from(productVariants).innerJoin(products, eq(products.id, productVariants.productId)).where(and(eq(products.userId, workspaceId), inArray(productVariants.sku, skus))).limit(1),
       ])
       if (!inventoryRows.length && !productRows.length && !variantRows.length) throw new Error('invalid sku')
-      const token = sourceIdentifierToken(workspaceId, input, { status: order.status, mappedAt: order.mappedAt, connection, connections, item, source, components })
+      const [exactStock, exactVariants] = await Promise.all([
+        tx.select({ sku: inventory.sku }).from(inventory).where(and(eq(inventory.userId, workspaceId), eq(inventory.productName, item.productName), eq(inventory.optionName, input.optionText))),
+        tx.select({ sku: productVariants.sku }).from(productVariants).innerJoin(products, eq(products.id, productVariants.productId)).where(and(eq(products.userId, workspaceId), eq(products.name, item.productName), eq(productVariants.optionName, input.optionText))),
+      ])
+      const exactSkus = [...new Set([...exactStock, ...exactVariants].map(row => row.sku.trim()).filter(Boolean))]
+      if (exactSkus.length !== 1 || exactSkus[0] !== components[0].sku) throw new Error('ambiguous product name or option')
+      const token = sourceIdentifierToken(workspaceId, input, { status: order.status, mappedAt: order.mappedAt, connection: legacyBatch ? null : connection, item, source, components })
       if (!input.apply) return { applied: false, canApply: true, previewToken: token, sku: components[0].sku }
       if (token !== input.previewToken) throw new Error('concurrent change')
       await tx.insert(orderItemSourceIdentifiers).values({ orderItemId: item.id, userId: workspaceId, marketplaceId: input.marketplaceId, marketplaceProductId: input.marketplaceProductId, marketplaceOptionId: source.marketplaceOptionId, mappingCodeId: source.mappingCodeId, componentSku: components[0].sku, productName: item.productName, optionText: item.optionText, sourceItemId: input.sourceItemId, sourceAccount: input.sourceAccount, evidenceHash, verifiedBy: actor.id })

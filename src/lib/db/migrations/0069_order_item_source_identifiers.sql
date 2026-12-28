@@ -16,3 +16,15 @@ CREATE TABLE IF NOT EXISTS order_item_source_identifiers (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS order_item_source_identifier_origin_unique
   ON order_item_source_identifiers(user_id, marketplace_id, source_account, source_item_id);
+
+ALTER TABLE order_item_source_identifiers ENABLE ROW LEVEL SECURITY;
+DO $$
+BEGIN
+  REVOKE ALL ON TABLE order_item_source_identifiers FROM PUBLIC;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    REVOKE ALL ON TABLE order_item_source_identifiers FROM anon;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    REVOKE ALL ON TABLE order_item_source_identifiers FROM authenticated;
+  END IF;
+END $$;

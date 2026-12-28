@@ -39,7 +39,7 @@ export async function POST(request: Request) {
         && input.sourceAccount === 'admin'
         && sourceData?.sourceFileName === '09_funtastic_b2b.xlsx'
         && sourceData?.collectionSource === 'order-excel'
-        && typeof split?.splitAt === 'string' && split.splitAt.startsWith('2026-12-28T03:16:')
+        && typeof split?.splitAt === 'string' && (split.splitAt.startsWith('2026-12-28T03:15:59.') || split.splitAt.startsWith('2026-12-28T03:16:'))
       const connection = order.connectionId ? connections.find(c => c.id === order.connectionId) : null
       if (!legacyBatch && (!connection || connection.storeAlias !== input.sourceAccount)) throw new Error('account mismatch')
       const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id)).for('update')

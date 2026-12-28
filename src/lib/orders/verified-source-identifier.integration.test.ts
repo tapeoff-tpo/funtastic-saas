@@ -85,9 +85,15 @@ describe('isolated verified source identifier', () => {
     expect((await post({ ...input, sourceAccount: 'another-account' })).status).toBe(409)
   })
   it('permits only the owner-confirmed Excel batch and does not depend on API status', async () => {
+    await client.exec(`UPDATE orders SET connection_id = NULL, raw_data = '{"itemSplit":{"partIndex":2,"splitAt":"2026-12-28T03:15:58.999Z"},"sourceFileName":"09_funtastic_b2b.xlsx","collectionSource":"order-excel"}'`)
+    const attested = { ...input, sourceAccount: 'admin', ownerConfirmedSingleAccount: true }
+    expect((await post(attested)).status).toBe(409)
+    await client.exec(`UPDATE orders SET raw_data = '{"itemSplit":{"partIndex":2,"splitAt":"2026-12-28T03:17:00.000Z"},"sourceFileName":"09_funtastic_b2b.xlsx","collectionSource":"order-excel"}'`)
+    expect((await post(attested)).status).toBe(409)
+    await client.exec(`UPDATE orders SET raw_data = '{"itemSplit":{"partIndex":2,"splitAt":"2026-12-28T03:15:59.434Z"},"sourceFileName":"09_funtastic_b2b.xlsx","collectionSource":"order-excel"}'`)
+    expect((await post(attested)).status).toBe(200)
     await client.exec(`UPDATE orders SET connection_id = NULL, raw_data = '{"itemSplit":{"partIndex":2,"splitAt":"2026-12-28T03:16:30.000Z"},"sourceFileName":"09_funtastic_b2b.xlsx","collectionSource":"order-excel"}'`)
     expect((await post(input)).status).toBe(409)
-    const attested = { ...input, sourceAccount: 'admin', ownerConfirmedSingleAccount: true }
     expect((await post({ ...attested, sourceItemId: 'other', sourceItems: [{ ...input.sourceItems[0], sourceItemId: 'other' }] })).status).toBe(409)
     expect((await post({ ...attested, orderNumber: 'other' })).status).toBe(409)
     const preview = await (await post(attested)).json()

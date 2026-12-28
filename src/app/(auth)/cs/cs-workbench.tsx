@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState, useTransition, type FormEvent } from 'react'
+import { useMemo, useState, useTransition, type FormEvent, type MouseEvent } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
@@ -20,6 +20,13 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { InquiryDraft } from '@/components/cs/inquiry-draft'
+import { InquiryMarketplaceSummary } from '@/components/cs/inquiry-marketplace-summary'
+import {
+  INQUIRY_STATUS_FILTER_OPTIONS,
+  type InquiryReplyState,
+  type InquiryReplyStatusFilterValue,
+} from '@/lib/cs/inquiry-reply'
+import type { InquiryMarketplaceSummary as InquiryMarketplaceSummaryData } from '@/lib/cs/inquiry-workbench-queries'
 import type { CsTicketStats, CsTicketSource, CsWorkstream } from '@/lib/cs/queries'
 
 export interface SerializableCsTicket {
@@ -59,6 +66,8 @@ interface CsWorkbenchProps {
   title?: string
   showBarcodeLookup?: boolean
   showInspectionTools?: boolean
+  inquirySummary?: InquiryMarketplaceSummaryData
+  replyStatus?: InquiryReplyStatusFilterValue
   filters: {
     source: string
     workstream: string
@@ -153,7 +162,10 @@ function elapsedLabel(value: string) {
 function statusClass(status: string) {
   if (status === 'completed') return 'bg-emerald-50 text-emerald-700 ring-emerald-200'
   if (status === 'processing') return 'bg-blue-50 text-blue-700 ring-blue-200'
-  if (status === 'rejected') return 'bg-red-50 text-red-700 ring-red-200'
+  if (status === 'approved') return 'bg-indigo-50 text-indigo-700 ring-indigo-200'
+  if (status === 'drafted') return 'bg-sky-50 text-sky-700 ring-sky-200'
+  if (status === 'held') return 'bg-orange-50 text-orange-700 ring-orange-200'
+  if (status === 'rejected' || status === 'failed') return 'bg-red-50 text-red-700 ring-red-200'
   return 'bg-amber-50 text-amber-700 ring-amber-200'
 }
 
@@ -237,10 +249,19 @@ export function CsWorkbench({
   title = '상품검수 / CS 작업함',
   showBarcodeLookup = true,
   showInspectionTools = true,
+  inquirySummary,
+  replyStatus = '',
   filters,
 }: CsWorkbenchProps) {
   const router = useRouter()
-  const [selected, setSelected] = useState<SerializableCsTicket | null>(tickets[0] ?? null)
+  const [selectedId, setSelectedId] = useState<string | null>(tickets[0]?.id ?? null)
+  const [selectedSource, setSelectedSource] = useState<CsTicketSource | null>(
+    tickets[0]?.source ?? null,
+  )
+  const [closedManually, setClosedManually] = useState(false)
+  const [localTicketOverrides, setLocalTicketOverrides] = useState<
+    Record<string, { status: string; statusLabel: string }>
+  >({})
   const [inspection, setInspection] = useState(INSPECTION_OPTIONS[0])
   const [note, setNote] = useState('')
   const [draftDirty, setDraftDirty] = useState(false)
@@ -254,28 +275,111 @@ export function CsWorkbench({
 
   const totalPages = Math.max(Math.ceil(total / pageSize), 1)
   const sourceLocked = Boolean(fixedSource)
-  const activeTicketIds = useMemo(() => new Set(tickets.map((ticket) => ticket.id)), [tickets])
-  const activeSelected = selected && activeTicketIds.has(selected.id) ? selected : tickets[0] ?? null
-  const replyDraft = activeSelected ? buildReplyDraft(activeSelected, showInspectionTools ? inspection : '', note) : ''
+  const isInquiryMode = fixedSource === 'inquiry'
+
+  const mergedTickets = useMemo(
+    () =>
+      tickets.map((ticket) => {
+        const override = localTicketOverrides[`${ticket.source}-${ticket.id}`]
+        if (!override) return ticket
+        return {
+          ...ticket,
+          status: override.status,
+          statusLabel: override.statusLabel,
+          needsMarketplaceReply: override.status !== 'completed',
+        }
+      }),
+    [tickets, localTicketOverrides],
+  )
+
+  const activeSelected = useMemo(() => {
+    if (closedManually) return null
+    if (selectedId) {
+      const match = mergedTickets.find(
+        (ticket) =>
+          ticket.id === selectedId
+          && (!selectedSource || ticket.source === selectedSource),
+      )
+      if (match) return match
+    }
+    return mergedTickets[0] ?? null
+  }, [closedManually, mergedTickets, selectedId, selectedSource])
+
+  const replyDraft = activeSelected
+    ? buildReplyDraft(activeSelected, showInspectionTools ? inspection : '', note)
+    : ''
+
+  const confirmNavigationIfDirty = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (
+      draftDirty
+      && !window.confirm('저장하지 않은 답변 초안이 있습니다. 이동하시겠습니까?')
+    ) {
+      event.preventDefault()
+      return
+    }
+    setDraftDirty(false)
+  }
+
+  const confirmFormSubmitIfDirty = (event: FormEvent<HTMLFormElement>) => {
+    if (
+      draftDirty
+      && !window.confirm('저장하지 않은 답변 초안이 있습니다. 필터를 변경하시겠습니까?')
+    ) {
+      event.preventDefault()
+      return
+    }
+    setDraftDirty(false)
+  }
+
+  const buildActiveQueryEntries = (): Array<[string, string]> => {
+    const entries: Array<[string, string]> = []
+    if (!isInquiryMode && filters.source && filters.source !== 'all') {
+      entries.push(['source', filters.source])
+    }
+    if (filters.workstream && filters.workstream !== 'all') {
+      entries.push(['workstream', filters.workstream])
+    }
+    if (filters.marketplace) {
+      entries.push(['marketplace', filters.marketplace])
+    }
+    if (isInquiryMode) {
+      if (replyStatus) entries.push(['replyStatus', replyStatus])
+    } else if (filters.status) {
+      entries.push(['status', filters.status])
+    }
+    if (filters.search) {
+      entries.push(['search', filters.search])
+    }
+    return entries
+  }
 
   const filterHref = (key: string, value: string) => {
     const sp = new URLSearchParams()
-    Object.entries(filters).forEach(([filterKey, filterValue]) => {
+    for (const [filterKey, filterValue] of buildActiveQueryEntries()) {
       if (filterKey !== key && filterValue) sp.set(filterKey, filterValue)
-    })
+    }
     if (value) sp.set(key, value)
+    if (isInquiryMode) sp.set('page', '1')
     const qs = sp.toString()
     return `${basePath}${qs ? `?${qs}` : ''}`
   }
 
   const pageHref = (nextPage: number) => {
     const sp = new URLSearchParams()
-    Object.entries(filters).forEach(([filterKey, filterValue]) => {
+    for (const [filterKey, filterValue] of buildActiveQueryEntries()) {
       if (filterValue) sp.set(filterKey, filterValue)
-    })
+    }
     sp.set('page', String(nextPage))
     return `${basePath}?${sp.toString()}`
   }
+
+  const hasActiveInquiryFilters = Boolean(
+    filters.marketplace
+      || replyStatus
+      || filters.search.trim()
+      || (filters.workstream && filters.workstream !== 'all')
+      || page > 1,
+  )
 
   async function handleFiles(files: FileList | null) {
     if (!files) return
@@ -284,7 +388,11 @@ export function CsWorkbench({
       const next = await Promise.all(Array.from(files).slice(0, 5).map(compressImage))
       const valid = next.filter((item) => item.size <= 1024 * 1024)
       setAttachments(valid)
-      setMessage(valid.length === next.length ? '사진 압축이 완료되었습니다.' : '1MB 이하로 압축된 사진만 추가했습니다.')
+      setMessage(
+        valid.length === next.length
+          ? '사진 압축이 완료되었습니다.'
+          : '1MB 이하로 압축된 사진만 추가했습니다.',
+      )
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '사진 처리에 실패했습니다.')
     }
@@ -336,7 +444,7 @@ export function CsWorkbench({
     setBarcodeOrder(null)
     try {
       const res = await fetch(`/api/cs/barcode?trackingNumber=${encodeURIComponent(value)}`)
-      const data = await res.json().catch(() => null) as {
+      const data = (await res.json().catch(() => null)) as {
         found?: boolean
         error?: string
         order?: BarcodeLookupOrder
@@ -359,52 +467,131 @@ export function CsWorkbench({
   }
 
   return (
-    <div className="flex h-[calc(100vh-5.5rem)] min-h-[680px] flex-col overflow-hidden">
+    <div
+      className={`flex flex-col ${
+        isInquiryMode
+          ? 'min-h-[760px] rounded border bg-white'
+          : 'h-[calc(100vh-5.5rem)] min-h-[680px] overflow-hidden'
+      }`}
+    >
       <div className="shrink-0 border-b bg-white px-5 py-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h1 className="text-xl font-semibold text-gray-950">{title}</h1>
           </div>
-          <div className="overflow-hidden rounded border bg-white">
-            <div className="grid grid-cols-5">
-              <StatTile label="전체" value={stats.total} tone="text-gray-950" />
-              <StatTile label="미처리" value={stats.open} tone="text-amber-700" />
-              <StatTile label="물류 확인" value={stats.logistics} tone="text-blue-700" />
-              <StatTile label="마켓 회신" value={stats.marketplaceReply} tone="text-red-700" />
-              <StatTile label="완료" value={stats.completed} tone="text-emerald-700" />
+          {!isInquiryMode && (
+            <div className="overflow-hidden rounded border bg-white">
+              <div className="grid grid-cols-5">
+                <StatTile label="전체" value={stats.total} tone="text-gray-950" />
+                <StatTile label="미처리" value={stats.open} tone="text-amber-700" />
+                <StatTile label="물류 확인" value={stats.logistics} tone="text-blue-700" />
+                <StatTile label="마켓 회신" value={stats.marketplaceReply} tone="text-red-700" />
+                <StatTile label="완료" value={stats.completed} tone="text-emerald-700" />
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
-        <form action={basePath} className={`mt-4 grid gap-2 ${sourceLocked ? 'lg:grid-cols-[180px_180px_180px_1fr_auto]' : 'lg:grid-cols-[180px_180px_180px_180px_1fr_auto]'}`}>
+        {isInquiryMode && inquirySummary && (
+          <div className="mt-3">
+            <InquiryMarketplaceSummary
+              summary={inquirySummary}
+              basePath={basePath}
+              selectedMarketplace={filters.marketplace}
+              selectedReplyStatus={replyStatus}
+              search={filters.search}
+              workstream={filters.workstream}
+              hasActiveFilters={hasActiveInquiryFilters}
+              onBeforeNavigate={confirmNavigationIfDirty}
+            />
+          </div>
+        )}
+
+        <form
+          key={`${filters.source}-${filters.workstream}-${filters.marketplace}-${isInquiryMode ? replyStatus : filters.status}-${filters.search}`}
+          action={basePath}
+          onSubmit={confirmFormSubmitIfDirty}
+          className={`mt-4 grid gap-2 ${
+            sourceLocked
+              ? 'lg:grid-cols-[180px_180px_200px_1fr_auto]'
+              : 'lg:grid-cols-[180px_180px_180px_180px_1fr_auto]'
+          }`}
+        >
           {!sourceLocked && (
-            <select name="source" defaultValue={filters.source} className="h-8 rounded border px-2 text-sm">
+            <select
+              name="source"
+              defaultValue={filters.source}
+              className="h-8 rounded border px-2 text-sm"
+            >
               {SOURCE_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
               ))}
             </select>
           )}
-          <select name="workstream" defaultValue={filters.workstream} className="h-8 rounded border px-2 text-sm">
+          <select
+            name="workstream"
+            defaultValue={filters.workstream}
+            className="h-8 rounded border px-2 text-sm"
+          >
             {WORKSTREAM_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
             ))}
           </select>
-          <select name="marketplace" defaultValue={filters.marketplace} className="h-8 rounded border px-2 text-sm">
+          <select
+            name="marketplace"
+            defaultValue={filters.marketplace}
+            className="h-8 rounded border px-2 text-sm"
+          >
             <option value="">전체 몰</option>
             {marketplaces.map((marketplace) => (
-              <option key={marketplace.value} value={marketplace.value}>{marketplace.label}</option>
+              <option key={marketplace.value} value={marketplace.value}>
+                {marketplace.label}
+              </option>
             ))}
           </select>
-          <select name="status" defaultValue={filters.status} className="h-8 rounded border px-2 text-sm">
-            {STATUS_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
-            ))}
-          </select>
+          {isInquiryMode ? (
+            <select
+              name="replyStatus"
+              defaultValue={replyStatus}
+              aria-label="답변 상태 필터"
+              className="h-8 rounded border px-2 text-sm"
+            >
+              {INQUIRY_STATUS_FILTER_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <select
+              name="status"
+              defaultValue={filters.status}
+              className="h-8 rounded border px-2 text-sm"
+            >
+              {STATUS_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          )}
           <div className="relative">
             <Search className="pointer-events-none absolute left-2 top-2 h-4 w-4 text-gray-400" />
-            <Input name="search" defaultValue={filters.search} placeholder="주문번호, 고객명, 상품명, 내용 검색" className="pl-8" />
+            <Input
+              name="search"
+              defaultValue={filters.search}
+              placeholder="주문번호, 고객명, 상품명, 내용 검색"
+              className="pl-8"
+            />
           </div>
-          <Button type="submit" size="sm">검색</Button>
+          {isInquiryMode && <input type="hidden" name="page" value="1" />}
+          <Button type="submit" size="sm">
+            검색
+          </Button>
         </form>
 
         <div className="mt-3 flex flex-wrap gap-1.5">
@@ -412,6 +599,7 @@ export function CsWorkbench({
             <Link
               key={option.value}
               href={filterHref('workstream', option.value === 'all' ? '' : option.value)}
+              onClick={confirmNavigationIfDirty}
               className={`rounded px-2.5 py-1 text-xs font-medium ring-1 ${
                 (filters.workstream || 'all') === option.value
                   ? 'bg-gray-900 text-white ring-gray-900'
@@ -424,83 +612,111 @@ export function CsWorkbench({
         </div>
 
         {showBarcodeLookup && (
-        <div className="mt-4 grid gap-3 lg:grid-cols-[minmax(360px,0.9fr)_1fr]">
-          <section className="rounded-md border bg-gray-50 px-3 py-3">
-            <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-950">
-              <Barcode className="h-4 w-4" />
-              반품 송장 바코드 조회
-            </div>
-            <form onSubmit={searchBarcode} className="flex gap-2">
-              <Input
-                value={trackingNumber}
-                onChange={(event) => setTrackingNumber(event.target.value)}
-                placeholder="기존 출고 송장번호 스캔"
-                className="bg-white"
-                autoComplete="off"
-              />
-              <Button type="submit" size="sm" disabled={barcodeSearching}>
-                {barcodeSearching ? '조회 중' : '조회'}
-              </Button>
-            </form>
-            {barcodeMessage && <p className="mt-2 text-xs text-gray-600">{barcodeMessage}</p>}
-          </section>
+          <div className="mt-4 grid gap-3 lg:grid-cols-[minmax(360px,0.9fr)_1fr]">
+            <section className="rounded-md border bg-gray-50 px-3 py-3">
+              <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-950">
+                <Barcode className="h-4 w-4" />
+                반품 송장 바코드 조회
+              </div>
+              <form onSubmit={searchBarcode} className="flex gap-2">
+                <Input
+                  value={trackingNumber}
+                  onChange={(event) => setTrackingNumber(event.target.value)}
+                  placeholder="기존 출고 송장번호 스캔"
+                  className="bg-white"
+                  autoComplete="off"
+                />
+                <Button type="submit" size="sm" disabled={barcodeSearching}>
+                  {barcodeSearching ? '조회 중' : '조회'}
+                </Button>
+              </form>
+              {barcodeMessage && <p className="mt-2 text-xs text-gray-600">{barcodeMessage}</p>}
+            </section>
 
-          <section className="rounded-md border bg-white px-3 py-3">
-            {barcodeOrder ? (
-              <div className="grid gap-3 text-sm lg:grid-cols-[1fr_1.4fr]">
-                <div>
-                  <div className="flex items-center gap-2 font-semibold text-gray-950">
-                    <PackageSearch className="h-4 w-4" />
-                    {barcodeOrder.marketplaceName}
+            <section className="rounded-md border bg-white px-3 py-3">
+              {barcodeOrder ? (
+                <div className="grid gap-3 text-sm lg:grid-cols-[1fr_1.4fr]">
+                  <div>
+                    <div className="flex items-center gap-2 font-semibold text-gray-950">
+                      <PackageSearch className="h-4 w-4" />
+                      {barcodeOrder.marketplaceName}
+                    </div>
+                    <dl className="mt-2 grid grid-cols-[72px_1fr] gap-y-1 text-xs">
+                      <dt className="text-gray-500">주문번호</dt>
+                      <dd className="font-mono text-gray-900">{barcodeOrder.marketplaceOrderId}</dd>
+                      <dt className="text-gray-500">관리번호</dt>
+                      <dd className="text-gray-900">#{barcodeOrder.internalNo}</dd>
+                      <dt className="text-gray-500">수령자</dt>
+                      <dd className="text-gray-900">
+                        {barcodeOrder.recipientName} {barcodeOrder.recipientPhone ?? ''}
+                      </dd>
+                      <dt className="text-gray-500">송장</dt>
+                      <dd className="text-gray-900">
+                        {barcodeOrder.carrierName} {barcodeOrder.trackingNumber}
+                      </dd>
+                    </dl>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="mt-2"
+                      nativeButton={false}
+                      render={<Link href={`/orders/${barcodeOrder.orderId}`} />}
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      주문 상세
+                    </Button>
                   </div>
-                  <dl className="mt-2 grid grid-cols-[72px_1fr] gap-y-1 text-xs">
-                    <dt className="text-gray-500">주문번호</dt>
-                    <dd className="font-mono text-gray-900">{barcodeOrder.marketplaceOrderId}</dd>
-                    <dt className="text-gray-500">관리번호</dt>
-                    <dd className="text-gray-900">#{barcodeOrder.internalNo}</dd>
-                    <dt className="text-gray-500">수령자</dt>
-                    <dd className="text-gray-900">{barcodeOrder.recipientName} {barcodeOrder.recipientPhone ?? ''}</dd>
-                    <dt className="text-gray-500">송장</dt>
-                    <dd className="text-gray-900">{barcodeOrder.carrierName} {barcodeOrder.trackingNumber}</dd>
-                  </dl>
-                  <Button variant="outline" size="sm" className="mt-2" render={<Link href={`/orders/${barcodeOrder.orderId}`} />}>
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    주문 상세
-                  </Button>
-                </div>
-                <div className="min-w-0">
-                  <div className="mb-1 text-xs font-semibold text-gray-500">출고 상품</div>
-                  <div className="max-h-28 space-y-1 overflow-auto">
-                    {barcodeOrder.items.map((item) => (
-                      <div key={item.id} className="rounded border bg-gray-50 px-2 py-1.5 text-xs">
-                        <div data-no-translate className="truncate font-medium text-gray-900">{item.lockedProductName ?? item.productName}</div>
-                        <div className="mt-0.5 text-gray-500">
-                          {(item.lockedOptionName ?? item.optionText) ? (
-                            <span data-no-translate>{item.lockedOptionName ?? item.optionText}</span>
-                          ) : '옵션 없음'} · {item.lockedQuantity ?? item.quantity}개
-                          {item.sku && <> · <span data-no-translate>{item.sku}</span></>}
+                  <div className="min-w-0">
+                    <div className="mb-1 text-xs font-semibold text-gray-500">출고 상품</div>
+                    <div className="max-h-28 space-y-1 overflow-auto">
+                      {barcodeOrder.items.map((item) => (
+                        <div key={item.id} className="rounded border bg-gray-50 px-2 py-1.5 text-xs">
+                          <div data-no-translate className="truncate font-medium text-gray-900">
+                            {item.lockedProductName ?? item.productName}
+                          </div>
+                          <div className="mt-0.5 text-gray-500">
+                            {(item.lockedOptionName ?? item.optionText) ? (
+                              <span data-no-translate>
+                                {item.lockedOptionName ?? item.optionText}
+                              </span>
+                            ) : (
+                              '옵션 없음'
+                            )}{' '}
+                            · {item.lockedQuantity ?? item.quantity}개
+                            {item.sku && (
+                              <>
+                                {' '}
+                                · <span data-no-translate>{item.sku}</span>
+                              </>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      ))}
+                    </div>
                   </div>
                 </div>
-              </div>
-            ) : (
-              <div className="flex h-full min-h-24 items-center text-sm text-gray-500">
-                반품 상품이 들어오면 기존 출고 송장 바코드를 스캔해 주문과 상품 구성을 바로 확인할 수 있습니다.
-              </div>
-            )}
-          </section>
-        </div>
+              ) : (
+                <div className="flex h-full min-h-24 items-center text-sm text-gray-500">
+                  반품 상품이 들어오면 기존 출고 송장 바코드를 스캔해 주문과 상품 구성을 바로 확인할 수 있습니다.
+                </div>
+              )}
+            </section>
+          </div>
         )}
       </div>
 
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(760px,1fr)_420px] bg-gray-50">
+      <div
+        className={`grid min-h-0 flex-1 bg-gray-50 ${
+          isInquiryMode
+            ? 'grid-cols-1 lg:grid-cols-[minmax(0,1fr)_440px]'
+            : 'grid-cols-[minmax(760px,1fr)_420px]'
+        }`}
+      >
         <div className="min-w-0 overflow-auto">
           <table className="min-w-full table-fixed border-b bg-white text-left text-sm">
             <thead className="sticky top-0 z-10 border-b bg-gray-50 text-xs font-medium text-gray-500">
               <tr>
-                <th className="w-24 px-3 py-2">상태</th>
+                <th className="w-32 px-3 py-2">상태</th>
                 <th className="w-24 px-3 py-2">유형</th>
                 <th className="w-28 px-3 py-2">쇼핑몰</th>
                 <th className="w-24 px-3 py-2">접수</th>
@@ -510,20 +726,35 @@ export function CsWorkbench({
               </tr>
             </thead>
             <tbody className="divide-y bg-white">
-              {tickets.map((ticket) => (
+              {mergedTickets.map((ticket) => (
                 <tr
                   key={`${ticket.source}-${ticket.id}`}
                   onClick={() => {
-                    if (draftDirty && !window.confirm('저장하지 않은 초안이 있습니다. 다른 문의로 이동하시겠습니까?')) return
+                    if (
+                      draftDirty
+                      && !window.confirm(
+                        '저장하지 않은 초안이 있습니다. 다른 문의로 이동하시겠습니까?',
+                      )
+                    ) {
+                      return
+                    }
                     setDraftDirty(false)
-                    setSelected(ticket)
+                    setClosedManually(false)
+                    setSelectedId(ticket.id)
+                    setSelectedSource(ticket.source)
                   }}
                   className={`cursor-pointer hover:bg-gray-50 ${
-                    activeSelected?.id === ticket.id && activeSelected.source === ticket.source ? 'bg-blue-50/70' : ''
+                    activeSelected?.id === ticket.id && activeSelected.source === ticket.source
+                      ? 'bg-blue-50/70'
+                      : ''
                   }`}
                 >
                   <td className="px-3 py-3 align-top">
-                    <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ring-1 ${statusClass(ticket.status)}`}>
+                    <span
+                      className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ring-1 ${statusClass(
+                        ticket.status,
+                      )}`}
+                    >
                       {ticket.statusLabel}
                     </span>
                   </td>
@@ -533,20 +764,32 @@ export function CsWorkbench({
                     <div className="truncate text-xs text-gray-400">{ticket.marketplaceId}</div>
                   </td>
                   <td className="px-3 py-3 align-top">
-                    <div className="text-gray-900" suppressHydrationWarning>{formatDateTime(ticket.requestedAt)}</div>
-                    <div className="text-xs text-gray-500" suppressHydrationWarning>{elapsedLabel(ticket.requestedAt)}</div>
+                    <div className="text-gray-900" suppressHydrationWarning>
+                      {formatDateTime(ticket.requestedAt)}
+                    </div>
+                    <div className="text-xs text-gray-500" suppressHydrationWarning>
+                      {elapsedLabel(ticket.requestedAt)}
+                    </div>
                   </td>
                   <td className="px-3 py-3 align-top">
-                    <div className="truncate font-mono text-xs text-gray-900">{ticket.marketplaceOrderId ?? '-'}</div>
-                    <div className="text-xs text-gray-400">{ticket.internalNo ? `#${ticket.internalNo}` : ticket.marketplaceReferenceId}</div>
+                    <div className="truncate font-mono text-xs text-gray-900">
+                      {ticket.marketplaceOrderId ?? '-'}
+                    </div>
+                    <div className="text-xs text-gray-400">
+                      {ticket.internalNo ? `#${ticket.internalNo}` : ticket.marketplaceReferenceId}
+                    </div>
                   </td>
                   <td className="px-3 py-3 align-top">
                     {ticket.productName ? (
-                      <div data-no-translate className="truncate font-medium text-gray-950">{ticket.productName}</div>
+                      <div data-no-translate className="truncate font-medium text-gray-950">
+                        {ticket.productName}
+                      </div>
                     ) : (
                       <div className="truncate font-medium text-gray-950">{ticket.title}</div>
                     )}
-                    <div className="mt-1 line-clamp-2 text-xs text-gray-500">{ticket.description ?? '내용 없음'}</div>
+                    <div className="mt-1 line-clamp-2 text-xs text-gray-500">
+                      {ticket.description ?? '내용 없음'}
+                    </div>
                   </td>
                   <td className="px-3 py-3 align-top">
                     <div className="flex flex-col gap-1">
@@ -566,7 +809,7 @@ export function CsWorkbench({
                   </td>
                 </tr>
               ))}
-              {tickets.length === 0 && (
+              {mergedTickets.length === 0 && (
                 <tr>
                   <td colSpan={7} className="h-52 text-center text-sm text-gray-500">
                     조건에 맞는 CS 건이 없습니다.
@@ -578,17 +821,36 @@ export function CsWorkbench({
 
           <div className="flex items-center justify-between border-t bg-white px-4 py-3 text-sm text-gray-600">
             <span>
-              {total === 0 ? 0 : (page - 1) * pageSize + 1}-{Math.min(page * pageSize, total)} / {total.toLocaleString('ko-KR')}
+              {total === 0 ? 0 : (page - 1) * pageSize + 1}-{Math.min(page * pageSize, total)} /{' '}
+              {total.toLocaleString('ko-KR')}
             </span>
             <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" disabled={page <= 1} render={<Link href={pageHref(page - 1)} />}>이전</Button>
-              <span className="w-16 text-center text-xs">{page} / {totalPages}</span>
-              <Button variant="outline" size="sm" disabled={page >= totalPages} render={<Link href={pageHref(page + 1)} />}>다음</Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page <= 1}
+                nativeButton={false}
+                render={<Link href={pageHref(page - 1)} onClick={confirmNavigationIfDirty} />}
+              >
+                이전
+              </Button>
+              <span className="w-16 text-center text-xs">
+                {page} / {totalPages}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page >= totalPages}
+                nativeButton={false}
+                render={<Link href={pageHref(page + 1)} onClick={confirmNavigationIfDirty} />}
+              >
+                다음
+              </Button>
             </div>
           </div>
         </div>
 
-        <aside className="flex min-h-0 flex-col border-l bg-white">
+        <aside className="flex min-h-0 flex-col border-t bg-white lg:border-l lg:border-t-0">
           {activeSelected ? (
             <>
               <div className="border-b px-4 py-3">
@@ -596,7 +858,11 @@ export function CsWorkbench({
                   <div>
                     <div className="flex items-center gap-2">
                       <h2 className="font-semibold text-gray-950">{activeSelected.title}</h2>
-                      <span className={`rounded-full px-2 py-0.5 text-xs font-medium ring-1 ${statusClass(activeSelected.status)}`}>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-xs font-medium ring-1 ${statusClass(
+                          activeSelected.status,
+                        )}`}
+                      >
                         {activeSelected.statusLabel}
                       </span>
                     </div>
@@ -607,9 +873,14 @@ export function CsWorkbench({
                   <button
                     type="button"
                     onClick={() => {
-                      if (draftDirty && !window.confirm('저장하지 않은 초안이 있습니다. 상세를 닫으시겠습니까?')) return
+                      if (
+                        draftDirty
+                        && !window.confirm('저장하지 않은 초안이 있습니다. 상세를 닫으시겠습니까?')
+                      ) {
+                        return
+                      }
                       setDraftDirty(false)
-                      setSelected(null)
+                      setClosedManually(true)
                     }}
                     className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
                     aria-label="상세 닫기"
@@ -621,74 +892,138 @@ export function CsWorkbench({
 
               <div className="min-h-0 flex-1 space-y-4 overflow-auto px-4 py-4">
                 <section className="space-y-2">
-                  <div className="text-xs font-semibold text-gray-500">주문 정보</div>
+                  <div className="text-xs font-semibold text-gray-500">주문 및 고객 정보</div>
                   <dl className="grid grid-cols-[90px_1fr] gap-y-1 text-sm">
                     <dt className="text-gray-500">주문번호</dt>
-                    <dd className="font-mono text-xs text-gray-900">{activeSelected.marketplaceOrderId ?? '-'}</dd>
+                    <dd className="font-mono text-xs text-gray-900">
+                      {activeSelected.marketplaceOrderId ?? '-'}
+                    </dd>
                     <dt className="text-gray-500">상품</dt>
-                    <dd data-no-translate className="text-gray-900">{activeSelected.productName ?? '-'}</dd>
+                    <dd data-no-translate className="text-gray-900">
+                      {activeSelected.productName ?? '-'}
+                    </dd>
                     <dt className="text-gray-500">고객</dt>
-                    <dd className="text-gray-900">{activeSelected.buyerName ?? activeSelected.recipientName ?? '-'}</dd>
-                    <dt className="text-gray-500">내용</dt>
-                    <dd className="whitespace-pre-wrap text-gray-900">{activeSelected.description ?? '-'}</dd>
+                    <dd className="text-gray-900">
+                      {activeSelected.buyerName ?? activeSelected.recipientName ?? '-'}
+                    </dd>
+                    {activeSelected.source !== 'inquiry' && (
+                      <>
+                        <dt className="text-gray-500">내용</dt>
+                        <dd className="whitespace-pre-wrap text-gray-900">
+                          {activeSelected.description ?? '-'}
+                        </dd>
+                      </>
+                    )}
                   </dl>
                   {activeSelected.orderId && (
-                    <Button variant="outline" size="sm" render={<Link href={`/orders/${activeSelected.orderId}`} />}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      nativeButton={false}
+                      render={<Link href={`/orders/${activeSelected.orderId}`} />}
+                    >
                       <ExternalLink className="h-3.5 w-3.5" />
                       주문 상세
                     </Button>
                   )}
                 </section>
 
+                {activeSelected.source === 'inquiry' && (
+                  <section className="space-y-1.5 rounded border border-gray-200 bg-gray-50 p-3">
+                    <div className="flex items-center justify-between text-xs font-semibold text-gray-700">
+                      <span>문의 원문 (읽기 전용 보존)</span>
+                      <span className="font-mono text-[11px] font-normal text-gray-400">
+                        {activeSelected.marketplaceReferenceId}
+                      </span>
+                    </div>
+                    <div className="whitespace-pre-wrap text-sm text-gray-900">
+                      {activeSelected.description ?? '-'}
+                    </div>
+                  </section>
+                )}
+
                 {showInspectionTools && (
-                <section className="rounded border bg-gray-50 p-3">
-                  <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-gray-950">
-                    <PackageCheck className="h-4 w-4" />
-                    물류 검수
-                  </div>
-                  <label className="text-xs font-medium text-gray-600">검수 결과</label>
-                  <select value={inspection} onChange={(e) => setInspection(e.target.value)} className="mt-1 h-8 w-full rounded border bg-white px-2 text-sm">
-                    {INSPECTION_OPTIONS.map((option) => (
-                      <option key={option} value={option}>{option}</option>
-                    ))}
-                  </select>
+                  <section className="rounded border bg-gray-50 p-3">
+                    <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-gray-950">
+                      <PackageCheck className="h-4 w-4" />
+                      물류 검수
+                    </div>
+                    <label className="text-xs font-medium text-gray-600">검수 결과</label>
+                    <select
+                      value={inspection}
+                      onChange={(e) => setInspection(e.target.value)}
+                      className="mt-1 h-8 w-full rounded border bg-white px-2 text-sm"
+                    >
+                      {INSPECTION_OPTIONS.map((option) => (
+                        <option key={option} value={option}>
+                          {option}
+                        </option>
+                      ))}
+                    </select>
 
-                  <label className="mt-3 block text-xs font-medium text-gray-600">검수 메모</label>
-                  <textarea
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                    rows={4}
-                    placeholder="파손 위치, 구성품 누락, 재판매 가능 여부 등을 남겨주세요."
-                    className="mt-1 w-full resize-none rounded border bg-white px-2 py-2 text-sm outline-none focus:border-gray-400"
-                  />
+                    <label className="mt-3 block text-xs font-medium text-gray-600">검수 메모</label>
+                    <textarea
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      rows={4}
+                      placeholder="파손 위치, 구성품 누락, 재판매 가능 여부 등을 남겨주세요."
+                      className="mt-1 w-full resize-none rounded border bg-white px-2 py-2 text-sm outline-none focus:border-gray-400"
+                    />
 
-                  <div className="mt-3">
-                    <label className="flex h-24 cursor-pointer flex-col items-center justify-center rounded border border-dashed bg-white text-sm text-gray-500 hover:bg-gray-50">
-                      <Camera className="mb-1 h-5 w-5" />
-                      문제 사진 추가
-                      <span className="text-[11px] text-gray-400">최대 5장, 업로드 전 1MB 이하 압축</span>
-                      <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => handleFiles(e.target.files)} />
-                    </label>
-                    {attachments.length > 0 && (
-                      <div className="mt-2 grid grid-cols-2 gap-2">
-                        {attachments.map((attachment) => (
-                          <div key={attachment.name} className="flex items-center gap-2 rounded border bg-white px-2 py-1 text-xs">
-                            <FileImage className="h-3.5 w-3.5 text-gray-500" />
-                            <span className="min-w-0 flex-1 truncate">{attachment.name}</span>
-                            <span className="text-gray-400">{Math.ceil(attachment.size / 1024)}KB</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    <p className="mt-2 text-[11px] text-gray-500">
-                      저장된 검수 첨부는 30일 보관 대상으로 표시됩니다.
-                    </p>
-                  </div>
-                </section>
+                    <div className="mt-3">
+                      <label className="flex h-24 cursor-pointer flex-col items-center justify-center rounded border border-dashed bg-white text-sm text-gray-500 hover:bg-gray-50">
+                        <Camera className="mb-1 h-5 w-5" />
+                        문제 사진 추가
+                        <span className="text-[11px] text-gray-400">
+                          최대 5장, 업로드 전 1MB 이하 압축
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          className="hidden"
+                          onChange={(e) => handleFiles(e.target.files)}
+                        />
+                      </label>
+                      {attachments.length > 0 && (
+                        <div className="mt-2 grid grid-cols-2 gap-2">
+                          {attachments.map((attachment) => (
+                            <div
+                              key={attachment.name}
+                              className="flex items-center gap-2 rounded border bg-white px-2 py-1 text-xs"
+                            >
+                              <FileImage className="h-3.5 w-3.5 text-gray-500" />
+                              <span className="min-w-0 flex-1 truncate">{attachment.name}</span>
+                              <span className="text-gray-400">
+                                {Math.ceil(attachment.size / 1024)}KB
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <p className="mt-2 text-[11px] text-gray-500">
+                        저장된 검수 첨부는 30일 보관 대상으로 표시됩니다.
+                      </p>
+                    </div>
+                  </section>
                 )}
 
                 {activeSelected.source === 'inquiry' ? (
-                  <InquiryDraft key={activeSelected.id} id={activeSelected.id} onDirtyChange={setDraftDirty} />
+                  <InquiryDraft
+                    key={activeSelected.id}
+                    id={activeSelected.id}
+                    onDirtyChange={setDraftDirty}
+                    onStateSynced={(nextState: InquiryReplyState, nextLabel: string) => {
+                      setLocalTicketOverrides((current) => ({
+                        ...current,
+                        [`${activeSelected.source}-${activeSelected.id}`]: {
+                          status: nextState,
+                          statusLabel: nextLabel,
+                        },
+                      }))
+                      router.refresh()
+                    }}
+                  />
                 ) : (
                   <section className="space-y-2">
                     <div className="flex items-center gap-2 text-sm font-semibold text-gray-950">
@@ -696,7 +1031,9 @@ export function CsWorkbench({
                       클레임 몰 처리 참고 문구
                     </div>
                     {activeSelected.source === 'claim' && (
-                      <p className="text-xs text-amber-800">복사는 몰 처리나 결과 확인이 아닙니다. 각 몰에서 직접 확인하세요.</p>
+                      <p className="text-xs text-amber-800">
+                        복사는 몰 처리나 결과 확인이 아닙니다. 각 몰에서 직접 확인하세요.
+                      </p>
                     )}
                     <textarea
                       value={replyDraft}
@@ -710,7 +1047,12 @@ export function CsWorkbench({
                         문구 복사
                       </Button>
                       {showInspectionTools && (
-                        <Button type="button" size="sm" onClick={saveInspection} disabled={isPending}>
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={saveInspection}
+                          disabled={isPending}
+                        >
                           <CheckCircle2 className="h-3.5 w-3.5" />
                           검수 저장
                         </Button>
@@ -722,8 +1064,8 @@ export function CsWorkbench({
               </div>
             </>
           ) : (
-            <div className="flex h-full items-center justify-center px-8 text-center text-sm text-gray-500">
-              왼쪽 목록에서 CS 건을 선택하면 주문, 물류 검수, 마켓 회신 준비가 표시됩니다.
+            <div className="flex h-full min-h-48 items-center justify-center px-8 text-center text-sm text-gray-500">
+              왼쪽 목록에서 CS 건을 선택하면 주문, 문의 원문, 수기 답변 및 승인 관리가 표시됩니다.
             </div>
           )}
         </aside>

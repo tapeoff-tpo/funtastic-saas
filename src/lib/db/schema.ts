@@ -1932,6 +1932,81 @@ export const inquiries = pgTable(
   ],
 )
 
+export const inquiryReplyJobs = pgTable(
+  'inquiry_reply_jobs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    inquiryId: uuid('inquiry_id')
+      .notNull()
+      .references(() => inquiries.id, { onDelete: 'cascade' }),
+    workspaceId: uuid('workspace_id').notNull(),
+    marketplaceId: varchar('marketplace_id', { length: 50 }).notNull(),
+    state: varchar('state', { length: 30 }).notNull().default('pending'),
+    draftText: text('draft_text').notNull().default(''),
+    draftVersion: integer('draft_version').notNull().default(0),
+    authorType: varchar('author_type', { length: 20 }).notNull().default('manual'),
+    authorId: uuid('author_id'),
+    draftUpdatedAt: timestamp('draft_updated_at', { withTimezone: true }),
+    approvedText: text('approved_text'),
+    approvedVersion: integer('approved_version'),
+    approvedRevision: varchar('approved_revision', { length: 64 }),
+    approvedBy: uuid('approved_by'),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    holdReason: text('hold_reason'),
+    completionSource: varchar('completion_source', { length: 30 }),
+    claimId: varchar('claim_id', { length: 64 }),
+    workerId: varchar('worker_id', { length: 120 }),
+    leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true }),
+    attempts: integer('attempts').notNull().default(0),
+    lastErrorCode: varchar('last_error_code', { length: 80 }),
+    lastErrorSummary: text('last_error_summary'),
+    marketplaceReceiptId: varchar('marketplace_receipt_id', { length: 255 }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('inquiry_reply_jobs_inquiry_id_uniq').on(table.inquiryId),
+    index('inquiry_reply_jobs_workspace_state_market_idx').on(
+      table.workspaceId,
+      table.state,
+      table.marketplaceId,
+    ),
+    index('inquiry_reply_jobs_workspace_updated_idx').on(table.workspaceId, table.updatedAt),
+  ],
+)
+
+export const inquiryReplyEvents = pgTable(
+  'inquiry_reply_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    jobId: uuid('job_id')
+      .notNull()
+      .references(() => inquiryReplyJobs.id, { onDelete: 'cascade' }),
+    inquiryId: uuid('inquiry_id')
+      .notNull()
+      .references(() => inquiries.id, { onDelete: 'cascade' }),
+    workspaceId: uuid('workspace_id').notNull(),
+    eventType: varchar('event_type', { length: 40 }).notNull(),
+    fromState: varchar('from_state', { length: 30 }),
+    toState: varchar('to_state', { length: 30 }).notNull(),
+    actorType: varchar('actor_type', { length: 20 }).notNull(),
+    actorId: uuid('actor_id'),
+    draftVersion: integer('draft_version').notNull(),
+    snapshotRevision: varchar('snapshot_revision', { length: 64 }),
+    approvedBodySnapshot: text('approved_body_snapshot'),
+    note: text('note'),
+    errorCode: varchar('error_code', { length: 80 }),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('inquiry_reply_events_inquiry_created_idx').on(table.inquiryId, table.createdAt),
+    index('inquiry_reply_events_job_created_idx').on(table.jobId, table.createdAt),
+    index('inquiry_reply_events_workspace_created_idx').on(table.workspaceId, table.createdAt),
+  ],
+)
+
 // ─── Job Logs ───────────────────────────────────────────────────
 
 export const jobLogs = pgTable('job_logs', {

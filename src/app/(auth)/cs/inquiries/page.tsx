@@ -7,7 +7,8 @@ import { getUserMenuAccess } from '@/lib/auth/menu-access'
 import { canEditMenu } from '@/lib/auth/menu-permissions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { isManualCsRegistrationPaused } from '@/lib/cs/manual-registration-config'
-import { getCsTickets, type CsFilters, type CsTicket } from '@/lib/cs/queries'
+import { getInquiryWorkbenchData } from '@/lib/cs/inquiry-workbench-queries'
+import type { CsFilters, CsTicket } from '@/lib/cs/queries'
 import { CsWorkbench, type SerializableCsTicket } from '../cs-workbench'
 
 export const metadata: Metadata = {
@@ -36,27 +37,30 @@ export default async function CsInquiriesPage({
 
   const workspaceUserId = await getWorkspaceUserId(user.id)
   const access = await getUserMenuAccess(user.id, user)
-  const showManualRegistration = !isManualCsRegistrationPaused() && canEditMenu(access, '/cs/inquiries')
+  const showManualRegistration =
+    !isManualCsRegistrationPaused() && canEditMenu(access, '/cs/inquiries')
   const params = await searchParams
-  const page = Number(asString(params.page) ?? '1')
+  const rawPage = Number(asString(params.page) ?? '1')
+  const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1
+  const workstream = (asString(params.workstream) as CsFilters['workstream']) || 'all'
+  const marketplace = asString(params.marketplace) ?? ''
+  const search = asString(params.search) ?? ''
 
-  const filters: CsFilters = {
-    source: 'inquiry',
-    workstream: (asString(params.workstream) as CsFilters['workstream']) || 'all',
-    marketplace: asString(params.marketplace),
-    status: asString(params.status),
-    search: asString(params.search),
-    page: Number.isFinite(page) ? page : 1,
+  const result = await getInquiryWorkbenchData(workspaceUserId, {
+    workstream,
+    marketplace,
+    replyStatus: asString(params.replyStatus),
+    legacyStatus: asString(params.status),
+    search,
+    page,
     pageSize: 25,
-  }
-
-  const result = await getCsTickets(workspaceUserId, filters)
+  })
 
   return (
     <div className="space-y-2">
       <div className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
-        문의 수집 → 상품·주문·배송 및 과거 답변 확인 → 답변 초안 작성 → 승인 → 해당 몰 등록.
-        초안 저장과 내부 승인을 지원합니다. 사스 상품·배송 기록과 같은 주문의 답변 시각을 참고할 수 있습니다. 과거 답변 본문 및 최신 판매처 정보 조회와 몰 게시 연동은 미구현입니다.
+        문의 수집 → 상품·주문·배송 및 과거 답변 확인 → 수기 답변 초안 작성·임시 저장 → 내부 승인(불변 스냅샷 고정) 또는 보류.
+        Phase 1에서는 수기 답변 작성·저장·승인/보류·상태별 몰 요약만 지원하며, 외부 판매처 자동 등록 및 답변봇 발송은 비활성입니다.
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <CsCollectPanel
@@ -82,19 +86,21 @@ export default async function CsInquiriesPage({
         stats={result.stats}
         total={result.total}
         marketplaces={result.marketplaces}
-        page={filters.page ?? 1}
-        pageSize={filters.pageSize ?? 25}
+        page={page}
+        pageSize={25}
         basePath="/cs/inquiries"
         fixedSource="inquiry"
         title="문의"
         showBarcodeLookup={false}
         showInspectionTools={false}
+        inquirySummary={result.summary}
+        replyStatus={result.normalizedReplyStatus}
         filters={{
           source: 'inquiry',
-          workstream: filters.workstream ?? 'all',
-          marketplace: filters.marketplace ?? '',
-          status: filters.status ?? '',
-          search: filters.search ?? '',
+          workstream,
+          marketplace,
+          status: result.normalizedReplyStatus,
+          search,
         }}
       />
     </div>

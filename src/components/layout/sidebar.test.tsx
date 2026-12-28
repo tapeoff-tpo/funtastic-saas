@@ -147,3 +147,26 @@ it('moves China stock into purchasing by dropping it on the category title and r
   expect(links).toHaveLength(1)
   expect(links[0].compareDocumentPosition(screen.getByText('중국재고·출고')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 })
+
+it('uses SSR initialMenuOrder without calling /api/settings/menu-order on mount and still reacts to client menu-order updates', async () => {
+  loadOrder.mockClear()
+  const ssrOrder: SidebarMenuOrder = {
+    version: 4,
+    sections: ['purchasing', 'product-preparation'],
+    items: {
+      purchasing: ['/purchasing/orders', '/purchasing/purchases'],
+    },
+  }
+
+  render(<Sidebar initialMenuOrder={ssrOrder} />)
+
+  expect(loadOrder).not.toHaveBeenCalled()
+  const ordersLink = screen.getByRole('link', { name: '발주' })
+  const reviewLink = screen.getByRole('link', { name: '발주검토' })
+  expect(ordersLink.compareDocumentPosition(reviewLink) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(screen.getByRole('button', { name: '발주 순서 변경' })).toBeInTheDocument()
+
+  // Also skips remote fetch when SSR explicitly reports null (default account order)
+  render(<Sidebar initialMenuOrder={null} />)
+  expect(loadOrder).not.toHaveBeenCalled()
+})

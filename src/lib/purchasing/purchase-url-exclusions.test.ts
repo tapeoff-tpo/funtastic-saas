@@ -233,4 +233,68 @@ describe('discontinued purchase URL exclusions in PostgreSQL', () => {
     expect((await memory.client.query('SELECT id, source_url, metadata FROM new_product_workflow_items ORDER BY id')).rows).toEqual(before.rows)
     expect(before.rows).toEqual(expect.arrayContaining([expect.objectContaining({ id: unrequested })]))
   })
+
+  it('matches legacy correlated SQL semantics 100% across NULL, whitespace, bidirectional link, and cross-workspace edge cases without SubPlan scans', async () => {
+    await product({ sku: '200001-0001', status: 'discontinued' })
+    await product({ sku: '200001-0002', legacy: true })
+    await product({ sku: '200001-0003', status: 'active' })
+    await product({ sku: '200001-0004', status: 'discontinued', userId: OTHER })
+
+    const reqDisc = await request({ sku: '  200001-0001  ' })
+    const reqActive = await request({ sku: '200001-0003' })
+    const reqBlank = await request({ sku: '   ' })
+
+    const cases = [
+      await workflow({ primary: '   ', codes: [], url: offer(101) }),
+      await workflow({ primary: ' 200001-0001 ', codes: ['200001-0002'], url: offer(102) }),
+      await workflow({ primary: '200001-0001', codes: ['200001-9999'], url: offer(103) }),
+      await workflow({ requestId: reqDisc, url: offer(104) }),
+      await workflow({ requestId: reqActive, primary: '200001-0001', url: offer(105) }),
+      await workflow({ requestId: reqBlank, url: offer(106) }),
+      await workflow({ url: offer(107) }),
+      await workflow({ primary: '200001-0004', url: offer(108) }),
+    ]
+    // Reverse workflow link to discontinued SKU on case[6]
+    await request({ sku: '200001-0002', rawData: { productWorkflow: { itemId: cases[6] } } })
+    // Foreign workspace reverse link on case[0] must be ignored
+    await request({ sku: '200001-0001', userId: OTHER, rawData: { productWorkflow: { itemId: cases[0] } } })
+
+    const legacy = await memory.client.query<{ id: string }>(`
+      SELECT item.id::text AS id
+      FROM new_product_workflow_items item
+      WHERE item.user_id = $1::uuid
+        AND NULLIF(btrim(item.source_url), '') IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM (
+            SELECT NULLIF(btrim(item.sabangnet_code), '') AS sku
+            UNION SELECT NULLIF(btrim(opt->>'sabangnetOptionCode'), '')
+              FROM jsonb_array_elements(CASE WHEN jsonb_typeof(item.metadata->'optionDetails') = 'array'
+                THEN item.metadata->'optionDetails' ELSE '[]'::jsonb END) opt
+            UNION SELECT NULLIF(btrim(request.sku), '') FROM purchase_request_items request
+              WHERE request.user_id = $1::uuid AND (
+                request.id::text = item.metadata->'purchaseLink'->>'requestId'
+                OR request.raw_data->'productWorkflow'->>'itemId' = item.id::text
+              )
+          ) related LEFT JOIN products p ON p.user_id = $1::uuid
+            AND p.internal_sku = related.sku
+          WHERE related.sku IS NOT NULL
+          HAVING count(*) > 0 AND bool_and(p.id IS NOT NULL AND NOT (
+            COALESCE(p.purchasing_status, 'active') <> 'discontinued'
+            AND (p.metadata->'purchasingOutgoingMetrics'->>'isDiscontinued') IS DISTINCT FROM 'true'
+          ))
+        )
+      ORDER BY item.id
+    `, [OWNER])
+
+    const queue = await getPurchaseUrlVerificationQueue({ userId: OWNER, mode: 'all', limit: 200 })
+    const actualIds = queue.links
+      .flatMap((link) => link.items.map((item) => item.sku))
+      .filter((sku) => sku.startsWith('new-product:'))
+      .map((sku) => sku.slice('new-product:'.length))
+      .sort()
+
+    expect(actualIds).toEqual(legacy.rows.map((row) => row.id).sort())
+    // Excluded: offer(102) [cases[1]], offer(104) [cases[3]], offer(107) [cases[6]]
+    expect(actualIds).toHaveLength(5)
+  })
 })

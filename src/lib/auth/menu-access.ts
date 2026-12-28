@@ -8,7 +8,8 @@ import { canEditMenu, canEditNewProducts, canUseMenu, isMenuReadOnly, type MenuA
 export const getUserAuthorization = cache(async (userId: string, sessionUser?: CurrentUser) => {
   // Session validation already checks the profile and loads current permissions.
   // Reuse only a matching verified identity, without caching access between requests.
-  if (sessionUser?.id === userId && sessionUser.authorization) return sessionUser.authorization
+  const verifiedUser = sessionUser ?? await getCurrentUser()
+  if (verifiedUser?.id === userId && verifiedUser.authorization) return verifiedUser.authorization
   const [row] = await db.select({
     role: userProfiles.role, deactivatedAt: userProfiles.deactivatedAt, email: userProfiles.email,
     allowedMenus: userMenuPermissions.allowedMenus,

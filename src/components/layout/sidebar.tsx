@@ -50,6 +50,8 @@ import {
   readSidebarMenuOrder,
   saveSidebarMenuOrderRemote,
   SIDEBAR_MENU_ORDER_EVENT,
+  syncSidebarMenuOrderCache,
+  type SidebarMenuOrder,
 } from './sidebar-menu-order'
 
 export interface NavItem {
@@ -240,6 +242,7 @@ interface SidebarProps {
   onCollapse?: () => void
   onNavigate?: () => void
   mobile?: boolean
+  initialMenuOrder?: SidebarMenuOrder | null
 }
 
 type MenuPosition = { sectionId: string; groupId?: string; href?: string; crossSection?: boolean }
@@ -258,32 +261,48 @@ const sectionPosition = (section: NavSection): MenuPosition => ({
   crossSection: canMoveSidebarItemAcrossSections(section),
 })
 
-export function Sidebar({ onCollapse, onNavigate, mobile = false }: SidebarProps = {}) {
+export function Sidebar({ onCollapse, onNavigate, mobile = false, initialMenuOrder }: SidebarProps = {}) {
   const pathname = usePathname()
   const { favorites, toggleFavorite, isFavorite } = useNavState()
   const access = useMenuAccess()
-  const [orderedSections, setOrderedSections] = useState<NavSection[]>(navSections)
+  const hasServerMenuOrder = initialMenuOrder !== undefined
+  const [orderedSections, setOrderedSections] = useState<NavSection[]>(() =>
+    hasServerMenuOrder ? applySavedMenuOrder(initialMenuOrder ?? null) : navSections,
+  )
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({})
-  const [orderReady, setOrderReady] = useState(false)
+  const [orderReady, setOrderReady] = useState(hasServerMenuOrder)
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
   const dragged = useRef<MenuPosition | null>(null)
   const [dropTarget, setDropTarget] = useState<string | null>(null)
+  const appliedServerOrderKeyRef = useRef<string | undefined>(undefined)
 
   useEffect(() => {
     let mounted = true
     const syncOrder = () => setOrderedSections(applySavedMenuOrder(readSidebarMenuOrder()))
-    syncOrder()
-    void fetchSidebarMenuOrder()
-      .then((order) => {
-        if (mounted) {
-          setOrderedSections(applySavedMenuOrder(order))
-          setOrderReady(true)
-        }
-      })
-      .catch(() => {
-        // Keep the local menu order if account-level settings cannot be loaded.
-      })
+
+    if (initialMenuOrder !== undefined) {
+      const nextKey = JSON.stringify(initialMenuOrder ?? null)
+      if (appliedServerOrderKeyRef.current !== nextKey) {
+        appliedServerOrderKeyRef.current = nextKey
+        syncSidebarMenuOrderCache(initialMenuOrder ?? null)
+        setOrderedSections(applySavedMenuOrder(initialMenuOrder ?? null))
+      }
+      setOrderReady(true)
+    } else {
+      syncOrder()
+      void fetchSidebarMenuOrder()
+        .then((order) => {
+          if (mounted) {
+            setOrderedSections(applySavedMenuOrder(order))
+            setOrderReady(true)
+          }
+        })
+        .catch(() => {
+          // Keep the local menu order if account-level settings cannot be loaded.
+        })
+    }
+
     window.addEventListener(SIDEBAR_MENU_ORDER_EVENT, syncOrder)
     window.addEventListener('storage', syncOrder)
     return () => {
@@ -291,7 +310,7 @@ export function Sidebar({ onCollapse, onNavigate, mobile = false }: SidebarProps
       window.removeEventListener(SIDEBAR_MENU_ORDER_EVENT, syncOrder)
       window.removeEventListener('storage', syncOrder)
     }
-  }, [])
+  }, [initialMenuOrder])
 
   const visibleSections = orderedSections.map((section) => {
     const items = section.items.filter((item) => canAccessPage(access, item.href))

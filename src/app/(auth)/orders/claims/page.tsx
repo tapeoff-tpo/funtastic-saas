@@ -1,4 +1,4 @@
-import { createClient } from '@/lib/auth/server'
+import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
 import { canEditMenu } from '@/lib/auth/menu-permissions'
 import { isManualCsRegistrationPaused } from '@/lib/cs/manual-registration-config'
@@ -36,21 +36,20 @@ export default async function ClaimsPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>
 }) {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
+  const user = await getCurrentUser()
 
   if (!user) {
     redirect('/login')
   }
 
-  const params = await searchParams
+  const [params, workspaceUserId, access] = await Promise.all([
+    searchParams,
+    getWorkspaceUserId(user.id),
+    getUserMenuAccess(user.id, user),
+  ])
   const claimType = (params.claimType as ClaimType | undefined) ?? undefined
   const claimStatus = (params.claimStatus as ClaimStatus | undefined) ?? undefined
   const page = params.page ? Number(params.page) : 1
-  const workspaceUserId = await getWorkspaceUserId(user.id)
-  const access = await getUserMenuAccess(user.id)
   const canEditClaims = canEditMenu(access, '/orders/claims')
   const showManualRegistration = !isManualCsRegistrationPaused() && canEditClaims
 

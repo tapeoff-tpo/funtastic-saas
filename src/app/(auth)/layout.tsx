@@ -3,6 +3,7 @@ import { createClient } from '@/lib/auth/server'
 import { AppShell } from '@/components/layout/app-shell'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserAuthorization } from '@/lib/auth/menu-access'
+import { getSidebarMenuOrder } from '@/lib/settings/sidebar-menu-settings'
 
 export default async function AuthLayout({
   children,
@@ -28,5 +29,10 @@ export default async function AuthLayout({
   }
 
   if (!authorization?.access) redirect('/login')
-  return <AppShell menuAccess={authorization.access}>{children}</AppShell>
+  const initialMenuOrder = await getSidebarMenuOrder(user.id).catch(() => null)
+  return (
+    <AppShell menuAccess={authorization.access} initialMenuOrder={initialMenuOrder}>
+      {children}
+    </AppShell>
+  )
 }

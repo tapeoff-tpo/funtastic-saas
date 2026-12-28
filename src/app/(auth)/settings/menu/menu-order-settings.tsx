@@ -13,10 +13,14 @@ import {
   readSidebarMenuOrder,
   saveSidebarMenuOrderRemote,
   SIDEBAR_MENU_ORDER_EVENT,
+  syncSidebarMenuOrderCache,
+  type SidebarMenuOrder,
 } from '@/components/layout/sidebar-menu-order'
 
-export function MenuOrderSettings() {
-  const [sections, setSections] = useState<NavSection[]>(() => applySidebarMenuOrder(navSections, readSidebarMenuOrder()))
+export function MenuOrderSettings({ initialOrder }: { initialOrder?: SidebarMenuOrder | null } = {}) {
+  const [sections, setSections] = useState<NavSection[]>(() =>
+    applySidebarMenuOrder(navSections, initialOrder !== undefined ? initialOrder : readSidebarMenuOrder()),
+  )
   const [isPending, startTransition] = useTransition()
   const dirty = useRef(false)
   const movableSections = sections.filter((section) => section.id !== 'dashboard')
@@ -26,12 +30,16 @@ export function MenuOrderSettings() {
       if (!dirty.current) setSections(applySidebarMenuOrder(navSections, readSidebarMenuOrder()))
     }
     window.addEventListener(SIDEBAR_MENU_ORDER_EVENT, sync)
-    void fetchSidebarMenuOrder()
-      .catch((error) => {
-        toast.error(error instanceof Error ? error.message : '계정 메뉴 순서를 불러오지 못했습니다.')
-      })
+    if (initialOrder !== undefined) {
+      syncSidebarMenuOrderCache(initialOrder)
+    } else {
+      void fetchSidebarMenuOrder()
+        .catch((error) => {
+          toast.error(error instanceof Error ? error.message : '계정 메뉴 순서를 불러오지 못했습니다.')
+        })
+    }
     return () => window.removeEventListener(SIDEBAR_MENU_ORDER_EVENT, sync)
-  }, [])
+  }, [initialOrder])
 
   function moveSection(index: number, direction: -1 | 1) {
     if (sections[index]?.id === 'dashboard' || sections[index + direction]?.id === 'dashboard') return

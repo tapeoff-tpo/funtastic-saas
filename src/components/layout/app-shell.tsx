@@ -8,28 +8,32 @@ import { TabBar } from './tab-bar'
 import { getRouteLabel, NavStateProvider } from './nav-state'
 import { PurchasingLanguageSwitcher } from '@/components/purchasing-language-switcher'
 import { MenuAccessProvider } from './menu-access-provider'
+import type { SidebarMenuOrder } from './sidebar-menu-order'
 import { isMenuReadOnly, menuForPage, UNRESTRICTED_MENU_ACCESS, type MenuAccess } from '@/lib/auth/menu-permissions'
 
 interface AppShellProps {
   children: React.ReactNode
   menuAccess?: MenuAccess
+  initialMenuOrder?: SidebarMenuOrder | null
 }
 
 const STORAGE_KEY = 'funtastic-sidebar-collapsed'
 
-export function AppShell({ children, menuAccess = UNRESTRICTED_MENU_ACCESS }: AppShellProps) {
+export function AppShell({ children, menuAccess = UNRESTRICTED_MENU_ACCESS, initialMenuOrder }: AppShellProps) {
   const pathname = usePathname()
   const activeMenu = menuForPage(pathname)
   const readOnly = activeMenu && isMenuReadOnly(menuAccess, activeMenu)
   const is1688TrackingPopup = pathname === '/purchasing/orders/1688-tracking-run'
   const mainRef = useRef<HTMLElement>(null)
   const scrollPositions = useRef(new Map<string, number>())
-  const [showScrollTop, setShowScrollTop] = useState(false)
+  const [scrollExceededByPath, setScrollExceededByPath] = useState<Record<string, boolean>>({})
+  const showScrollTop = Boolean(scrollExceededByPath[pathname])
   const [mobileMenuPath, setMobileMenuPath] = useState<string | null>(null)
   const mobileMenuOpen = mobileMenuPath === pathname
   const [collapsed, setCollapsed] = useState(() => {
+    if (typeof window === 'undefined') return false
     try {
-      return localStorage.getItem(STORAGE_KEY) === 'true'
+      return window.localStorage.getItem(STORAGE_KEY) === 'true'
     } catch {
       return false
     }
@@ -37,9 +41,7 @@ export function AppShell({ children, menuAccess = UNRESTRICTED_MENU_ACCESS }: Ap
 
   useLayoutEffect(() => {
     if (mainRef.current) {
-      const position = scrollPositions.current.get(pathname) ?? 0
-      mainRef.current.scrollTop = position
-      setShowScrollTop(position > 300)
+      mainRef.current.scrollTop = scrollPositions.current.get(pathname) ?? 0
     }
   }, [pathname])
 
@@ -88,7 +90,7 @@ export function AppShell({ children, menuAccess = UNRESTRICTED_MENU_ACCESS }: Ap
           </button>
         ) : (
           <div className="hidden h-full md:flex">
-            <Sidebar onCollapse={toggleCollapsed} />
+            <Sidebar onCollapse={toggleCollapsed} initialMenuOrder={initialMenuOrder} />
           </div>
         )}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -117,7 +119,12 @@ export function AppShell({ children, menuAccess = UNRESTRICTED_MENU_ACCESS }: Ap
             onScroll={(event) => {
               const position = event.currentTarget.scrollTop
               scrollPositions.current.set(pathname, position)
-              setShowScrollTop(position > 300)
+              const exceeded = position > 300
+              setScrollExceededByPath((current) =>
+                Boolean(current[pathname]) === exceeded
+                  ? current
+                  : { ...current, [pathname]: exceeded },
+              )
             }}
             className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-gray-50 p-3 pb-[calc(5rem+env(safe-area-inset-bottom))] sm:p-4 sm:pb-[calc(5rem+env(safe-area-inset-bottom))] md:p-6 md:pb-24"
           >
@@ -151,7 +158,7 @@ export function AppShell({ children, menuAccess = UNRESTRICTED_MENU_ACCESS }: Ap
               className="relative h-full w-[min(18rem,84vw)] shadow-2xl"
               onClick={(event) => event.stopPropagation()}
             >
-              <Sidebar mobile onNavigate={() => setMobileMenuPath(null)} />
+              <Sidebar mobile onNavigate={() => setMobileMenuPath(null)} initialMenuOrder={initialMenuOrder} />
               <button
                 type="button"
                 onClick={() => setMobileMenuPath(null)}

@@ -41,8 +41,18 @@ describe('request menu authorization', () => {
     expect((await proxy(request('/api/purchasing/china-shipments/1/workbook'))).status).toBe(401)
     expect(mocks.access).not.toHaveBeenCalled()
   })
-  it('leaves separately authenticated device endpoints independent', async () => {
+  it('leaves separately authenticated device endpoints and public metadata assets independent', async () => {
     expect((await proxy(request('/api/sms-bridge/messages', 'POST'))).headers.get('x-middleware-next')).toBe('1')
+    expect((await proxy(new NextRequest('https://app.example/manifest.webmanifest'))).headers.get('x-middleware-next')).toBe('1')
+    expect(mocks.user).not.toHaveBeenCalled()
+  })
+  it('clears any residual proxy snapshot cookie when visiting /login', async () => {
+    const req = new NextRequest('https://app.example/login', {
+      headers: { cookie: 'funtastic_session=revoked; funtastic_proxy_session=stale.sig' },
+    })
+    const response = await proxy(req)
+    expect(response.headers.get('x-middleware-next')).toBe('1')
+    expect(response.cookies.get('funtastic_proxy_session')?.maxAge).toBe(0)
     expect(mocks.user).not.toHaveBeenCalled()
   })
 })

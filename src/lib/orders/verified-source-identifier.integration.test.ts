@@ -37,7 +37,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   state.workspace = workspace; state.allowed = true
   await client.exec(`TRUNCATE orders, order_items, shipments, order_change_logs, claims, mapping_codes, mapping_sources, mapping_components, marketplace_connections, inventory, products, product_variants, order_item_source_identifiers;
-    INSERT INTO marketplace_connections (id,user_id,marketplace_id,store_alias) VALUES ('00000000-0000-4000-8000-000000000009','${workspace}','funtastic-b2b','fixture-account');
+    INSERT INTO marketplace_connections (id,user_id,marketplace_id,store_alias,status) VALUES ('00000000-0000-4000-8000-000000000009','${workspace}','funtastic-b2b','fixture-account','connected');
     INSERT INTO orders (id, user_id, connection_id, marketplace_id, marketplace_order_id, status, is_copy, recipient_name, raw_data) VALUES ('${orderId}', '${workspace}', '00000000-0000-4000-8000-000000000009', 'funtastic-b2b', 'fictional-1', 'new', true, 'private fixture', '{"itemSplit":{"partIndex":2}}');
     INSERT INTO order_items (id, order_id, product_name, option_text, quantity, unit_price, sku_multiplier) VALUES ('${itemId}', '${orderId}', 'fixture product', 'blue', 2, 100, 1);
     INSERT INTO mapping_codes (id, user_id, code, name, is_active) VALUES ('${codeId}', '${workspace}', 'CODE', 'fixture product', true);
@@ -82,6 +82,19 @@ describe('isolated verified source identifier', () => {
     expect(await (await candidate()).json()).toMatchObject({ candidate: null, candidateCount: 2, canApply: false })
     await client.exec(`UPDATE orders SET connection_id = '00000000-0000-4000-8000-000000000009'`)
     expect((await post({ ...input, sourceAccount: 'another-account' })).status).toBe(409)
+  })
+  it('permits only the owner-confirmed legacy batch under one connected account', async () => {
+    await client.exec(`UPDATE orders SET connection_id = NULL, raw_data = '{"itemSplit":{"partIndex":2,"splitAt":"2026-12-28T03:16:30.000Z"},"sourceFileName":"09_funtastic_b2b.xlsx","collectionSource":"order-excel"}'`)
+    expect((await post(input)).status).toBe(409)
+    const attested = { ...input, ownerConfirmedSingleAccount: true }
+    const preview = await (await post(attested)).json()
+    expect(preview.canApply).toBe(true)
+    await client.exec(`INSERT INTO marketplace_connections (id,user_id,marketplace_id,store_alias,status) VALUES ('00000000-0000-4000-8000-000000000011','${workspace}','funtastic-b2b','second-account','connected')`)
+    expect((await post({ ...attested, apply: true, previewToken: preview.previewToken })).status).toBe(409)
+    await client.exec("DELETE FROM marketplace_connections WHERE id = '00000000-0000-4000-8000-000000000011'")
+    const fresh = await (await post(attested)).json()
+    expect((await post({ ...attested, apply: true, previewToken: fresh.previewToken })).status).toBe(200)
+    expect((await client.query('SELECT connection_id, raw_data FROM orders')).rows[0]).toEqual({ connection_id: null, raw_data: { itemSplit: { partIndex: 2, splitAt: '2026-12-28T03:16:30.000Z' }, sourceFileName: '09_funtastic_b2b.xlsx', collectionSource: 'order-excel' } })
   })
   it('does not reuse evidence after the mapping component changes', async () => {
     const preview = await (await post(input)).json()

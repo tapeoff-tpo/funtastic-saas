@@ -7,6 +7,7 @@ export const verifiedSourceRequest = z.object({
   marketplaceId: z.literal('funtastic-b2b'), productName: value(1000),
   optionText: value(500), quantity: z.number().int().positive(),
   marketplaceProductId: value(100), sourceItemId: value(200), sourceAccount: value(200),
+  ownerConfirmedSingleAccount: z.boolean().default(false),
   sourceItems: z.array(z.object({ sourceItemId: value(200), productName: value(1000), optionText: value(500), quantity: z.number().int().positive(), marketplaceProductId: value(100) }).strict()).min(1).max(500),
   apply: z.boolean().default(false), previewToken: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 }).strict().refine(input => !input.apply || !!input.previewToken)

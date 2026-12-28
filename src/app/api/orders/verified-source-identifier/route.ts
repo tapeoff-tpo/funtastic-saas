@@ -30,9 +30,15 @@ export async function POST(request: Request) {
     const result = await db.transaction(async tx => {
       const [order] = await tx.select().from(orders).where(and(eq(orders.id, input.orderId), eq(orders.userId, workspaceId))).for('update')
       if (!order) throw new Error('ineligible')
-      if (!order.connectionId) throw new Error('account unverified')
-      const [connection] = await tx.select({ storeAlias: marketplaceConnections.storeAlias }).from(marketplaceConnections).where(and(eq(marketplaceConnections.id, order.connectionId), eq(marketplaceConnections.userId, workspaceId), eq(marketplaceConnections.marketplaceId, input.marketplaceId))).for('update')
-      if (!connection || connection.storeAlias !== input.sourceAccount) throw new Error('account mismatch')
+      const connections = await tx.select({ id: marketplaceConnections.id, storeAlias: marketplaceConnections.storeAlias, status: marketplaceConnections.status }).from(marketplaceConnections).where(and(eq(marketplaceConnections.userId, workspaceId), eq(marketplaceConnections.marketplaceId, input.marketplaceId))).for('update')
+      const sourceData = order.rawData && typeof order.rawData === 'object' ? order.rawData : null
+      const split = sourceData?.itemSplit && typeof sourceData.itemSplit === 'object' && !Array.isArray(sourceData.itemSplit) ? sourceData.itemSplit as Record<string, unknown> : null
+      const legacyBatch = !order.connectionId && input.ownerConfirmedSingleAccount
+        && sourceData?.sourceFileName === '09_funtastic_b2b.xlsx'
+        && sourceData?.collectionSource === 'order-excel'
+        && typeof split?.splitAt === 'string' && split.splitAt.startsWith('2026-12-28T03:16:')
+      const connection = order.connectionId ? connections.find(c => c.id === order.connectionId) : legacyBatch && connections.length === 1 ? connections[0] : null
+      if (!connection || connection.status !== 'connected' || connection.storeAlias !== input.sourceAccount) throw new Error('account mismatch')
       const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id)).for('update')
       if (items.length !== 1) throw new Error('ineligible')
       const item = items[0]
@@ -64,11 +70,11 @@ export async function POST(request: Request) {
         tx.select({ sku: productVariants.sku }).from(productVariants).innerJoin(products, eq(products.id, productVariants.productId)).where(and(eq(products.userId, workspaceId), inArray(productVariants.sku, skus))).limit(1),
       ])
       if (!inventoryRows.length && !productRows.length && !variantRows.length) throw new Error('invalid sku')
-      const token = sourceIdentifierToken(workspaceId, input, { status: order.status, mappedAt: order.mappedAt, item, source, components })
+      const token = sourceIdentifierToken(workspaceId, input, { status: order.status, mappedAt: order.mappedAt, connection, connections, item, source, components })
       if (!input.apply) return { applied: false, canApply: true, previewToken: token, sku: components[0].sku }
       if (token !== input.previewToken) throw new Error('concurrent change')
       await tx.insert(orderItemSourceIdentifiers).values({ orderItemId: item.id, userId: workspaceId, marketplaceId: input.marketplaceId, marketplaceProductId: input.marketplaceProductId, marketplaceOptionId: source.marketplaceOptionId, mappingCodeId: source.mappingCodeId, componentSku: components[0].sku, productName: item.productName, optionText: item.optionText, sourceItemId: input.sourceItemId, sourceAccount: input.sourceAccount, evidenceHash, verifiedBy: actor.id })
-      await logOrderChange({ orderId: order.id, userId: workspaceId, actorId: actor.id, action: 'mapping.source_identifier_verified', title: '마켓 상품 식별자 근거 연결', metadata: { orderItemId: item.id, evidenceHash, sourceItemId: input.sourceItemId } }, tx)
+      await logOrderChange({ orderId: order.id, userId: workspaceId, actorId: actor.id, action: 'mapping.source_identifier_verified', title: '마켓 상품 식별자 근거 연결', metadata: { orderItemId: item.id, evidenceHash, sourceItemId: input.sourceItemId, ownerConfirmedSingleAccount: legacyBatch } }, tx)
       return { applied: true, alreadyLinked: false }
     })
     return response(result)

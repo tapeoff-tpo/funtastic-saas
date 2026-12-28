@@ -9,6 +9,7 @@ vi.mock('@/lib/db', () => ({ get db() { return state.db } }))
 vi.mock('@/lib/auth/current-user', () => ({ getCurrentUser: async () => ({ id: '00000000-0000-4000-8000-000000000010', mustChangePassword: false }) }))
 vi.mock('@/lib/auth/menu-access', () => ({ getUserMenuAccess: async () => state.allowed ? { superAdmin: true, allowedMenus: null } : null }))
 vi.mock('@/lib/admin-accounts/queries', () => ({ getWorkspaceUserId: async () => state.workspace }))
+vi.mock('@/lib/orders/legacy-funtastic-20261228', () => ({ isApprovedLegacyItem: (input: { orderId: string; itemId: string; orderNumber: string; sourceItemId: string; marketplaceProductId: string }) => input.orderId === '00000000-0000-4000-8000-000000000002' && input.itemId === '00000000-0000-4000-8000-000000000003' && input.orderNumber === 'fictional-1' && input.sourceItemId === 'source-line-1' && input.marketplaceProductId === '123' }))
 import { POST } from '@/app/api/orders/verified-source-identifier/route'
 import { POST as findCandidate } from '@/app/api/orders/name-mapping-candidate/route'
 import { safeRematchOrders } from './manual-mapping'
@@ -87,6 +88,8 @@ describe('isolated verified source identifier', () => {
     await client.exec(`UPDATE orders SET connection_id = NULL, raw_data = '{"itemSplit":{"partIndex":2,"splitAt":"2026-12-28T03:16:30.000Z"},"sourceFileName":"09_funtastic_b2b.xlsx","collectionSource":"order-excel"}'`)
     expect((await post(input)).status).toBe(409)
     const attested = { ...input, ownerConfirmedSingleAccount: true }
+    expect((await post({ ...attested, sourceItemId: 'other', sourceItems: [{ ...input.sourceItems[0], sourceItemId: 'other' }] })).status).toBe(409)
+    expect((await post({ ...attested, orderNumber: 'other' })).status).toBe(409)
     const preview = await (await post(attested)).json()
     expect(preview.canApply).toBe(true)
     await client.exec(`INSERT INTO marketplace_connections (id,user_id,marketplace_id,store_alias,status) VALUES ('00000000-0000-4000-8000-000000000011','${workspace}','funtastic-b2b','second-account','connected')`)

@@ -9,6 +9,7 @@ import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { logOrderChange } from '@/lib/orders/change-log'
 import { isMappingSourceSnapshotCompatible } from '@/lib/orders/mapping-match'
 import { sourceEvidenceHash, sourceIdentifierEligible, sourceIdentifierToken, verifiedSourceRequest } from '@/lib/orders/verified-source-identifier'
+import { isApprovedLegacyItem } from '@/lib/orders/legacy-funtastic-20261228'
 
 const response = (body: object, status = 200) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } })
 
@@ -34,6 +35,7 @@ export async function POST(request: Request) {
       const sourceData = order.rawData && typeof order.rawData === 'object' ? order.rawData : null
       const split = sourceData?.itemSplit && typeof sourceData.itemSplit === 'object' && !Array.isArray(sourceData.itemSplit) ? sourceData.itemSplit as Record<string, unknown> : null
       const legacyBatch = !order.connectionId && input.ownerConfirmedSingleAccount
+        && isApprovedLegacyItem(input)
         && sourceData?.sourceFileName === '09_funtastic_b2b.xlsx'
         && sourceData?.collectionSource === 'order-excel'
         && typeof split?.splitAt === 'string' && split.splitAt.startsWith('2026-12-28T03:16:')

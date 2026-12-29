@@ -14,24 +14,24 @@ export function inquiryPhase1HandoffStatus(
   answered: boolean,
 ): string {
   if (answered || state === 'completed') {
-    return '완료된 문의 · 답변 본문 읽기 전용 (외부 발송 안 함)'
+    return '등록완료 · 답변 본문 읽기 전용'
   }
   if (state === 'processing') {
-    return '처리중 잠금 · 답변 본문 읽기 전용 (Phase 1 외부 몰 자동 발송 비활성)'
+    return '처리중 · 담당봇이 쇼핑몰에 답변을 등록 중입니다'
   }
   if (dirty) {
-    return '저장되지 않은 변경사항 있음 · 저장 후 승인 가능 (외부 몰 자동 발송 비활성)'
+    return '수정 중 · 승인(몰 등록 요청)을 누르면 수정 내용이 바로 반영됩니다'
   }
   if (state === 'approved') {
-    return '내부 승인 스냅샷 고정됨 · Phase 1에서는 외부 몰 자동/봇 발송이 비활성입니다'
+    return '등록대기 · 담당봇이 순차적으로 쇼핑몰에 등록합니다'
   }
   if (state === 'held') {
-    return '보류 상태 · 초안 수정 저장 또는 초안 복귀 후 재승인 가능 (외부 발송 비활성)'
+    return '보류 · 검토 후 승인(몰 등록 요청)으로 전환할 수 있습니다'
   }
   if (state === 'failed') {
-    return '등록 실패 상태 · 본문 확인/수정 저장 후 재승인 가능 (외부 발송 비활성)'
+    return '등록실패 · 실패 사유 확인 후 수정하여 다시 승인(몰 등록 요청)할 수 있습니다'
   }
-  return '내부 초안 단계 · 승인 전이며 Phase 1 외부 몰 자동/봇 발송은 비활성입니다'
+  return '미답변 · 초안 검토 후 승인(몰 등록 요청) 또는 보류를 선택하세요'
 }
 
 export function claimHandoffStatus(workflow: ClaimWorkflow | null, dirty: boolean): string {

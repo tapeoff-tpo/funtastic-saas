@@ -12,11 +12,11 @@ export type InquiryReplyState = (typeof INQUIRY_REPLY_STATES)[number]
 
 export const INQUIRY_REPLY_STATE_LABELS: Record<InquiryReplyState, string> = {
   pending: '미답변',
-  drafted: '진행중 · 초안',
-  approved: '진행중 · 승인대기',
+  drafted: '초안 준비',
+  approved: '등록대기',
   processing: '처리중',
-  completed: '완료',
-  failed: '실패',
+  completed: '등록완료',
+  failed: '등록실패',
   held: '보류',
 }
 
@@ -35,17 +35,17 @@ export const INQUIRY_REPLY_EVENT_TYPES = [
   'held',
   'external_completed',
   'processing_started',
+  'lease_expired_reclaimed',
   'completed',
   'failed',
 ] as const
 export type InquiryReplyEventType = (typeof INQUIRY_REPLY_EVENT_TYPES)[number]
 
 export const INQUIRY_SUMMARY_BUCKETS = [
-  { key: 'pending', label: '미답변', states: ['pending'] as const },
-  { key: 'in_progress', label: '진행중', states: ['drafted', 'approved'] as const },
-  { key: 'processing', label: '처리중', states: ['processing'] as const },
-  { key: 'completed', label: '완료', states: ['completed'] as const },
-  { key: 'failed_held', label: '실패/보류', states: ['failed', 'held'] as const },
+  { key: 'unanswered', label: '미답변', states: ['pending', 'drafted'] as const },
+  { key: 'queued_processing', label: '등록대기·처리중', states: ['approved', 'processing'] as const },
+  { key: 'completed', label: '등록완료', states: ['completed'] as const },
+  { key: 'failed_held', label: '보류·실패', states: ['held', 'failed'] as const },
 ] as const
 
 export type InquirySummaryBucketKey = (typeof INQUIRY_SUMMARY_BUCKETS)[number]['key']
@@ -53,8 +53,10 @@ export type InquirySummaryBucketKey = (typeof INQUIRY_SUMMARY_BUCKETS)[number]['
 export type InquiryReplyStatusFilterValue =
   | ''
   | InquirySummaryBucketKey
+  | 'pending'
   | 'drafted'
   | 'approved'
+  | 'processing'
   | 'failed'
   | 'held'
 
@@ -62,16 +64,17 @@ export const INQUIRY_STATUS_FILTER_OPTIONS: ReadonlyArray<{
   value: InquiryReplyStatusFilterValue
   label: string
 }> = [
-  { value: '', label: '전체 답변 상태' },
-  { value: 'pending', label: '미답변' },
-  { value: 'in_progress', label: '진행중 (초안+승인)' },
-  { value: 'drafted', label: '진행중 · 초안' },
-  { value: 'approved', label: '진행중 · 승인대기' },
+  { value: '', label: '전체 상태' },
+  { value: 'unanswered', label: '미답변 (미작성+초안)' },
+  { value: 'pending', label: '미답변 · 초안 없음' },
+  { value: 'drafted', label: '미답변 · 초안 준비' },
+  { value: 'queued_processing', label: '등록대기·처리중' },
+  { value: 'approved', label: '등록대기' },
   { value: 'processing', label: '처리중' },
-  { value: 'completed', label: '완료' },
-  { value: 'failed_held', label: '실패/보류 전체' },
-  { value: 'failed', label: '실패' },
+  { value: 'completed', label: '등록완료' },
+  { value: 'failed_held', label: '보류·실패' },
   { value: 'held', label: '보류' },
+  { value: 'failed', label: '등록실패' },
 ]
 
 export function normalizeInquiryReplyStatusFilter(
@@ -87,14 +90,19 @@ export function normalizeInquiryReplyStatusFilter(
   }
 
   switch (raw) {
+    case 'unanswered':
+    case 'open':
+      return { filterValue: 'unanswered', states: ['pending', 'drafted'] }
     case 'pending':
     case 'requested':
       return { filterValue: 'pending', states: ['pending'] }
-    case 'in_progress':
-      return { filterValue: 'in_progress', states: ['drafted', 'approved'] }
     case 'drafted':
     case 'draft':
       return { filterValue: 'drafted', states: ['drafted'] }
+    case 'queued_processing':
+    case 'dispatching':
+    case 'in_progress':
+      return { filterValue: 'queued_processing', states: ['approved', 'processing'] }
     case 'approved':
       return { filterValue: 'approved', states: ['approved'] }
     case 'processing':
@@ -102,8 +110,9 @@ export function normalizeInquiryReplyStatusFilter(
     case 'completed':
       return { filterValue: 'completed', states: ['completed'] }
     case 'failed_held':
+    case 'held_failed':
     case 'rejected':
-      return { filterValue: 'failed_held', states: ['failed', 'held'] }
+      return { filterValue: 'failed_held', states: ['held', 'failed'] }
     case 'failed':
       return { filterValue: 'failed', states: ['failed'] }
     case 'held':
@@ -116,12 +125,11 @@ export function normalizeInquiryReplyStatusFilter(
 export function stateToSummaryBucket(state: InquiryReplyState): InquirySummaryBucketKey {
   switch (state) {
     case 'pending':
-      return 'pending'
     case 'drafted':
+      return 'unanswered'
     case 'approved':
-      return 'in_progress'
     case 'processing':
-      return 'processing'
+      return 'queued_processing'
     case 'completed':
       return 'completed'
     case 'failed':
@@ -132,6 +140,40 @@ export function stateToSummaryBucket(state: InquiryReplyState): InquirySummaryBu
 
 export function hasUnconfirmedPlaceholder(text: string): boolean {
   return /\[확인 필요[^\]]*\]/.test(text)
+}
+
+export function extractUnconfirmedPlaceholderReason(text: string): string | null {
+  const match = text.match(/\[확인 필요(?:\s*[:：-]\s*([^\]]+))?\]/)
+  if (!match) return null
+  const detail = match[1]?.trim()
+  return detail || '초안에 [확인 필요] 표시가 포함되어 있습니다.'
+}
+
+const FAILURE_CODE_LABELS: Record<string, string> = {
+  AUTH_EXPIRED: '쇼핑몰 로그인 세션이 만료되었습니다.',
+  LOGIN_EXPIRED: '쇼핑몰 로그인 세션이 만료되었습니다.',
+  SESSION_EXPIRED: '쇼핑몰 로그인 세션이 만료되었습니다.',
+  RATE_LIMITED: '쇼핑몰 요청 한도가 일시적으로 초과되었습니다.',
+  TIMEOUT: '쇼핑몰 응답 시간이 초과되었습니다.',
+  NETWORK_ERROR: '쇼핑몰 연결 중 네트워크 오류가 발생했습니다.',
+  INQUIRY_NOT_FOUND: '쇼핑몰에서 해당 문의를 찾을 수 없습니다.',
+  ALREADY_ANSWERED: '쇼핑몰에 이미 답변이 등록되어 있습니다.',
+  VALIDATION_ERROR: '쇼핑몰 답변 입력 형식 제한에 걸렸습니다.',
+  POST_FAILED: '쇼핑몰 답변 등록에 실패했습니다.',
+}
+
+export function formatInquiryFailureMessage(
+  errorCode?: string | null,
+  errorSummary?: string | null,
+): string {
+  const summary = errorSummary?.trim()
+  const code = errorCode?.trim()
+  if (summary) return summary
+  if (code && FAILURE_CODE_LABELS[code.toUpperCase()]) {
+    return FAILURE_CODE_LABELS[code.toUpperCase()]
+  }
+  if (code) return `쇼핑몰 등록 중 오류가 발생했습니다 (${code}).`
+  return '쇼핑몰 답변 등록에 실패했습니다. 내용을 확인한 뒤 다시 승인하거나 보류해 주세요.'
 }
 
 export function isInquiryReplyStateLocked(

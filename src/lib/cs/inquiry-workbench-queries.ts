@@ -9,24 +9,27 @@ import {
 } from '@/lib/db/schema'
 import { MARKETPLACE_DISPLAY_NAMES } from '@/lib/marketplace/collect-options'
 import {
+  hasUnconfirmedPlaceholder,
   INQUIRY_REPLY_STATE_LABELS,
   INQUIRY_REPLY_STATES,
   isUndefinedInquiryReplyTableError,
   normalizeInquiryReplyStatusFilter,
   stateToSummaryBucket,
+  type InquiryAuthorType,
   type InquiryReplyState,
   type InquiryReplyStatusFilterValue,
 } from './inquiry-reply'
 import type { CsTicket, CsTicketStats, CsWorkstream } from './queries'
 
 export interface InquirySummaryCounts {
+  unanswered: number
+  queued_processing: number
+  completed: number
+  failed_held: number
   pending: number
-  in_progress: number
   drafted: number
   approved: number
   processing: number
-  completed: number
-  failed_held: number
   failed: number
   held: number
   total: number
@@ -71,13 +74,14 @@ const INQUIRY_TYPE_LABELS: Record<string, string> = {
 
 function emptySummaryCounts(): InquirySummaryCounts {
   return {
+    unanswered: 0,
+    queued_processing: 0,
+    completed: 0,
+    failed_held: 0,
     pending: 0,
-    in_progress: 0,
     drafted: 0,
     approved: 0,
     processing: 0,
-    completed: 0,
-    failed_held: 0,
     failed: 0,
     held: 0,
     total: 0,
@@ -88,8 +92,10 @@ function addStateCount(target: InquirySummaryCounts, state: InquiryReplyState, v
   if (value <= 0) return
   target[state] += value
   const bucket = stateToSummaryBucket(state)
-  if (bucket === 'in_progress') {
-    target.in_progress += value
+  if (bucket === 'unanswered') {
+    target.unanswered += value
+  } else if (bucket === 'queued_processing') {
+    target.queued_processing += value
   } else if (bucket === 'failed_held') {
     target.failed_held += value
   }
@@ -287,6 +293,18 @@ async function runInquiryWorkbenchQuery(
       requestedAt: inquiries.requestedAt,
       updatedAt: inquiries.updatedAt,
       effectiveState: effectiveStateExpr,
+      draftText: withReplyJobsTable
+        ? sql<string | null>`${inquiryReplyJobs.draftText}`
+        : sql<string | null>`COALESCE(${inquiries.rawData}->'_csDraft'->>'text', ${inquiries.rawData}->'_botDraft'->>'text')`,
+      draftAuthorType: withReplyJobsTable
+        ? sql<string | null>`${inquiryReplyJobs.authorType}`
+        : sql<string | null>`CASE WHEN COALESCE(${inquiries.rawData}, '{}'::jsonb) ? '_csDraft' THEN 'manual' WHEN COALESCE(${inquiries.rawData}, '{}'::jsonb) ? '_botDraft' THEN 'bot' ELSE NULL END`,
+      needsHumanReview: withReplyJobsTable
+        ? sql<boolean>`COALESCE(${inquiryReplyJobs.needsHumanReview}, false)`
+        : sql<boolean>`COALESCE((${inquiries.rawData}->'_botDraft'->>'needsHumanReview')::boolean, false)`,
+      reviewReason: withReplyJobsTable
+        ? sql<string | null>`${inquiryReplyJobs.reviewReason}`
+        : sql<string | null>`NULLIF(${inquiries.rawData}->'_botDraft'->>'reviewReason', '')`,
       orderInternalNo: orders.internalNo,
       orderMarketplaceOrderId: orders.marketplaceOrderId,
       buyerName: orders.buyerName,
@@ -418,6 +436,16 @@ async function runInquiryWorkbenchQuery(
       const orderId = row.orderId
       const marketplaceOrderId = row.orderMarketplaceOrderId ?? row.marketplaceOrderId
       const isCompleted = effectiveState === 'completed'
+      const draftAuthorType: InquiryAuthorType | null =
+        row.draftAuthorType === 'bot'
+          || row.draftAuthorType === 'manual'
+          || row.draftAuthorType === 'external'
+          ? row.draftAuthorType
+          : null
+      const needsHumanReview =
+        !isCompleted
+        && effectiveState !== 'processing'
+        && (Boolean(row.needsHumanReview) || hasUnconfirmedPlaceholder(row.draftText ?? ''))
 
       return {
         id: row.id,
@@ -446,12 +474,15 @@ async function runInquiryWorkbenchQuery(
         updatedAt: row.updatedAt,
         needsLogistics: false,
         needsMarketplaceReply: !isCompleted,
+        needsHumanReview,
+        reviewReason: row.reviewReason ?? null,
+        draftAuthorType,
       }
     })
 
     // Pure inquiry-only stats (zero claim mixing).
     const openCount =
-      totals.pending + totals.in_progress + totals.processing + totals.failed_held
+      totals.unanswered + totals.queued_processing + totals.failed_held
     const stats: CsTicketStats = {
       total: totals.total,
       open: openCount,

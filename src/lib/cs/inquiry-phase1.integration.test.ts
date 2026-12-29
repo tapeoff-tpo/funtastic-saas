@@ -465,13 +465,14 @@ describe('Phase 1 inquiry summary GROUP BY & filters (claim separation + backwar
       completed: 1,
     })
     expect(all.summary.totals).toMatchObject({
+      unanswered: 2,
+      queued_processing: 2,
+      completed: 1,
+      failed_held: 2,
       pending: 1,
-      in_progress: 2,
       drafted: 1,
       approved: 1,
       processing: 1,
-      completed: 1,
-      failed_held: 2,
       failed: 1,
       held: 1,
       total: 7,
@@ -486,14 +487,23 @@ describe('Phase 1 inquiry summary GROUP BY & filters (claim separation + backwar
     const mixed = await getCsTickets(WORKSPACE_MAIN)
     expect(mixed.stats.total).toBe(9) // 2 claims + 7 inquiries
 
-    // 2. Click summary cell: ohouse + in_progress -> returns 2 rows, while summary still shows all 7!
-    const ohouseInProgress = await getInquiryWorkbenchData(WORKSPACE_MAIN, {
+    // 2. Click summary cell: ohouse + unanswered -> returns 2 rows (pending + drafted), while summary still shows all 7!
+    const ohouseUnanswered = await getInquiryWorkbenchData(WORKSPACE_MAIN, {
       marketplace: 'ohouse',
-      replyStatus: 'in_progress',
+      replyStatus: 'unanswered',
     })
-    expect(ohouseInProgress.total).toBe(2)
-    expect(ohouseInProgress.tickets.map((t) => t.status).sort()).toEqual(['approved', 'drafted'])
-    expect(ohouseInProgress.summary.totals.total).toBe(7)
+    expect(ohouseUnanswered.total).toBe(2)
+    expect(ohouseUnanswered.tickets.map((t) => t.status).sort()).toEqual(['drafted', 'pending'])
+    expect(ohouseUnanswered.summary.totals.total).toBe(7)
+
+    // 2b. Click summary cell: ohouse + queued_processing -> returns 1 row (approved)
+    const ohouseQueued = await getInquiryWorkbenchData(WORKSPACE_MAIN, {
+      marketplace: 'ohouse',
+      replyStatus: 'queued_processing',
+    })
+    expect(ohouseQueued.total).toBe(1)
+    expect(ohouseQueued.tickets.map((t) => t.status)).toEqual(['approved'])
+    expect(ohouseQueued.summary.totals.total).toBe(7)
 
     // 3. Click 0-count cell: ohouse + processing -> returns 0 rows cleanly
     const zeroCell = await getInquiryWorkbenchData(WORKSPACE_MAIN, {

@@ -49,9 +49,10 @@ vi.mock('@/lib/admin-accounts/queries', () => ({
 import { POST } from '@/app/api/cs/inquiries/[id]/route'
 import { upsertInquiries } from '@/lib/orders/inquiry-queries'
 import { getInquiryWorkbenchData } from './inquiry-workbench-queries'
+import { claimBotDispatchJobs, reportBotDispatchResult } from './inquiry-bot-service'
 
-run('PostgreSQL 18.6 isolated non-destructive schema, RLS, CAS concurrency & summary verification', () => {
-  const sqlClient = postgres(pgUrl!, { max: 6 })
+run('PostgreSQL 18.6 isolated non-destructive schema, RLS, CAS concurrency & FOR UPDATE SKIP LOCKED verification', () => {
+  const sqlClient = postgres(pgUrl!, { max: 12 })
   const WORKSPACE = '00000000-0000-4000-8000-000000000001'
   const INQUIRY_RACE = '00000000-0000-4000-8000-000000000701'
 
@@ -75,6 +76,7 @@ run('PostgreSQL 18.6 isolated non-destructive schema, RLS, CAS concurrency & sum
       schema.orderItems,
       schema.products,
       schema.shipments,
+      schema.inventory,
       schema.claims,
     ]) {
       const columns = Object.values(getTableColumns(table)).map((col) => {
@@ -113,7 +115,7 @@ run('PostgreSQL 18.6 isolated non-destructive schema, RLS, CAS concurrency & sum
   beforeEach(async () => {
     state.workspace = WORKSPACE
     await sqlClient.unsafe(
-      'TRUNCATE inquiry_reply_events, inquiry_reply_jobs, inquiries, claims, shipments, products, order_items, orders, marketplace_connections CASCADE',
+      'TRUNCATE inquiry_reply_events, inquiry_reply_jobs, inquiries, inventory, claims, shipments, products, order_items, orders, marketplace_connections CASCADE',
     )
   })
 
@@ -249,5 +251,154 @@ run('PostgreSQL 18.6 isolated non-destructive schema, RLS, CAS concurrency & sum
     const workbench = await getInquiryWorkbenchData(WORKSPACE)
     expect(workbench.total).toBe(1)
     expect(workbench.summary.totals.total).toBe(1)
+  })
+
+  it('prevents duplicate claims under 10-way parallel FOR UPDATE SKIP LOCKED contention and safely reclaims expired leases on PostgreSQL 18', async () => {
+    // Seed 6 approved inquiries + 1 expired processing + 1 active non-expired processing
+    const inquiryValues = Array.from({ length: 8 }, (_, idx) => ({
+      userId: WORKSPACE,
+      marketplaceId: 'ohouse',
+      marketplaceInquiryId: `PG18-SKIP-${idx + 1}`,
+      inquiryType: 'product',
+      question: `병렬 선점 테스트 질문 ${idx + 1}`,
+      requestedAt: new Date(Date.now() - (10 - idx) * 60_000),
+      rawData: {},
+    }))
+    const insertedInquiries = await (state.db as ReturnType<typeof drizzle<typeof schema>>)
+      .insert(schema.inquiries)
+      .values(inquiryValues)
+      .returning()
+
+    const now = Date.now()
+    const jobValues = insertedInquiries.map((inq, idx) => {
+      if (idx < 6) {
+        return {
+          inquiryId: inq.id,
+          workspaceId: WORKSPACE,
+          marketplaceId: 'ohouse',
+          state: 'approved',
+          draftText: `승인 답변 ${idx + 1}`,
+          approvedText: `승인 답변 ${idx + 1}`,
+          draftVersion: 1,
+          approvedVersion: 1,
+          approvedRevision: `rev-${idx + 1}`,
+          approvedAt: new Date(now - (10 - idx) * 1000),
+        }
+      }
+      if (idx === 6) {
+        // Expired lease -> MUST be reclaimed cleanly!
+        return {
+          inquiryId: inq.id,
+          workspaceId: WORKSPACE,
+          marketplaceId: 'ohouse',
+          state: 'processing',
+          draftText: '만료 선점 답변',
+          approvedText: '만료 선점 답변',
+          draftVersion: 1,
+          approvedVersion: 1,
+          approvedRevision: 'rev-expired',
+          approvedAt: new Date(now - 60_000),
+          claimId: 'old-dead-claim-token',
+          lastClaimId: 'old-dead-claim-token',
+          workerId: 'crashed-bot',
+          claimedAt: new Date(now - 600_000),
+          leaseExpiresAt: new Date(now - 10_000),
+          attempts: 1,
+        }
+      }
+      // Active non-expired lease -> MUST NOT be stolen!
+      return {
+        inquiryId: inq.id,
+        workspaceId: WORKSPACE,
+        marketplaceId: 'ohouse',
+        state: 'processing',
+        draftText: '활성 처리중 답변',
+        approvedText: '활성 처리중 답변',
+        draftVersion: 1,
+        approvedVersion: 1,
+        approvedRevision: 'rev-active',
+        approvedAt: new Date(now - 30_000),
+        claimId: 'live-active-claim-token',
+        lastClaimId: 'live-active-claim-token',
+        workerId: 'live-bot',
+        claimedAt: new Date(now - 5_000),
+        leaseExpiresAt: new Date(now + 300_000),
+        attempts: 1,
+      }
+    })
+    await (state.db as ReturnType<typeof drizzle<typeof schema>>)
+      .insert(schema.inquiryReplyJobs)
+      .values(jobValues)
+
+    // Fire 10 parallel bot claim requests simultaneously (limit=1 each)
+    const parallelClaims = await Promise.all(
+      Array.from({ length: 10 }, (_, idx) =>
+        claimBotDispatchJobs({
+          workspaceUserId: WORKSPACE,
+          marketplace: 'ohouse',
+          limit: 1,
+          claimedBy: `parallel-bot-${idx + 1}`,
+          leaseSeconds: 300,
+        }),
+      ),
+    )
+
+    const allClaimed = parallelClaims.flatMap((res) => (res.ok ? res.data.items : []))
+    expect(allClaimed).toHaveLength(7) // 6 approved + 1 expired lease reclaimed
+
+    const claimedInquiryIds = new Set(allClaimed.map((item) => item.inquiryId))
+    const claimedTokens = new Set(allClaimed.map((item) => item.claimToken))
+    expect(claimedInquiryIds.size).toBe(7) // Zero duplicates!
+    expect(claimedTokens.size).toBe(7)
+    // Active non-expired job was NOT touched
+    expect(claimedInquiryIds.has(insertedInquiries[7].id)).toBe(false)
+    // Expired job WAS reclaimed with attempts=2
+    const reclaimedItem = allClaimed.find((item) => item.inquiryId === insertedInquiries[6].id)
+    expect(reclaimedItem).toBeDefined()
+    expect(reclaimedItem?.reclaimed).toBe(true)
+    expect(reclaimedItem?.attempts).toBe(2)
+
+    // Stale token from crashed-bot is rejected with 403
+    const staleReject = await reportBotDispatchResult({
+      workspaceUserId: WORKSPACE,
+      inquiryId: insertedInquiries[6].id,
+      claimToken: 'old-dead-claim-token',
+      status: 'completed',
+      botId: 'crashed-bot',
+    })
+    expect(staleReject.ok).toBe(false)
+    if (!staleReject.ok) {
+      expect(staleReject.status).toBe(403)
+      expect(staleReject.code).toBe('CLAIM_TOKEN_MISMATCH')
+    }
+
+    // Valid parallel completion on all 7 claimed jobs + idempotent retry
+    const completed = await Promise.all(
+      allClaimed.map((item) =>
+        reportBotDispatchResult({
+          workspaceUserId: WORKSPACE,
+          inquiryId: item.inquiryId,
+          claimToken: item.claimToken,
+          status: 'completed',
+          botId: item.claimedBy,
+          externalAnswerId: `EXT-${item.inquiryId.slice(0, 8)}`,
+        }),
+      ),
+    )
+    expect(completed.every((r) => r.ok && !r.data.idempotent && r.data.state === 'completed')).toBe(
+      true,
+    )
+
+    const idempotentRetry = await reportBotDispatchResult({
+      workspaceUserId: WORKSPACE,
+      inquiryId: allClaimed[0].inquiryId,
+      claimToken: allClaimed[0].claimToken,
+      status: 'completed',
+      botId: allClaimed[0].claimedBy,
+    })
+    expect(idempotentRetry.ok).toBe(true)
+    if (idempotentRetry.ok) {
+      expect(idempotentRetry.data.idempotent).toBe(true)
+    }
   })
 })

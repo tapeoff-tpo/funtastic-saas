@@ -68,9 +68,6 @@ export default async function CsInquiriesPage({
 
   return (
     <div className="space-y-2">
-      <div className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
-        문의 수집 → 문의 및 상품·주문·배송 확인 → 답변 초안 작성 → 답변 검수(승인·보류) → 해당 몰 등록
-      </div>
       <div className="flex flex-wrap items-center gap-2">
         <CsCollectPanel
           buttonLabel="API 문의 수집"

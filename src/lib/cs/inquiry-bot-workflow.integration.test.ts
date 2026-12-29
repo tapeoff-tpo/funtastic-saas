@@ -1,0 +1,643 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PGlite } from '@electric-sql/pglite'
+import { drizzle } from 'drizzle-orm/pglite'
+import { asc, eq, getTableColumns, getTableName } from 'drizzle-orm'
+import { NextRequest } from 'next/server'
+import * as schema from '@/lib/db/schema'
+
+const state = vi.hoisted(() => ({
+  db: null as unknown,
+  workspace: '00000000-0000-4000-8000-000000000001',
+  user: { id: '00000000-0000-4000-8000-000000000011' } as { id: string } | null,
+}))
+
+vi.mock('next/cache', () => ({
+  revalidatePath: vi.fn(),
+  revalidateTag: vi.fn(),
+}))
+vi.mock('@/lib/db', () => ({
+  get db() {
+    return state.db
+  },
+}))
+vi.mock('@/lib/auth/server', () => ({
+  createClient: async () => ({
+    auth: {
+      getUser: async () => ({ data: { user: state.user }, error: null }),
+    },
+  }),
+}))
+vi.mock('@/lib/auth/menu-access', () => ({
+  assertMenuAccess: async () => undefined,
+  assertMenuEdit: async () => undefined,
+}))
+vi.mock('@/lib/admin-accounts/queries', () => ({
+  getWorkspaceUserId: async () => state.workspace,
+}))
+
+import { GET as getBotIndex } from '@/app/api/bot/inquiries/route'
+import { GET as getDraftTargets } from '@/app/api/bot/inquiries/draft-targets/route'
+import { POST as postBotDraft } from '@/app/api/bot/inquiries/[id]/draft/route'
+import { GET as getDispatchQueue } from '@/app/api/bot/inquiries/dispatch-queue/route'
+import { POST as postDispatchClaim } from '@/app/api/bot/inquiries/dispatch/claim/route'
+import { POST as postDispatchResult } from '@/app/api/bot/inquiries/[id]/result/route'
+import { POST as postBotIngestInquiries } from '@/app/api/bot/ingest/inquiries/route'
+import { POST as postStaffInquiry } from '@/app/api/cs/inquiries/[id]/route'
+import { upsertInquiries } from '@/lib/orders/inquiry-queries'
+
+const pg = new PGlite()
+const db = drizzle(pg, { schema })
+const WORKSPACE = '00000000-0000-4000-8000-000000000001'
+const TOKEN_ALL = 'test-bot-token-all'
+const TOKEN_OHOUSE_ONLY = 'test-bot-token-ohouse'
+
+const originalEnv = {
+  BOT_INGEST_API_TOKEN: process.env.BOT_INGEST_API_TOKEN,
+  BOT_INGEST_API_TOKENS: process.env.BOT_INGEST_API_TOKENS,
+  BOT_INGEST_WORKSPACE_USER_ID: process.env.BOT_INGEST_WORKSPACE_USER_ID,
+}
+
+beforeAll(async () => {
+  state.db = db
+  for (const table of [
+    schema.marketplaceConnections,
+    schema.orders,
+    schema.orderItems,
+    schema.products,
+    schema.shipments,
+    schema.inventory,
+    schema.claims,
+    schema.userProfiles,
+  ]) {
+    const columns = Object.values(getTableColumns(table)).map((col) => {
+      let type = col.getSQLType()
+      if (
+        [
+          'order_status',
+          'upload_status',
+          'claim_type',
+          'claim_status',
+          'product_status',
+          'auth_type',
+          'connection_status',
+          'user_role',
+        ].includes(type)
+      ) {
+        type = 'text'
+      }
+      return `"${col.name}" ${type}${col.name === 'id' ? ' PRIMARY KEY DEFAULT gen_random_uuid()' : ''}`
+    })
+    await pg.exec(`CREATE TABLE IF NOT EXISTS "${getTableName(table)}" (${columns.join(', ')})`)
+  }
+  await pg.exec(
+    readFileSync(path.resolve(process.cwd(), 'supabase/migrations/013_add_inquiries.sql'), 'utf8'),
+  )
+  await pg.exec(
+    readFileSync(
+      path.resolve(process.cwd(), 'src/lib/db/migrations/0072_inquiry_reply_jobs.sql'),
+      'utf8',
+    ),
+  )
+})
+
+beforeEach(async () => {
+  state.workspace = WORKSPACE
+  state.user = { id: '00000000-0000-4000-8000-000000000011' }
+  process.env.BOT_INGEST_API_TOKEN = TOKEN_ALL
+  process.env.BOT_INGEST_API_TOKENS = JSON.stringify({
+    'ohouse-bot': { token: TOKEN_OHOUSE_ONLY, marketplaces: ['ohouse'] },
+  })
+  process.env.BOT_INGEST_WORKSPACE_USER_ID = WORKSPACE
+
+  await pg.exec(
+    'TRUNCATE inquiry_reply_events, inquiry_reply_jobs, inquiries, inventory, shipments, products, order_items, orders, marketplace_connections, claims, user_profiles CASCADE',
+  )
+})
+
+afterEach(() => {
+  process.env.BOT_INGEST_API_TOKEN = originalEnv.BOT_INGEST_API_TOKEN
+  process.env.BOT_INGEST_API_TOKENS = originalEnv.BOT_INGEST_API_TOKENS
+  process.env.BOT_INGEST_WORKSPACE_USER_ID = originalEnv.BOT_INGEST_WORKSPACE_USER_ID
+})
+
+afterAll(async () => {
+  await pg.close()
+})
+
+function botHeaders(token = TOKEN_ALL, botId?: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+    ...(botId ? { 'X-Bot-Id': botId } : {}),
+  }
+}
+
+describe('3-stage Bot Inquiry Workflow (Stage 1 ingest/draft + Stage 2 approve + Stage 3 claim/result)', () => {
+  it('enforces bot token authentication and marketplace scoping across inquiry endpoints', async () => {
+    state.user = null
+    const unauth = await getBotIndex(new NextRequest('http://localhost/api/bot/inquiries'))
+    expect(unauth.status).toBe(401)
+
+    const badToken = await getDraftTargets(
+      new NextRequest('http://localhost/api/bot/inquiries/draft-targets', {
+        headers: botHeaders('wrong-token'),
+      }),
+    )
+    expect(badToken.status).toBe(401)
+
+    const validIndex = await getBotIndex(
+      new NextRequest('http://localhost/api/bot/inquiries', {
+        headers: botHeaders(TOKEN_ALL),
+      }),
+    )
+    expect(validIndex.status).toBe(200)
+    const indexJson = await validIndex.json()
+    expect(indexJson.policy.pastAnswersExcluded).toBe(true)
+
+    const forbiddenMall = await getDraftTargets(
+      new NextRequest('http://localhost/api/bot/inquiries/draft-targets?marketplace=coupang', {
+        headers: botHeaders(TOKEN_OHOUSE_ONLY),
+      }),
+    )
+    expect(forbiddenMall.status).toBe(403)
+  })
+
+  it('Stage 1: deduplicates bot inquiry ingest, returns ONLY latest product/order/delivery/inventory (excluding past answers), and saves bot drafts with [확인 필요] & state guards', async () => {
+    const orderId = '00000000-0000-4000-8000-000000000501'
+    await db.insert(schema.orders).values({
+      id: orderId,
+      userId: WORKSPACE,
+      internalNo: '50001',
+      marketplaceId: 'ohouse',
+      marketplaceOrderId: 'OH-ORD-50001',
+      status: 'preparing',
+      marketplaceStatus: '배송준비중',
+      buyerName: '가명고객',
+      recipientName: '가명수령인',
+      orderedAt: new Date('2026-12-28T01:00:00Z'),
+      totalAmount: '39000',
+      isCopy: false,
+    })
+    await db.insert(schema.orderItems).values({
+      orderId,
+      productName: '캠핑 의자',
+      optionText: '베이지',
+      quantity: 2,
+      unitPrice: '19500',
+      sku: 'CAMP-CHAIR-BG',
+    })
+    await db.insert(schema.products).values({
+      userId: WORKSPACE,
+      internalSku: 'CAMP-CHAIR-BG',
+      name: '캠핑 의자 베이지',
+      description: '초경량 접이식',
+      basePrice: '19500',
+      status: 'active',
+      purchasingStatus: 'active',
+      warehouseLocation: '1창고',
+    })
+    await db.insert(schema.shipments).values({
+      orderId,
+      userId: WORKSPACE,
+      carrierId: 'cj',
+      carrierName: 'CJ대한통운',
+      trackingNumber: '111222333444',
+      shippedAt: new Date('2026-12-28T05:00:00Z'),
+    })
+    await db.insert(schema.inventory).values({
+      userId: WORKSPACE,
+      sku: 'CAMP-CHAIR-BG',
+      productName: '캠핑 의자 베이지',
+      warehouseZone: '1창고',
+      sectorCode: 'C-01',
+      totalStock: 40,
+      reservedStock: 5,
+      availableStock: 35,
+      defectiveStock: 0,
+    })
+
+    // Seed an older ANSWERED inquiry on the exact same order — MUST NEVER be returned as past answer!
+    await db.insert(schema.inquiries).values({
+      userId: WORKSPACE,
+      marketplaceId: 'ohouse',
+      marketplaceInquiryId: 'OH-PAST-ANSWERED',
+      marketplaceOrderId: 'OH-ORD-50001',
+      orderId,
+      inquiryType: 'product',
+      question: '이전 문의 질문입니다',
+      answeredAt: new Date('2026-12-25T00:00:00Z'),
+      requestedAt: new Date('2026-12-24T00:00:00Z'),
+      rawData: { answer: '이전 과거 답변 본문 절대 제외' },
+    })
+
+    // 1. Register new inquiry via /api/bot/ingest/inquiries twice -> second is skipped_duplicate
+    const ingestPayload = {
+      items: [
+        {
+          marketplaceId: 'ohouse',
+          marketplaceInquiryId: 'OH-NEW-101',
+          marketplaceOrderId: 'OH-ORD-50001',
+          inquiryType: 'product',
+          question: '오늘 출고되나요? 재고도 있나요?',
+          requestedAt: '2026-12-29T01:00:00.000Z',
+        },
+      ],
+    }
+    const ingest1 = await postBotIngestInquiries(
+      new NextRequest('http://localhost/api/bot/ingest/inquiries', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'ohouse-collector'),
+        body: JSON.stringify(ingestPayload),
+      }),
+    )
+    expect(ingest1.status).toBe(200)
+    const ingest1Json = await ingest1.json()
+    expect(ingest1Json.summary.inserted).toBe(1)
+    const newInquiryId = ingest1Json.results[0].recordId as string
+    expect(newInquiryId).toBeTruthy()
+
+    const ingest2 = await postBotIngestInquiries(
+      new NextRequest('http://localhost/api/bot/ingest/inquiries', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'ohouse-collector'),
+        body: JSON.stringify(ingestPayload),
+      }),
+    )
+    expect((await ingest2.json()).summary.skippedDuplicate).toBe(1)
+
+    // 2. Reply bot queries draft-targets -> gets latest product, order, delivery, inventory ONLY (no past answers!)
+    const targetsRes = await getDraftTargets(
+      new NextRequest('http://localhost/api/bot/inquiries/draft-targets?marketplace=ohouse', {
+        headers: botHeaders(TOKEN_ALL, 'reply-bot-1'),
+      }),
+    )
+    expect(targetsRes.status).toBe(200)
+    const targetsJson = await targetsRes.json()
+    expect(targetsJson.count).toBe(1)
+    const target = targetsJson.items[0]
+    expect(target.inquiry.id).toBe(newInquiryId)
+    expect(target.evidence.order.internalNo).toBe('50001')
+    expect(target.evidence.masterProducts[0]).toMatchObject({ sku: 'CAMP-CHAIR-BG', name: '캠핑 의자 베이지' })
+    expect(target.evidence.delivery[0]).toMatchObject({ carrier: 'CJ대한통운', tracking: '111222333444' })
+    expect(target.evidence.inventory[0]).toMatchObject({ sku: 'CAMP-CHAIR-BG', availableStock: 35, totalStock: 40 })
+    expect(target.evidence.history).toBeUndefined()
+    expect(JSON.stringify(targetsJson)).not.toContain('이전 과거 답변 본문')
+    expect(JSON.stringify(targetsJson)).not.toContain('이전 문의 질문')
+
+    // 3. Reply bot saves draft containing [확인 필요] -> structured needsHumanReview=true + reviewReason populated
+    const saveDraftRes = await postBotDraft(
+      new NextRequest(`http://localhost/api/bot/inquiries/${newInquiryId}/draft`, {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'reply-bot-1'),
+        body: JSON.stringify({
+          draftText: '안녕하세요. 현재 재고 35개 보유 중입니다. [확인 필요: 당일 택배 마감 여부 확인]',
+          needsHumanReview: true,
+        }),
+      }),
+      { params: Promise.resolve({ id: newInquiryId }) },
+    )
+    expect(saveDraftRes.status).toBe(200)
+    const saveDraftJson = await saveDraftRes.json()
+    expect(saveDraftJson.reply).toMatchObject({
+      state: 'drafted',
+      authorType: 'bot',
+      botDraftBy: 'reply-bot-1',
+      needsHumanReview: true,
+      reviewReason: '당일 택배 마감 여부 확인',
+      draftVersion: 1,
+    })
+
+    // 4. Default draft-targets no longer returns the already-drafted inquiry
+    const targetsAfter = await (
+      await getDraftTargets(
+        new NextRequest('http://localhost/api/bot/inquiries/draft-targets?marketplace=ohouse', {
+          headers: botHeaders(TOKEN_ALL),
+        }),
+      )
+    ).json()
+    expect(targetsAfter.count).toBe(0)
+
+    // 5. Recollection via upsertInquiries preserves bot draft and does not downgrade state
+    await upsertInquiries(WORKSPACE, 'ohouse', [
+      {
+        marketplaceId: 'ohouse',
+        marketplaceInquiryId: 'OH-NEW-101',
+        inquiryType: 'product',
+        question: '변형된 질문 시도',
+        answeredAt: undefined,
+        requestedAt: new Date(),
+        rawData: { recollected: true },
+      },
+    ])
+    const [jobAfterRecollect] = await db
+      .select()
+      .from(schema.inquiryReplyJobs)
+      .where(eq(schema.inquiryReplyJobs.inquiryId, newInquiryId))
+    expect(jobAfterRecollect.state).toBe('drafted')
+    expect(jobAfterRecollect.needsHumanReview).toBe(true)
+
+    // 6. Staff edits draft manually -> subsequent bot draft attempt is BLOCKED (409 MANUAL_DRAFT_PROTECTED)!
+    const manualSave = await postStaffInquiry(
+      new NextRequest(`http://localhost/api/cs/inquiries/${newInquiryId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save',
+          text: '담당자가 직접 수정 중인 초안입니다.',
+          draftVersion: 1,
+        }),
+      }),
+      { params: Promise.resolve({ id: newInquiryId }) },
+    )
+    expect(manualSave.status).toBe(200)
+
+    const botOverwriteAttempt = await postBotDraft(
+      new NextRequest(`http://localhost/api/bot/inquiries/${newInquiryId}/draft`, {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'reply-bot-1'),
+        body: JSON.stringify({
+          draftText: '봇이 덮어쓰려는 본문',
+          overwriteBotDraft: true,
+        }),
+      }),
+      { params: Promise.resolve({ id: newInquiryId }) },
+    )
+    expect(botOverwriteAttempt.status).toBe(409)
+    expect((await botOverwriteAttempt.json()).code).toBe('MANUAL_DRAFT_PROTECTED')
+  })
+
+  it('Stage 3: queues approved jobs, claims atomically, handles stale lease reclaim, enforces claimToken, handles failed->reapprove->completed idempotently', async () => {
+    const [inq] = await db
+      .insert(schema.inquiries)
+      .values({
+        userId: WORKSPACE,
+        marketplaceId: 'ohouse',
+        marketplaceInquiryId: 'OH-DISPATCH-1',
+        marketplaceOrderId: 'OH-ORD-77',
+        inquiryType: 'product',
+        question: '배송 출발 언제인가요?',
+        requestedAt: new Date('2026-12-29T01:00:00Z'),
+        rawData: { productCode: 'P-77' },
+      })
+      .returning()
+
+    // 1. Owner directly approves from pending state (v0 -> v1)
+    const approveRes = await postStaffInquiry(
+      new NextRequest(`http://localhost/api/cs/inquiries/${inq.id}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'approve',
+          text: '안녕하세요. 오늘 오후 CJ대한통운으로 출고 예정입니다.',
+          draftVersion: 0,
+        }),
+      }),
+      { params: Promise.resolve({ id: inq.id }) },
+    )
+    expect(approveRes.status).toBe(200)
+
+    // 2. Bot cannot overwrite an approved inquiry with a draft (409 LOCKED_STATE)
+    const draftOnApproved = await postBotDraft(
+      new NextRequest(`http://localhost/api/bot/inquiries/${inq.id}/draft`, {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL),
+        body: JSON.stringify({ draftText: '승인 건 덮어쓰기 시도' }),
+      }),
+      { params: Promise.resolve({ id: inq.id }) },
+    )
+    expect(draftOnApproved.status).toBe(409)
+    expect((await draftOnApproved.json()).code).toBe('LOCKED_STATE')
+
+    // 3. Dispatch queue preview shows 1 approved item for ohouse
+    const queueRes = await getDispatchQueue(
+      new NextRequest('http://localhost/api/bot/inquiries/dispatch-queue?marketplace=ohouse', {
+        headers: botHeaders(TOKEN_OHOUSE_ONLY),
+      }),
+    )
+    expect(queueRes.status).toBe(200)
+    const queueJson = await queueRes.json()
+    expect(queueJson.count).toBe(1)
+    expect(queueJson.summaryByMarketplace[0]).toMatchObject({
+      marketplaceId: 'ohouse',
+      approved: 1,
+      processing: 0,
+      reclaimableExpired: 0,
+    })
+
+    // 4. Bot A claims the approved job -> transitions to processing with claimToken
+    const claim1Res = await postDispatchClaim(
+      new NextRequest('http://localhost/api/bot/inquiries/dispatch/claim', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_OHOUSE_ONLY, 'ohouse-bot-A'),
+        body: JSON.stringify({ marketplace: 'ohouse', limit: 5, leaseSeconds: 120 }),
+      }),
+    )
+    expect(claim1Res.status).toBe(200)
+    const claim1Json = await claim1Res.json()
+    expect(claim1Json.claimedCount).toBe(1)
+    const claimed1 = claim1Json.items[0]
+    expect(claimed1).toMatchObject({
+      inquiryId: inq.id,
+      marketplaceId: 'ohouse',
+      marketplaceInquiryId: 'OH-DISPATCH-1',
+      approvedText: '안녕하세요. 오늘 오후 CJ대한통운으로 출고 예정입니다.',
+      claimedBy: 'ohouse-bot-A',
+      attempts: 1,
+      reclaimed: false,
+    })
+    const staleToken = claimed1.claimToken as string
+
+    // 5. Bot B tries to claim immediately while lease is active -> gets 0 items
+    const claimActiveEmpty = await (
+      await postDispatchClaim(
+        new NextRequest('http://localhost/api/bot/inquiries/dispatch/claim', {
+          method: 'POST',
+          headers: botHeaders(TOKEN_OHOUSE_ONLY, 'ohouse-bot-B'),
+          body: JSON.stringify({ marketplace: 'ohouse', limit: 5 }),
+        }),
+      )
+    ).json()
+    expect(claimActiveEmpty.claimedCount).toBe(0)
+
+    // 6. Expire lease -> Bot B reclaims safely with a BRAND NEW claimToken!
+    await db
+      .update(schema.inquiryReplyJobs)
+      .set({ leaseExpiresAt: new Date(Date.now() - 60_000) })
+      .where(eq(schema.inquiryReplyJobs.inquiryId, inq.id))
+
+    const claim2Json = await (
+      await postDispatchClaim(
+        new NextRequest('http://localhost/api/bot/inquiries/dispatch/claim', {
+          method: 'POST',
+          headers: botHeaders(TOKEN_OHOUSE_ONLY, 'ohouse-bot-B'),
+          body: JSON.stringify({ marketplace: 'ohouse', limit: 5 }),
+        }),
+      )
+    ).json()
+    expect(claim2Json.claimedCount).toBe(1)
+    expect(claim2Json.items[0].reclaimed).toBe(true)
+    expect(claim2Json.items[0].attempts).toBe(2)
+    const freshToken = claim2Json.items[0].claimToken as string
+    expect(freshToken).not.toBe(staleToken)
+
+    // 7. Stale Bot A attempts to report result with old claimToken -> REJECTED with 403 CLAIM_TOKEN_MISMATCH!
+    const staleReport = await postDispatchResult(
+      new NextRequest(`http://localhost/api/bot/inquiries/${inq.id}/result`, {
+        method: 'POST',
+        headers: botHeaders(TOKEN_OHOUSE_ONLY, 'ohouse-bot-A'),
+        body: JSON.stringify({ claimToken: staleToken, status: 'completed' }),
+      }),
+      { params: Promise.resolve({ id: inq.id }) },
+    )
+    expect(staleReport.status).toBe(403)
+    expect((await staleReport.json()).code).toBe('CLAIM_TOKEN_MISMATCH')
+
+    // 8. Bot B reports failure -> state='failed', errorMessage saved, duplicate failure retry is idempotent!
+    const failReport1 = await postDispatchResult(
+      new NextRequest(`http://localhost/api/bot/inquiries/${inq.id}/result`, {
+        method: 'POST',
+        headers: botHeaders(TOKEN_OHOUSE_ONLY, 'ohouse-bot-B'),
+        body: JSON.stringify({
+          claimToken: freshToken,
+          status: 'failed',
+          errorCode: 'LOGIN_EXPIRED',
+          failureReason: '오늘의집 로그인 세션이 만료되었습니다.',
+        }),
+      }),
+      { params: Promise.resolve({ id: inq.id }) },
+    )
+    expect(failReport1.status).toBe(200)
+    expect(await failReport1.json()).toMatchObject({
+      ok: true,
+      idempotent: false,
+      state: 'failed',
+      errorCode: 'LOGIN_EXPIRED',
+      errorMessage: '오늘의집 로그인 세션이 만료되었습니다.',
+    })
+
+    const failReportRetry = await postDispatchResult(
+      new NextRequest(`http://localhost/api/bot/inquiries/${inq.id}/result`, {
+        method: 'POST',
+        headers: botHeaders(TOKEN_OHOUSE_ONLY, 'ohouse-bot-B'),
+        body: JSON.stringify({
+          claimToken: freshToken,
+          status: 'failed',
+          errorCode: 'LOGIN_EXPIRED',
+          failureReason: '오늘의집 로그인 세션이 만료되었습니다.',
+        }),
+      }),
+      { params: Promise.resolve({ id: inq.id }) },
+    )
+    expect(failReportRetry.status).toBe(200)
+    expect((await failReportRetry.json()).idempotent).toBe(true)
+
+    // 9. Owner edits & re-approves failed inquiry -> Bot C claims -> reports completed!
+    const reapprove = await postStaffInquiry(
+      new NextRequest(`http://localhost/api/cs/inquiries/${inq.id}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'approve',
+          text: '안녕하세요. 오늘 오후 출고 완료 예정입니다. 감사합니다.',
+          draftVersion: 1,
+        }),
+      }),
+      { params: Promise.resolve({ id: inq.id }) },
+    )
+    expect(reapprove.status).toBe(200)
+
+    const claim3Json = await (
+      await postDispatchClaim(
+        new NextRequest('http://localhost/api/bot/inquiries/dispatch/claim', {
+          method: 'POST',
+          headers: botHeaders(TOKEN_OHOUSE_ONLY, 'ohouse-bot-C'),
+          body: JSON.stringify({ marketplace: 'ohouse', limit: 1 }),
+        }),
+      )
+    ).json()
+    expect(claim3Json.claimedCount).toBe(1)
+    const finalToken = claim3Json.items[0].claimToken as string
+    expect(claim3Json.items[0].approvedText).toBe(
+      '안녕하세요. 오늘 오후 출고 완료 예정입니다. 감사합니다.',
+    )
+
+    const complete1 = await postDispatchResult(
+      new NextRequest(`http://localhost/api/bot/inquiries/${inq.id}/result`, {
+        method: 'POST',
+        headers: botHeaders(TOKEN_OHOUSE_ONLY, 'ohouse-bot-C'),
+        body: JSON.stringify({
+          claimToken: finalToken,
+          status: 'completed',
+          externalAnswerId: 'OH-ANS-9901',
+          externalAnsweredAt: '2026-12-29T06:00:00.000Z',
+        }),
+      }),
+      { params: Promise.resolve({ id: inq.id }) },
+    )
+    expect(complete1.status).toBe(200)
+    expect(await complete1.json()).toMatchObject({
+      ok: true,
+      idempotent: false,
+      state: 'completed',
+      externalAnswerId: 'OH-ANS-9901',
+      answeredAt: '2026-12-29T06:00:00.000Z',
+      workerId: 'ohouse-bot-C',
+    })
+
+    // Idempotent duplicate completion retry -> 200 idempotent: true
+    const completeRetry = await postDispatchResult(
+      new NextRequest(`http://localhost/api/bot/inquiries/${inq.id}/result`, {
+        method: 'POST',
+        headers: botHeaders(TOKEN_OHOUSE_ONLY, 'ohouse-bot-C'),
+        body: JSON.stringify({
+          claimToken: finalToken,
+          status: 'completed',
+          externalAnswerId: 'OH-ANS-9901',
+        }),
+      }),
+      { params: Promise.resolve({ id: inq.id }) },
+    )
+    expect(completeRetry.status).toBe(200)
+    expect((await completeRetry.json()).idempotent).toBe(true)
+
+    // Contradictory retry (failed after completed) -> 409 INVALID_STATE_TRANSITION
+    const contradictory = await postDispatchResult(
+      new NextRequest(`http://localhost/api/bot/inquiries/${inq.id}/result`, {
+        method: 'POST',
+        headers: botHeaders(TOKEN_OHOUSE_ONLY, 'ohouse-bot-C'),
+        body: JSON.stringify({
+          claimToken: finalToken,
+          status: 'failed',
+          errorMessage: '뒤늦은 실패',
+        }),
+      }),
+      { params: Promise.resolve({ id: inq.id }) },
+    )
+    expect(contradictory.status).toBe(409)
+    expect((await contradictory.json()).code).toBe('INVALID_STATE_TRANSITION')
+
+    // Verify inquiry answered_at and full audit event log!
+    const [finalInquiry] = await db
+      .select()
+      .from(schema.inquiries)
+      .where(eq(schema.inquiries.id, inq.id))
+    expect(finalInquiry.answeredAt?.toISOString()).toBe('2026-12-29T06:00:00.000Z')
+
+    const events = await db
+      .select()
+      .from(schema.inquiryReplyEvents)
+      .where(eq(schema.inquiryReplyEvents.inquiryId, inq.id))
+      .orderBy(asc(schema.inquiryReplyEvents.createdAt))
+    expect(events.map((e) => e.eventType)).toEqual([
+      'approved',
+      'processing_started',
+      'lease_expired_reclaimed',
+      'failed',
+      'approved',
+      'processing_started',
+      'completed',
+    ])
+  })
+})

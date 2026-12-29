@@ -56,7 +56,10 @@ async function reconcileExternalAnswerToReplyJob(
       .set({
         state: 'completed',
         completionSource: 'external',
+        externalAnsweredAt: sql`COALESCE(${inquiryReplyJobs.externalAnsweredAt}, ${answeredAt.toISOString()}::timestamptz)`,
         completedAt: sql`COALESCE(${inquiryReplyJobs.completedAt}, ${answeredAt.toISOString()}::timestamptz)`,
+        claimId: null,
+        leaseExpiresAt: null,
         draftVersion: nextVersion,
         updatedAt: sql`NOW()`,
       })

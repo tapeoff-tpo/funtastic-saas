@@ -1,4 +1,4 @@
--- Phase 1: Non-destructive inquiry reply workflow tables & recollection-safe history.
+-- Inquiry 3-stage reply workflow tables & recollection-safe history.
 -- Preserves existing `inquiries` 13-column definition untouched.
 
 CREATE INDEX IF NOT EXISTS inquiries_user_market_requested_idx
@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS inquiry_reply_jobs (
   author_type varchar(20) NOT NULL DEFAULT 'manual'
     CHECK (author_type IN ('manual', 'bot', 'external')),
   author_id uuid,
+  bot_draft_by varchar(120),
+  needs_human_review boolean NOT NULL DEFAULT false,
+  review_reason text,
   draft_updated_at timestamptz,
   approved_text text,
   approved_version integer CHECK (approved_version IS NULL OR approved_version >= 0),
@@ -26,16 +29,27 @@ CREATE TABLE IF NOT EXISTS inquiry_reply_jobs (
   completion_source varchar(30)
     CHECK (completion_source IS NULL OR completion_source IN ('external', 'bot')),
   claim_id varchar(64),
+  last_claim_id varchar(64),
   worker_id varchar(120),
+  claimed_at timestamptz,
   lease_expires_at timestamptz,
   attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
   last_error_code varchar(80),
   last_error_summary text,
   marketplace_receipt_id varchar(255),
+  external_answered_at timestamptz,
   completed_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE inquiry_reply_jobs
+  ADD COLUMN IF NOT EXISTS bot_draft_by varchar(120),
+  ADD COLUMN IF NOT EXISTS needs_human_review boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS review_reason text,
+  ADD COLUMN IF NOT EXISTS last_claim_id varchar(64),
+  ADD COLUMN IF NOT EXISTS claimed_at timestamptz,
+  ADD COLUMN IF NOT EXISTS external_answered_at timestamptz;
 
 CREATE UNIQUE INDEX IF NOT EXISTS inquiry_reply_jobs_inquiry_id_uniq
   ON inquiry_reply_jobs (inquiry_id);
@@ -45,6 +59,10 @@ CREATE INDEX IF NOT EXISTS inquiry_reply_jobs_workspace_state_market_idx
 
 CREATE INDEX IF NOT EXISTS inquiry_reply_jobs_workspace_updated_idx
   ON inquiry_reply_jobs (workspace_id, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS inquiry_reply_jobs_dispatch_queue_idx
+  ON inquiry_reply_jobs (workspace_id, marketplace_id, state, approved_at ASC)
+  WHERE state IN ('approved', 'processing');
 
 CREATE TABLE IF NOT EXISTS inquiry_reply_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

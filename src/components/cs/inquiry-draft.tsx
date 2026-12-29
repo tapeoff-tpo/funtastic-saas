@@ -1,14 +1,15 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { inquiryPhase1HandoffStatus } from '@/lib/cs/handoff-readiness'
 import {
+  formatInquiryFailureMessage,
   hasUnconfirmedPlaceholder,
   INQUIRY_REPLY_STATE_LABELS,
   type InquiryAuthorType,
   type InquiryCompletionSource,
   type InquiryReplyState,
 } from '@/lib/cs/inquiry-reply'
+import type { LatestInquiryEvidence } from '@/lib/cs/inquiry-evidence'
 
 type LegacyDraft = {
   text: string
@@ -23,6 +24,9 @@ type ReplySnapshot = {
   draftVersion: number
   authorType: InquiryAuthorType
   authorId: string | null
+  botDraftBy?: string | null
+  needsHumanReview?: boolean
+  reviewReason?: string | null
   draftUpdatedAt: string | null
   approvedText: string | null
   approvedVersion: number | null
@@ -32,10 +36,12 @@ type ReplySnapshot = {
   holdReason: string | null
   completionSource: InquiryCompletionSource | null
   completedAt: string | null
+  externalAnsweredAt?: string | null
+  marketplaceReceiptId?: string | null
+  workerId?: string | null
   claimed: boolean
   lastErrorCode: string | null
   lastErrorSummary: string | null
-  botDispatchEnabled: false
 }
 
 type ReplyEvent = {
@@ -67,16 +73,49 @@ export type InquiryDetailData = {
   events?: ReplyEvent[]
   draft: LegacyDraft | null
   answeredAt: string | null
-  evidence: {
+  evidence: Partial<LatestInquiryEvidence> & {
     orderId: string | null
     orderStatus: string | null
     collectedAt: string | null
     orderUpdatedAt: string | null
     marketplaceOrderId: string | null
-    items: Array<{ name: string; option: string | null; quantity: number }>
-    masterProducts: Array<{ sku: string; name: string; description: string | null; updatedAt: string }>
-    delivery: Array<{ carrier: string; tracking: string; shippedAt: string | null; updatedAt: string }>
-    history: Array<{ question: string; answeredAt: string; marketplaceId: string }>
+    items: Array<{
+      name: string
+      option: string | null
+      quantity: number
+      sku?: string | null
+      lockedProductName?: string | null
+      lockedOptionName?: string | null
+      lockedQuantity?: number | null
+    }>
+    masterProducts: Array<{
+      sku: string
+      name: string
+      description: string | null
+      status?: string | null
+      purchasingStatus?: string | null
+      purchasingStatusNote?: string | null
+      warehouseLocation?: string | null
+      updatedAt: string
+    }>
+    delivery: Array<{
+      carrier: string
+      tracking: string
+      shippedAt: string | null
+      updatedAt: string
+    }>
+    inventory?: Array<{
+      sku: string
+      productName: string
+      warehouseZone: string | null
+      sectorCode: string | null
+      optionName: string | null
+      totalStock: number
+      reservedStock: number
+      availableStock: number
+      defectiveStock: number
+      updatedAt: string
+    }>
   }
 }
 
@@ -84,15 +123,16 @@ type PostAction = 'save' | 'approve' | 'cancel_approval' | 'return_to_draft' | '
 
 const EVENT_TYPE_LABELS: Record<string, string> = {
   draft_saved: '임시 저장',
-  bot_draft_saved: '봇 초안 저장',
-  approved: '승인 (스냅샷 고정)',
-  approval_cancelled: '승인 취소 (수정 전환)',
-  returned_to_draft: '반려 / 초안 복귀',
-  held: '보류 전환',
-  external_completed: '외부 몰 답변 확인',
-  processing_started: '처리중 전환',
-  completed: '답변 등록 완료',
-  failed: '답변 등록 실패',
+  bot_draft_saved: '답변봇 초안 저장',
+  approved: '승인 (몰 등록 요청)',
+  approval_cancelled: '승인 취소',
+  returned_to_draft: '초안 복귀',
+  held: '보류',
+  external_completed: '판매처 답변 완료 확인',
+  processing_started: '담당봇 등록 시작',
+  lease_expired_reclaimed: '선점 만료 재할당',
+  completed: '몰 답변 등록 완료',
+  failed: '몰 답변 등록 실패',
 }
 
 function formatDateTimeKo(value: string | null | undefined): string {
@@ -110,9 +150,9 @@ function formatDateTimeKo(value: string | null | undefined): string {
 }
 
 function authorTypeLabel(authorType: InquiryAuthorType): string {
-  if (authorType === 'bot') return '봇 초안'
-  if (authorType === 'external') return '외부 판매처'
-  return '수기 작성'
+  if (authorType === 'bot') return '답변봇 초안'
+  if (authorType === 'external') return '판매처 답변'
+  return '담당자 작성'
 }
 
 function stateBadgeTone(state: InquiryReplyState): string {
@@ -143,12 +183,16 @@ function deriveFallbackReply(data: InquiryDetailData): ReplySnapshot {
       : data.draft?.text
         ? 'drafted'
         : 'pending'
+  const draftText = data.draft?.text ?? ''
   return {
     state,
-    draftText: data.draft?.text ?? '',
+    draftText,
     draftVersion: 0,
     authorType: data.answeredAt && !data.draft ? 'external' : 'manual',
     authorId: null,
+    botDraftBy: null,
+    needsHumanReview: state !== 'completed' && hasUnconfirmedPlaceholder(draftText),
+    reviewReason: null,
     draftUpdatedAt: data.draft?.updatedAt ?? null,
     approvedText: data.draft?.status === 'approved' ? data.draft.text : null,
     approvedVersion: data.draft?.status === 'approved' ? 0 : null,
@@ -158,10 +202,12 @@ function deriveFallbackReply(data: InquiryDetailData): ReplySnapshot {
     holdReason: null,
     completionSource: data.answeredAt ? 'external' : null,
     completedAt: data.answeredAt,
+    externalAnsweredAt: data.answeredAt,
+    marketplaceReceiptId: null,
+    workerId: null,
     claimed: false,
     lastErrorCode: null,
     lastErrorSummary: null,
-    botDispatchEnabled: false,
   }
 }
 
@@ -185,9 +231,14 @@ export function InquiryDraft({
   onDirtyChange: (dirty: boolean) => void
   onStateSynced?: (nextState: InquiryReplyState, nextLabel: string) => void
 }) {
-  const bootstrap = initialInquiryId === id && initialData?.reply && typeof initialData.canEdit === 'boolean' ? initialData : null
+  const bootstrap =
+    initialInquiryId === id && initialData?.reply && typeof initialData.canEdit === 'boolean'
+      ? initialData
+      : null
   const [data, setData] = useState<InquiryDetailData | null>(bootstrap)
-  const [text, setText] = useState(() => bootstrap ? activeSnapshotText(deriveFallbackReply(bootstrap)) : '')
+  const [text, setText] = useState(() =>
+    bootstrap ? activeSnapshotText(deriveFallbackReply(bootstrap)) : '',
+  )
   const [reasonNote, setReasonNote] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -204,7 +255,7 @@ export function InquiryDraft({
     setData(null)
     fetch(`/api/cs/inquiries/${id}`, { signal: controller.signal })
       .then(async (res) => {
-        if (!res.ok) throw new Error('근거와 초안을 불러오지 못했습니다.')
+        if (!res.ok) throw new Error('문의 상세 정보를 불러오지 못했습니다.')
         return res.json() as Promise<InquiryDetailData>
       })
       .then((value) => {
@@ -245,16 +296,8 @@ export function InquiryDraft({
   async function submit(action: PostAction) {
     if (!data || !reply) return
     if (
-      action === 'approve'
-      && !window.confirm(
-        '저장된 답변을 승인(등록 대기 스냅샷 고정)하시겠습니까? Phase 1에서는 외부 판매처에 자동 발송되지 않습니다.',
-      )
-    ) {
-      return
-    }
-    if (
       action === 'cancel_approval'
-      && !window.confirm('승인 스냅샷을 해제하고 초안 수정 상태로 되돌리시겠습니까?')
+      && !window.confirm('등록 요청을 취소하고 답변을 다시 수정하시겠습니까?')
     ) {
       return
     }
@@ -281,7 +324,7 @@ export function InquiryDraft({
           setConflict(result.conflict as VersionConflictInfo)
           setError(
             result.error
-              ?? '다른 작업에서 버전이 변경되었습니다. 최신 본문과 비교한 뒤 다시 저장해 주세요.',
+              ?? '다른 작업에서 버전이 변경되었습니다. 최신 본문과 비교한 뒤 다시 진행해 주세요.',
           )
           return
         }
@@ -300,7 +343,7 @@ export function InquiryDraft({
       }
 
       if (!response.ok) {
-        throw new Error(result?.error ?? '저장하지 못했습니다.')
+        throw new Error(result?.error ?? '처리하지 못했습니다.')
       }
 
       const nextReply: ReplySnapshot = result.reply
@@ -324,13 +367,19 @@ export function InquiryDraft({
       onDirtyChange(false)
       onStateSynced?.(nextReply.state, INQUIRY_REPLY_STATE_LABELS[nextReply.state])
 
-      if (action === 'save') setNotice(`초안이 임시 저장되었습니다 (v${nextReply.draftVersion}).`)
-      else if (action === 'approve') setNotice(`승인 스냅샷이 고정되었습니다 (v${nextReply.draftVersion}).`)
-      else if (action === 'cancel_approval') setNotice('승인이 취소되어 초안 편집이 가능합니다.')
-      else if (action === 'return_to_draft') setNotice('초안 상태로 복귀되었습니다.')
-      else if (action === 'hold') setNotice('보류 상태로 전환되었습니다.')
+      if (action === 'approve') {
+        setNotice('승인되었습니다. 담당봇이 쇼핑몰에 답변을 등록합니다.')
+      } else if (action === 'hold') {
+        setNotice('보류 처리되었습니다.')
+      } else if (action === 'save') {
+        setNotice('초안이 임시 저장되었습니다.')
+      } else if (action === 'cancel_approval') {
+        setNotice('등록 요청이 취소되어 다시 수정할 수 있습니다.')
+      } else if (action === 'return_to_draft') {
+        setNotice('초안 상태로 되돌렸습니다.')
+      }
     } catch (e) {
-      setError(e instanceof Error ? e.message : '저장하지 못했습니다.')
+      setError(e instanceof Error ? e.message : '처리하지 못했습니다.')
     } finally {
       setBusy(false)
     }
@@ -361,14 +410,12 @@ export function InquiryDraft({
         onDirtyChange(false)
         setNotice(
           freshLocked
-            ? `서버 최신 상태(${INQUIRY_REPLY_STATE_LABELS[freshReply.state]}, v${freshReply.draftVersion})가 잠금 상태여서 최신 본문을 불러왔습니다.`
-            : `서버 최신 본문(v${freshReply.draftVersion})을 불러왔습니다.`,
+            ? `서버 최신 상태(${INQUIRY_REPLY_STATE_LABELS[freshReply.state]})를 불러왔습니다.`
+            : '서버 최신 본문을 불러왔습니다.',
         )
       } else {
         onDirtyChange(text.trim() !== serverText.trim())
-        setNotice(
-          `기준 버전을 서버 최신(v${freshReply.draftVersion})으로 갱신했습니다. 내 편집 본문을 확인한 뒤 임시 저장을 눌러주세요.`,
-        )
+        setNotice('기준 버전을 최신으로 맞췄습니다. 내용을 확인한 뒤 승인 또는 저장해 주세요.')
       }
       onStateSynced?.(freshReply.state, INQUIRY_REPLY_STATE_LABELS[freshReply.state])
     } catch (e) {
@@ -378,23 +425,27 @@ export function InquiryDraft({
     }
   }
 
-  async function copyCurrentBody() {
-    if (!text.trim()) return
-    await navigator.clipboard.writeText(text)
-    setNotice('답변 본문을 클립보드에 복사했습니다. 판매처 등록 시 직접 붙여넣어 확인하세요.')
-  }
-
   if (!data || !reply) {
-    return <p className="text-sm text-amber-800">{error || '근거와 초안을 불러오는 중...'}</p>
+    return <p className="text-sm text-gray-500">{error || '문의 상세와 초안을 불러오는 중...'}</p>
   }
 
   const hasPlaceholder = hasUnconfirmedPlaceholder(text)
+  const needsHumanReview =
+    !hardLocked && (Boolean(reply.needsHumanReview) || hasPlaceholder)
   const events = data.events ?? []
+  const inventoryRows = data.evidence.inventory ?? []
 
   return (
     <section className="space-y-3 rounded border p-3 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-semibold text-gray-950">답변 근거와 수기 답변·승인</h3>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <h3 className="font-semibold text-gray-950">최신 주문·배송·재고 및 답변 검수</h3>
+          {needsHumanReview && (
+            <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-900 ring-1 ring-amber-400">
+              확인 필요
+            </span>
+          )}
+        </div>
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <span
             className={`inline-flex rounded-full px-2 py-0.5 font-medium ring-1 ${stateBadgeTone(
@@ -404,117 +455,124 @@ export function InquiryDraft({
             {INQUIRY_REPLY_STATE_LABELS[reply.state]}
           </span>
           <span className="rounded bg-gray-100 px-2 py-0.5 text-gray-700">
-            출처: {authorTypeLabel(reply.authorType)}
-          </span>
-          <span className="rounded bg-gray-100 px-2 py-0.5 font-mono text-gray-700">
-            v{reply.draftVersion}
+            {authorTypeLabel(reply.authorType)}
           </span>
         </div>
       </div>
 
-      {/* Phase 1 External Dispatch Disabled Banner */}
-      <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs text-amber-900">
-        <strong>Phase 1 운영 안내:</strong> 외부 판매처 자동 등록 및 답변봇 발송은 현재{' '}
-        <strong>비활성</strong>입니다. 승인 시 사스 내부 불변 스냅샷으로 고정되며 실제 판매처 답변은 직접 등록·확인해야 합니다.
-      </div>
-
-      {/* PR #15 Evidence Summary */}
+      {/* Latest Order / Product / Delivery / Inventory Summary (NO past answers) */}
       <div className="space-y-1.5 rounded border border-gray-200 bg-gray-50/80 p-2.5 text-xs text-gray-700">
-        <div className="font-semibold text-gray-900">사스 답변 참고 근거</div>
+        <div className="font-semibold text-gray-900">최신 주문·배송·재고 요약</div>
         <p>
           주문:{' '}
           {data.evidence.orderId
-            ? `${data.evidence.orderStatus} (수집 ${formatDateTimeKo(data.evidence.collectedAt)}, 갱신 ${formatDateTimeKo(data.evidence.orderUpdatedAt)})`
+            ? `${data.evidence.orderStatus ?? '-'}${
+                data.evidence.order?.marketplaceStatus
+                  ? ` (${data.evidence.order.marketplaceStatus})`
+                  : ''
+              } · 갱신 ${formatDateTimeKo(data.evidence.orderUpdatedAt ?? data.evidence.collectedAt)}`
             : '연결된 주문 없음'}
         </p>
         <p>
-          수집 상품:{' '}
+          주문 상품:{' '}
           {data.evidence.items.length
             ? data.evidence.items
-                .map((item) => `${item.name} ${item.option ?? ''} ${item.quantity}개`)
+                .map((item) => {
+                  const name = item.lockedProductName ?? item.name
+                  const option = item.lockedOptionName ?? item.option
+                  const qty = item.lockedQuantity ?? item.quantity
+                  return `${name}${option ? ` (${option})` : ''} ${qty}개${item.sku ? ` [${item.sku}]` : ''}`
+                })
                 .join(', ')
-            : '확인 불가'}
+            : '연결된 주문 상품 없음'}
         </p>
+        {data.evidence.masterProducts.length > 0 && (
+          <p>
+            상품 정보:{' '}
+            {data.evidence.masterProducts
+              .map(
+                (p) =>
+                  `${p.sku} ${p.name}${p.purchasingStatus ? ` (${p.purchasingStatus})` : ''}${
+                    p.description ? ` - ${p.description}` : ''
+                  }`,
+              )
+              .join(' / ')}
+          </p>
+        )}
         <p>
-          품목 마스터 (주문 SKU 일치 후보):{' '}
-          {data.evidence.masterProducts.length
-            ? data.evidence.masterProducts
-                .map(
-                  (p) =>
-                    `${p.sku} ${p.name}${p.description ? `: ${p.description}` : ''} (갱신 ${formatDateTimeKo(p.updatedAt)})`,
-                )
-                .join(' / ')
-            : '일치 항목 없음'}
-        </p>
-        <p>
-          배송 기록:{' '}
+          배송 정보:{' '}
           {data.evidence.delivery.length
             ? data.evidence.delivery
                 .map(
                   (d) =>
-                    `${d.carrier} ${d.tracking} (출고 ${formatDateTimeKo(d.shippedAt)}, 갱신 ${formatDateTimeKo(d.updatedAt)})`,
+                    `${d.carrier} ${d.tracking}${d.shippedAt ? ` (출고 ${formatDateTimeKo(d.shippedAt)})` : ''}`,
                 )
                 .join(', ')
-            : '사스에 기록 없음'}
+            : '등록된 송장 없음'}
         </p>
         <p>
-          같은 주문의 답변 이력:{' '}
-          {data.evidence.history.length
-            ? data.evidence.history
+          재고 현황:{' '}
+          {inventoryRows.length
+            ? inventoryRows
                 .map(
-                  (h) =>
-                    `${h.marketplaceId} ${formatDateTimeKo(h.answeredAt)} 문의: ${h.question}`,
+                  (inv) =>
+                    `${inv.sku}${inv.warehouseZone ? `(${inv.warehouseZone})` : ''}: 가용 ${inv.availableStock}개 / 총 ${inv.totalStock}개`,
                 )
-                .join(' / ')
-            : '확인된 기록 없음'}
-        </p>
-        <p className="text-amber-800">
-          과거 답변 본문은 저장 여부를 확인할 수 없어 표시하지 않습니다. 위 정보는 사스 기록이며 판매처 실시간 상품·배송 상태는 직접 확인하세요.
+                .join(' · ')
+            : '조회된 재고 정보 없음'}
         </p>
       </div>
 
-      {/* State-specific Alerts (Hold / Failure / Completed / Bot Draft / Approval Snapshot) */}
+      {/* Human Review Callout */}
+      {needsHumanReview && (
+        <div
+          role="status"
+          className="rounded border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs text-amber-950"
+        >
+          <strong>[확인 필요]</strong>{' '}
+          {reply.reviewReason || '답변 본문의 확인 필요 항목을 검토·수정한 뒤 승인해 주세요.'}
+        </div>
+      )}
+
+      {/* State Alerts */}
       {reply.state === 'held' && (
         <div className="rounded border border-orange-200 bg-orange-50 px-2.5 py-2 text-xs text-orange-900">
-          <strong>보류 상태:</strong> {reply.holdReason || '기록된 보류 사유 없음'}
+          <strong>보류됨:</strong> {reply.holdReason || '보류 사유 없음'}
         </div>
       )}
 
       {reply.state === 'failed' && (
-        <div className="rounded border border-rose-200 bg-rose-50 px-2.5 py-2 text-xs text-rose-900">
-          <strong>등록 실패 기록:</strong>{' '}
-          {[reply.lastErrorCode, reply.lastErrorSummary].filter(Boolean).join(' — ')
-            || '상세 오류 코드 없음'}
-        </div>
-      )}
-
-      {reply.authorType === 'bot' && !editorReadOnly && (
-        <div className="rounded border border-sky-200 bg-sky-50 px-2.5 py-2 text-xs text-sky-900">
-          봇이 생성한 초안이 불러와졌습니다. 내용을 직접 검토·수정한 뒤 임시 저장하면 수기 검토 초안으로 갱신됩니다.
+        <div
+          role="alert"
+          className="rounded border border-rose-300 bg-rose-50 px-2.5 py-2 text-xs text-rose-950"
+        >
+          <strong>몰 등록 실패:</strong>{' '}
+          {formatInquiryFailureMessage(reply.lastErrorCode, reply.lastErrorSummary)}
+          <div className="mt-1 text-[11px] text-rose-800">
+            답변을 수정한 뒤 <strong>승인(몰 등록 요청)</strong>을 다시 누르거나 <strong>보류</strong>할 수 있습니다.
+          </div>
         </div>
       )}
 
       {reply.state === 'approved' && !hardLocked && (
         <div className="rounded border border-indigo-200 bg-indigo-50 px-2.5 py-2 text-xs text-indigo-900">
-          <strong>승인 불변 스냅샷 고정됨</strong> (승인 시각: {formatDateTimeKo(reply.approvedAt)}, 버전 v
-          {reply.approvedVersion ?? reply.draftVersion}). 내용을 수정하려면 먼저{' '}
-          <strong>승인 취소</strong> 또는 <strong>반려(초안 복귀)</strong>를 눌러 새 버전으로 전환하세요.
+          <strong>등록대기:</strong> 승인 완료 ({formatDateTimeKo(reply.approvedAt)}). 쇼핑몰 담당봇이 순차적으로 답변을 등록합니다.
         </div>
       )}
 
       {reply.state === 'processing' && (
         <div className="rounded border border-blue-200 bg-blue-50 px-2.5 py-2 text-xs text-blue-900">
-          <strong>처리중 잠금:</strong> 답변 등록 처리 중인 문의는 본문 수정 및 승인 취소가 잠겨 있습니다(읽기 전용).
+          <strong>처리중:</strong> 담당봇이 쇼핑몰에 답변을 등록하고 있습니다. 완료될 때까지 수정할 수 없습니다.
         </div>
       )}
 
       {(reply.state === 'completed' || Boolean(data.answeredAt)) && (
         <div className="rounded border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs text-emerald-900">
-          <strong>완료된 문의 (읽기 전용):</strong>{' '}
+          <strong>등록완료:</strong>{' '}
           {reply.completionSource === 'bot'
-            ? '몰 답변 등록 완료'
-            : '외부 판매처 답변 시각(answered_at) 확인 완료'}{' '}
-          ({formatDateTimeKo(reply.completedAt ?? data.answeredAt)})
+            ? '쇼핑몰 답변 등록이 완료되었습니다.'
+            : '판매처 답변 완료가 확인되었습니다.'}{' '}
+          ({formatDateTimeKo(reply.externalAnsweredAt ?? reply.completedAt ?? data.answeredAt)})
         </div>
       )}
 
@@ -525,13 +583,9 @@ export function InquiryDraft({
           className="space-y-2 rounded border border-red-300 bg-red-50 p-3 text-xs text-red-950"
         >
           <div className="font-semibold">
-            버전 충돌 감지 (내 편집 기준 v{conflict.expectedVersion ?? 0} → 서버 최신 v
-            {conflict.currentVersion}, 상태:{' '}
+            다른 작업과 수정 충돌이 발생했습니다 (최신 상태:{' '}
             {INQUIRY_REPLY_STATE_LABELS[conflict.serverState] ?? conflict.serverState})
           </div>
-          <p>
-            다른 담당자 또는 수집 동기화로 서버 상태가 변경되었습니다. 아래 서버 최신 본문과 현재 작성 중인 본문을 비교한 뒤 선택해 주세요.
-          </p>
           <div className="rounded border border-red-200 bg-white p-2">
             <div className="mb-1 font-medium text-gray-700">
               서버 최신 본문 ({formatDateTimeKo(conflict.serverUpdatedAt)})
@@ -558,137 +612,84 @@ export function InquiryDraft({
                   onClick={() => refreshFromServer(false)}
                   className="rounded bg-red-700 px-2.5 py-1 font-medium text-white hover:bg-red-800 disabled:opacity-50"
                 >
-                  내 편집본 유지하고 v{conflict.currentVersion} 기준으로 갱신
+                  내 편집본 유지하고 최신 기준으로 맞추기
                 </button>
               )}
           </div>
         </div>
       )}
 
-      {/* Meta Status Line */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600">
-        <span>
-          내부 상태: <strong>{INQUIRY_REPLY_STATE_LABELS[reply.state]}</strong>
-          {reply.draftUpdatedAt ? ` · 최근 저장 ${formatDateTimeKo(reply.draftUpdatedAt)}` : ''}
-          {dirty ? ' · (저장되지 않은 수정 있음)' : ''}
-        </span>
-        {!editorReadOnly && (
-          <button
-            type="button"
-            className="rounded border bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
-            disabled={busy || editorReadOnly}
-            onClick={() => {
-              if (
-                text
-                && !window.confirm(
-                  '현재 편집 내용을 확인 필요 항목이 포함된 기본 초안으로 교체하시겠습니까?',
-                )
-              ) {
-                return
-              }
-              const product = data.evidence.items[0]?.name
-              const generated = `안녕하세요. 문의해 주셔서 감사합니다.\n${
-                product ? `문의하신 ${product} 관련 내용을 확인하고 있습니다.\n` : ''
-              }[확인 필요: 문의에 대한 답변을 작성해 주세요]\n감사합니다.`
-              setText(generated)
-              onDirtyChange(generated.trim() !== baselineText.trim())
-            }}
-          >
-            확인 항목이 포함된 초안 만들기
-          </button>
-        )}
+      {/* Draft Editor */}
+      <div className="space-y-1">
+        <div className="flex items-center justify-between text-xs text-gray-600">
+          <label htmlFor={`inquiry-draft-${id}`} className="font-medium text-gray-800">
+            답변 초안
+          </label>
+          <span>
+            {reply.draftUpdatedAt ? `최근 수정 ${formatDateTimeKo(reply.draftUpdatedAt)}` : ''}
+            {dirty ? ' · 수정 중' : ''}
+          </span>
+        </div>
+        <textarea
+          id={`inquiry-draft-${id}`}
+          aria-label="문의 답변 초안"
+          value={text}
+          readOnly={editorReadOnly}
+          onChange={(e) => {
+            if (editorReadOnly) return
+            const nextValue = e.target.value
+            setText(nextValue)
+            onDirtyChange(nextValue.trim() !== baselineText.trim())
+          }}
+          rows={7}
+          className={`w-full rounded border p-2 text-sm ${
+            editorReadOnly
+              ? 'bg-gray-50 text-gray-700'
+              : needsHumanReview
+                ? 'border-amber-300 bg-white text-gray-900'
+                : 'bg-white text-gray-900'
+          }`}
+          placeholder={
+            hardLocked
+              ? '답변 등록이 진행 중이거나 완료된 문의입니다.'
+              : '답변 초안을 확인·수정한 뒤 승인(몰 등록 요청)을 눌러주세요.'
+          }
+        />
       </div>
 
-      {/* Answer Editor / Read-Only Body */}
-      <textarea
-        aria-label="문의 답변 초안"
-        value={text}
-        readOnly={editorReadOnly}
-        onChange={(e) => {
-          if (editorReadOnly) return
-          const nextValue = e.target.value
-          setText(nextValue)
-          onDirtyChange(nextValue.trim() !== baselineText.trim())
-        }}
-        rows={7}
-        className={`w-full rounded border p-2 text-sm ${
-          editorReadOnly ? 'bg-gray-50 text-gray-700' : 'bg-white text-gray-900'
-        }`}
-        placeholder={
-          hardLocked
-            ? '외부 판매처 답변 완료 또는 처리중 잠금 상태입니다 (사스 저장 답변 본문 없음).'
-            : '문의 원문과 사스 근거를 확인한 뒤 답변을 작성하세요.'
-        }
-      />
-
-      {/* Optional Reason Input for Hold / Return to Draft */}
+      {/* Compact Optional Hold Reason */}
       {canEdit && !hardLocked && (
-        <div className="space-y-1">
-          <label htmlFor={`inquiry-reason-${id}`} className="block text-xs font-medium text-gray-600">
-            보류 / 반려 사유 메모 (선택)
-          </label>
-          <input
-            id={`inquiry-reason-${id}`}
-            type="text"
-            value={reasonNote}
-            onChange={(e) => setReasonNote(e.target.value)}
-            maxLength={1000}
-            placeholder="보류 또는 반려(초안 복귀) 시 참고 사유를 남길 수 있습니다."
-            className="h-8 w-full rounded border bg-white px-2 text-xs text-gray-900"
-          />
-        </div>
+        <input
+          id={`inquiry-reason-${id}`}
+          aria-label="보류 사유 메모"
+          type="text"
+          value={reasonNote}
+          onChange={(e) => setReasonNote(e.target.value)}
+          maxLength={1000}
+          placeholder="보류 사유 메모 (선택)"
+          className="h-8 w-full rounded border bg-white px-2 text-xs text-gray-900"
+        />
       )}
 
-      {/* Action Buttons */}
+      {/* Simplified Core Actions */}
       <div className="flex flex-wrap items-center gap-2">
         {canEdit && !hardLocked && !approvalLocked && (
           <>
             <button
               type="button"
-              className="rounded bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-800 disabled:opacity-50"
-              disabled={busy || !text.trim()}
-              onClick={() => submit('save')}
-            >
-              임시 저장
-            </button>
-            <button
-              type="button"
-              className="rounded bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-              disabled={
-                busy
-                || dirty
-                || reply.state !== 'drafted'
-                || !text.trim()
-                || hasPlaceholder
-              }
+              className="rounded bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              disabled={busy || !text.trim() || hasPlaceholder}
               title={
-                dirty
-                  ? '수정한 내용을 먼저 임시 저장해 주세요.'
-                  : hasPlaceholder
-                    ? '[확인 필요] 항목을 모두 작성한 뒤 승인할 수 있습니다.'
-                    : reply.state !== 'drafted'
-                      ? '초안을 임시 저장한 뒤 승인할 수 있습니다.'
-                      : undefined
+                hasPlaceholder
+                  ? '[확인 필요] 항목을 모두 수정한 뒤 승인할 수 있습니다.'
+                  : !text.trim()
+                    ? '답변 내용을 입력해주세요.'
+                    : undefined
               }
               onClick={() => submit('approve')}
             >
-              승인 / 등록 요청
+              승인(몰 등록 요청)
             </button>
-            {(reply.state === 'held' || reply.state === 'failed') && reply.draftText && (
-              <button
-                type="button"
-                className="rounded border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
-                disabled={busy || dirty}
-                title={
-                  dirty
-                    ? '본문을 수정한 경우 임시 저장을 눌러 초안 상태로 전환해 주세요.'
-                    : undefined
-                }
-                onClick={() => submit('return_to_draft')}
-              >
-                초안 복귀
-              </button>
-            )}
             {reply.state !== 'held' && (
               <button
                 type="button"
@@ -699,6 +700,14 @@ export function InquiryDraft({
                 보류
               </button>
             )}
+            <button
+              type="button"
+              className="ml-auto rounded border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50"
+              disabled={busy || !text.trim() || (!dirty && reply.state === 'drafted')}
+              onClick={() => submit('save')}
+            >
+              임시 저장
+            </button>
           </>
         )}
 
@@ -710,15 +719,7 @@ export function InquiryDraft({
               disabled={busy}
               onClick={() => submit('cancel_approval')}
             >
-              승인 취소 (수정 전환)
-            </button>
-            <button
-              type="button"
-              className="rounded border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-900 hover:bg-rose-100 disabled:opacity-50"
-              disabled={busy}
-              onClick={() => submit('return_to_draft')}
-            >
-              반려 (초안 복귀)
+              승인 취소
             </button>
             <button
               type="button"
@@ -726,37 +727,23 @@ export function InquiryDraft({
               disabled={busy}
               onClick={() => submit('hold')}
             >
-              보류 전환
+              보류
             </button>
           </>
-        )}
-
-        {text.trim() && (
-          <button
-            type="button"
-            className="rounded border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-50"
-            onClick={copyCurrentBody}
-          >
-            본문 복사
-          </button>
         )}
       </div>
 
       {!canEdit && (
         <p className="text-xs text-gray-500">
-          조회 전용 계정입니다. 답변 저장·승인·보류 전환은 수정 권한이 필요합니다.
+          조회 전용 계정입니다. 승인·보류 처리는 수정 권한이 필요합니다.
         </p>
       )}
 
       {hasPlaceholder && !editorReadOnly && (
         <p className="text-xs text-amber-800">
-          본문에 <code>[확인 필요: ...]</code> 표시가 남아 있어 임시 저장만 가능하며 승인은 제한됩니다.
+          본문에 <code>[확인 필요]</code> 문구가 남아 있어 수정 후 승인할 수 있습니다.
         </p>
       )}
-
-      <p className="text-xs text-amber-800">
-        담당봇 전달: {inquiryPhase1HandoffStatus(reply.state, dirty, Boolean(data.answeredAt))}
-      </p>
 
       {notice && <p className="text-xs font-medium text-emerald-700">{notice}</p>}
 
@@ -766,25 +753,24 @@ export function InquiryDraft({
         </p>
       )}
 
-      {/* Append-only Event History */}
+      {/* Collapsible Event History */}
       {events.length > 0 && (
         <details className="rounded border border-gray-200 bg-gray-50/70 text-xs">
           <summary className="cursor-pointer px-2.5 py-1.5 font-medium text-gray-700">
-            답변 상태 변경 이력 ({events.length}건)
+            처리 이력 ({events.length}건)
           </summary>
           <ul className="divide-y divide-gray-200 border-t border-gray-200 px-2.5 py-1">
             {events.map((ev) => (
               <li key={ev.id} className="py-1.5 text-gray-600">
                 <div className="flex flex-wrap items-center justify-between gap-1">
                   <span className="font-medium text-gray-900">
-                    {EVENT_TYPE_LABELS[ev.eventType] ?? ev.eventType} (v{ev.draftVersion})
-                    {ev.snapshotRevision ? ` · rev:${ev.snapshotRevision.slice(0, 8)}` : ''}
+                    {EVENT_TYPE_LABELS[ev.eventType] ?? ev.eventType}
                   </span>
                   <span className="text-[11px] text-gray-400">
                     {formatDateTimeKo(ev.createdAt)}
                   </span>
                 </div>
-                {ev.note && <div className="mt-0.5 text-gray-700">사유: {ev.note}</div>}
+                {ev.note && <div className="mt-0.5 text-gray-700">{ev.note}</div>}
               </li>
             ))}
           </ul>

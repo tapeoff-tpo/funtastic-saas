@@ -63,8 +63,8 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-describe('/cs/inquiries page top guidance banner & preserved integration', () => {
-  it('renders a concise single-line inquiry review flow banner without past-answer or unimplemented disclaimers while preserving PR 16 + main panels', async () => {
+describe('/cs/inquiries page top cleanup & preserved panels', () => {
+  it('removes the top guidance banner completely and preserves collection/registration panels and workbench', async () => {
     mocks.getCurrentUser.mockResolvedValue({
       id: '00000000-0000-4000-8000-000000000010',
       mustChangePassword: false,
@@ -107,13 +107,14 @@ describe('/cs/inquiries page top guidance banner & preserved integration', () =>
       summary: {
         rows: [],
         totals: {
+          unanswered: 1,
+          queued_processing: 0,
+          completed: 0,
+          failed_held: 0,
           pending: 1,
-          in_progress: 0,
           drafted: 0,
           approved: 0,
           processing: 0,
-          completed: 0,
-          failed_held: 0,
           failed: 0,
           held: 0,
           total: 1,
@@ -121,7 +122,7 @@ describe('/cs/inquiries page top guidance banner & preserved integration', () =>
       },
       total: 1,
       marketplaces: [{ value: 'ohouse', label: '오늘의집' }],
-      normalizedReplyStatus: 'pending',
+      normalizedReplyStatus: 'unanswered',
     })
     mocks.getInquiryDetail.mockResolvedValue(
       new Response(
@@ -135,6 +136,9 @@ describe('/cs/inquiries page top guidance banner & preserved integration', () =>
             draftVersion: 0,
             authorType: 'manual',
             authorId: null,
+            botDraftBy: null,
+            needsHumanReview: false,
+            reviewReason: null,
             draftUpdatedAt: null,
             approvedText: null,
             approvedVersion: null,
@@ -144,10 +148,12 @@ describe('/cs/inquiries page top guidance banner & preserved integration', () =>
             holdReason: null,
             completionSource: null,
             completedAt: null,
+            externalAnsweredAt: null,
+            marketplaceReceiptId: null,
+            workerId: null,
             claimed: false,
             lastErrorCode: null,
             lastErrorSummary: null,
-            botDispatchEnabled: false,
           },
           events: [],
           evidence: {
@@ -156,10 +162,11 @@ describe('/cs/inquiries page top guidance banner & preserved integration', () =>
             collectedAt: null,
             orderUpdatedAt: null,
             marketplaceOrderId: null,
+            order: null,
             items: [],
             masterProducts: [],
             delivery: [],
-            history: [],
+            inventory: [],
           },
         }),
         { status: 200 },
@@ -167,25 +174,21 @@ describe('/cs/inquiries page top guidance banner & preserved integration', () =>
     )
 
     const element = await CsInquiriesPage({
-      searchParams: Promise.resolve({ replyStatus: 'pending' }),
+      searchParams: Promise.resolve({ replyStatus: 'unanswered' }),
     })
     const { container } = render(element)
 
-    const expectedBanner =
-      '문의 수집 → 문의 및 상품·주문·배송 확인 → 답변 초안 작성 → 답변 검수(승인·보류) → 해당 몰 등록'
-    expect(screen.getByText(expectedBanner)).toBeInTheDocument()
-
     const fullText = container.textContent ?? ''
+    expect(fullText).not.toContain('문의 수집 →')
     expect(fullText).not.toContain('과거 답변')
     expect(fullText).not.toContain('미구현')
     expect(fullText).not.toContain('비활성')
     expect(fullText).not.toContain('Phase 1')
 
-    // Preserved main + PR 16 panels
     expect(screen.getByText('API 문의 수집')).toBeInTheDocument()
     expect(screen.getByText('RPA 문의 수집')).toBeInTheDocument()
     expect(screen.getByText('manual-registration-panel')).toBeInTheDocument()
     expect(screen.getByText('문의 JSON / CSV 일괄 안전 등록')).toBeInTheDocument()
-    expect(screen.getByTestId('cs-workbench')).toHaveTextContent('문의:pending:inq-1')
+    expect(screen.getByTestId('cs-workbench')).toHaveTextContent('문의:unanswered:inq-1')
   })
 })

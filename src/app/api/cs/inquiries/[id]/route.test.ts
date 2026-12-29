@@ -70,10 +70,16 @@ beforeAll(async () => {
   await pg.exec(`
     CREATE TABLE orders (
       id uuid PRIMARY KEY,
+      internal_no varchar(8),
       user_id uuid NOT NULL,
       marketplace_id varchar(50) NOT NULL,
       marketplace_order_id varchar(255),
       status text,
+      marketplace_status varchar(100),
+      buyer_name varchar(200),
+      recipient_name varchar(200),
+      delivery_message varchar(500),
+      ordered_at timestamptz,
       collected_at timestamptz,
       updated_at timestamptz
     );
@@ -83,7 +89,11 @@ beforeAll(async () => {
       product_name text NOT NULL,
       option_text text,
       quantity integer NOT NULL,
-      sku varchar(100)
+      sku varchar(100),
+      locked_sku varchar(100),
+      locked_product_name text,
+      locked_option_name text,
+      locked_quantity integer
     );
     CREATE TABLE products (
       id uuid PRIMARY KEY,
@@ -91,6 +101,10 @@ beforeAll(async () => {
       internal_sku varchar(100) NOT NULL,
       name text NOT NULL,
       description text,
+      status text,
+      purchasing_status varchar(50),
+      purchasing_status_note text,
+      warehouse_location varchar(200),
       updated_at timestamptz NOT NULL DEFAULT now()
     );
     CREATE TABLE shipments (
@@ -100,6 +114,20 @@ beforeAll(async () => {
       carrier_name text NOT NULL,
       tracking_number text NOT NULL,
       shipped_at timestamptz,
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE TABLE inventory (
+      id uuid PRIMARY KEY,
+      user_id uuid NOT NULL,
+      sku varchar(100) NOT NULL,
+      product_name text NOT NULL,
+      warehouse_zone varchar(100),
+      sector_code varchar(100),
+      option_name varchar(200),
+      total_stock integer NOT NULL DEFAULT 0,
+      reserved_stock integer NOT NULL DEFAULT 0,
+      available_stock integer NOT NULL DEFAULT 0,
+      defective_stock integer NOT NULL DEFAULT 0,
       updated_at timestamptz NOT NULL DEFAULT now()
     );
   `)
@@ -120,7 +148,7 @@ beforeEach(async () => {
   state.workspace = WORKSPACE_A
   state.canAccess = true
   state.canEdit = true
-  await pg.exec('TRUNCATE inquiry_reply_events, inquiry_reply_jobs, inquiries, shipments, products, order_items, orders CASCADE')
+  await pg.exec('TRUNCATE inquiry_reply_events, inquiry_reply_jobs, inquiries, inventory, shipments, products, order_items, orders CASCADE')
   await db.insert(inquiries).values({
     id: INQUIRY_ID,
     userId: WORKSPACE_A,
@@ -169,7 +197,51 @@ describe('/api/cs/inquiries/[id] Phase 1 reply workflow & CAS safety', () => {
     expect((await POST(postReq({ action: 'dispatch_to_mall', text: '답변', draftVersion: 0 }), { params })).status).toBe(400)
   })
 
-  it('supports manual draft save, immutable approval snapshot, pre-claim cancel, re-edit, and re-approval while preserving original inquiry and revision history', async () => {
+  it('returns latest order, product, delivery, and inventory evidence while completely excluding past answers', async () => {
+    const ORDER_ID = '00000000-0000-4000-8000-000000000301'
+    await pg.exec(`
+      INSERT INTO orders (id, internal_no, user_id, marketplace_id, marketplace_order_id, status, marketplace_status, buyer_name, recipient_name, ordered_at, collected_at, updated_at)
+      VALUES ('${ORDER_ID}', '88001', '${WORKSPACE_A}', 'ohouse', 'ORD-SYNTH-001', 'preparing', '배송준비중', '가명구매자', '가명수령인', now(), now(), now());
+      INSERT INTO order_items (id, order_id, product_name, option_text, quantity, sku)
+      VALUES ('00000000-0000-4000-8000-000000000302', '${ORDER_ID}', '원목 선반', '내추럴', 2, 'SKU-301');
+      INSERT INTO products (id, user_id, internal_sku, name, description, status, purchasing_status, warehouse_location)
+      VALUES ('00000000-0000-4000-8000-000000000303', '${WORKSPACE_A}', 'SKU-301', '원목 선반 내추럴', '국내출고 상품', 'active', 'active', '1창고');
+      INSERT INTO shipments (id, order_id, user_id, carrier_name, tracking_number, shipped_at)
+      VALUES ('00000000-0000-4000-8000-000000000304', '${ORDER_ID}', '${WORKSPACE_A}', 'CJ대한통운', '999888777', now());
+      INSERT INTO inventory (id, user_id, sku, product_name, warehouse_zone, sector_code, total_stock, reserved_stock, available_stock, defective_stock)
+      VALUES ('00000000-0000-4000-8000-000000000305', '${WORKSPACE_A}', 'SKU-301', '원목 선반 내추럴', '1창고', 'B-02', 30, 4, 26, 0);
+    `)
+    await db.update(inquiries).set({ orderId: ORDER_ID }).where(eq(inquiries.id, INQUIRY_ID))
+    // Insert a past answered inquiry on the SAME order — must NOT be included in evidence!
+    await db.insert(inquiries).values({
+      id: '00000000-0000-4000-8000-000000000199',
+      userId: WORKSPACE_A,
+      marketplaceId: 'ohouse',
+      marketplaceInquiryId: 'INQ-PAST-001',
+      marketplaceOrderId: 'ORD-SYNTH-001',
+      orderId: ORDER_ID,
+      inquiryType: 'product',
+      question: '과거에 했던 질문입니다',
+      answeredAt: new Date('2026-12-20T00:00:00Z'),
+      requestedAt: new Date('2026-12-19T00:00:00Z'),
+      rawData: { answer: '과거 답변 본문은 절대 노출되면 안됨' },
+    })
+
+    const res = await GET(getReq(), { params })
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.reply.botDispatchEnabled).toBeUndefined()
+    expect(json.evidence.history).toBeUndefined()
+    expect(json.evidence.order.internalNo).toBe('88001')
+    expect(json.evidence.items[0]).toMatchObject({ name: '원목 선반', sku: 'SKU-301', quantity: 2 })
+    expect(json.evidence.masterProducts[0]).toMatchObject({ sku: 'SKU-301', name: '원목 선반 내추럴' })
+    expect(json.evidence.delivery[0]).toMatchObject({ carrier: 'CJ대한통운', tracking: '999888777' })
+    expect(json.evidence.inventory[0]).toMatchObject({ sku: 'SKU-301', warehouseZone: '1창고', availableStock: 26, totalStock: 30 })
+    expect(JSON.stringify(json)).not.toContain('과거에 했던 질문')
+    expect(JSON.stringify(json)).not.toContain('과거 답변 본문')
+  })
+
+  it('supports direct approve after editing without separate save, immutable approval snapshot, pre-claim cancel, and failed re-approval', async () => {
     // 1. Save draft (v0 -> v1)
     const save1 = await POST(
       postReq({ action: 'save', text: '안녕하세요. 내일 입고 예정입니다.', draftVersion: 0 }),
@@ -183,20 +255,11 @@ describe('/api/cs/inquiries/[id] Phase 1 reply workflow & CAS safety', () => {
       draftVersion: 1,
       authorType: 'manual',
       approvedText: null,
-      botDispatchEnabled: false,
     })
 
-    // 2. Attempting to approve unsaved edited text fails with 409 UNSAVED_DRAFT_MISMATCH
-    const mismatchApprove = await POST(
-      postReq({ action: 'approve', text: '저장 안 한 변경 본문', draftVersion: 1 }),
-      { params },
-    )
-    expect(mismatchApprove.status).toBe(409)
-    expect((await mismatchApprove.json()).code).toBe('UNSAVED_DRAFT_MISMATCH')
-
-    // 3. Approve exact saved text (v1 -> v2)
+    // 2. Direct approve with edited text (no separate save needed!) (v1 -> v2)
     const approve1 = await POST(
-      postReq({ action: 'approve', text: '안녕하세요. 내일 입고 예정입니다.', draftVersion: 1 }),
+      postReq({ action: 'approve', text: '안녕하세요. 내일 오전 입고 및 출고 예정입니다.', draftVersion: 1 }),
       { params },
     )
     expect(approve1.status).toBe(200)
@@ -205,13 +268,13 @@ describe('/api/cs/inquiries/[id] Phase 1 reply workflow & CAS safety', () => {
     expect(firstRevision).toBeTruthy()
     expect(approve1Json.reply).toMatchObject({
       state: 'approved',
+      draftText: '안녕하세요. 내일 오전 입고 및 출고 예정입니다.',
       draftVersion: 2,
-      approvedText: '안녕하세요. 내일 입고 예정입니다.',
+      approvedText: '안녕하세요. 내일 오전 입고 및 출고 예정입니다.',
       approvedVersion: 2,
-      botDispatchEnabled: false,
     })
 
-    // 4. Direct save while approved is blocked (immutable snapshot lock)
+    // 3. Direct save while approved is blocked (immutable snapshot lock)
     const blockedSave = await POST(
       postReq({ action: 'save', text: '승인 중 무단 덮어쓰기', draftVersion: 2 }),
       { params },
@@ -219,7 +282,7 @@ describe('/api/cs/inquiries/[id] Phase 1 reply workflow & CAS safety', () => {
     expect(blockedSave.status).toBe(409)
     expect((await blockedSave.json()).code).toBe('APPROVAL_LOCKED')
 
-    // 5. Cancel approval before claim (v2 -> v3), edit & save (v3 -> v4), re-approve (v4 -> v5)
+    // 4. Cancel approval before claim (v2 -> v3), then direct edit & re-approve (v3 -> v4)
     const cancelRes = await POST(
       postReq({ action: 'cancel_approval', reason: '입고일 하루 연기 확인', draftVersion: 2 }),
       { params },
@@ -233,27 +296,41 @@ describe('/api/cs/inquiries/[id] Phase 1 reply workflow & CAS safety', () => {
     })
 
     state.user = { id: ACTOR_B }
-    const save2 = await POST(
-      postReq({ action: 'save', text: '안녕하세요. 모레 입고 예정으로 확인되었습니다.', draftVersion: 3 }),
-      { params },
-    )
-    expect(save2.status).toBe(200)
-    expect((await save2.json()).reply).toMatchObject({
-      state: 'drafted',
-      draftVersion: 4,
-      authorId: ACTOR_B,
-    })
-
     const approve2 = await POST(
-      postReq({ action: 'approve', text: '안녕하세요. 모레 입고 예정으로 확인되었습니다.', draftVersion: 4 }),
+      postReq({ action: 'approve', text: '안녕하세요. 모레 입고 예정으로 확인되었습니다.', draftVersion: 3 }),
       { params },
     )
     expect(approve2.status).toBe(200)
     const approve2Json = await approve2.json()
-    expect(approve2Json.reply.draftVersion).toBe(5)
+    expect(approve2Json.reply.draftVersion).toBe(4)
     expect(approve2Json.reply.approvedRevision).not.toBe(firstRevision)
 
-    // 6. Verify both immutable approval snapshots are preserved in append-only events,
+    // 5. Simulate failed dispatch -> staff edits and directly re-approves (v4 -> v5)
+    await db
+      .update(inquiryReplyJobs)
+      .set({
+        state: 'failed',
+        claimId: null,
+        lastErrorCode: 'TIMEOUT',
+        lastErrorSummary: '판매처 응답 시간 초과',
+      })
+      .where(eq(inquiryReplyJobs.inquiryId, INQUIRY_ID))
+
+    const reapproveAfterFail = await POST(
+      postReq({ action: 'approve', text: '안녕하세요. 모레 입고 예정으로 재안내드립니다.', draftVersion: 4 }),
+      { params },
+    )
+    expect(reapproveAfterFail.status).toBe(200)
+    const reapproveJson = await reapproveAfterFail.json()
+    expect(reapproveJson.reply).toMatchObject({
+      state: 'approved',
+      draftVersion: 5,
+      approvedText: '안녕하세요. 모레 입고 예정으로 재안내드립니다.',
+      lastErrorCode: null,
+      lastErrorSummary: null,
+    })
+
+    // 6. Verify immutable approval snapshots are preserved in append-only events,
     // and original inquiry question/answered_at are completely untouched!
     const allEvents = await db
       .select()
@@ -264,14 +341,14 @@ describe('/api/cs/inquiries/[id] Phase 1 reply workflow & CAS safety', () => {
       'draft_saved',
       'approved',
       'approval_cancelled',
-      'draft_saved',
+      'approved',
       'approved',
     ])
     const approvedEvents = allEvents.filter((e) => e.eventType === 'approved')
-    expect(approvedEvents).toHaveLength(2)
-    expect(approvedEvents[0].approvedBodySnapshot).toBe('안녕하세요. 내일 입고 예정입니다.')
+    expect(approvedEvents).toHaveLength(3)
+    expect(approvedEvents[0].approvedBodySnapshot).toBe('안녕하세요. 내일 오전 입고 및 출고 예정입니다.')
     expect(approvedEvents[0].snapshotRevision).toBe(firstRevision)
-    expect(approvedEvents[1].approvedBodySnapshot).toBe('안녕하세요. 모레 입고 예정으로 확인되었습니다.')
+    expect(approvedEvents[2].approvedBodySnapshot).toBe('안녕하세요. 모레 입고 예정으로 재안내드립니다.')
 
     const [inquiryRow] = await db.select().from(inquiries).where(eq(inquiries.id, INQUIRY_ID))
     expect(inquiryRow.question).toBe('가명 테스트 문의 원문: 재입고 일정이 언제인가요?')

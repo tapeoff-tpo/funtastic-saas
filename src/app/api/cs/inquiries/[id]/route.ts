@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { and, desc, eq, inArray, isNotNull, isNull, ne, notInArray, sql } from 'drizzle-orm'
+import { and, desc, eq, isNull, notInArray, sql } from 'drizzle-orm'
 import { createClient } from '@/lib/auth/server'
 import { assertMenuAccess, assertMenuEdit } from '@/lib/auth/menu-access'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import {
+  extractUnconfirmedPlaceholderReason,
   hasUnconfirmedPlaceholder,
   INQUIRY_REPLY_STATES,
   isUndefinedInquiryReplyTableError,
@@ -11,15 +12,12 @@ import {
   type InquiryCompletionSource,
   type InquiryReplyState,
 } from '@/lib/cs/inquiry-reply'
+import { loadLatestInquiryEvidence } from '@/lib/cs/inquiry-evidence'
 import { db } from '@/lib/db'
 import {
   inquiries,
   inquiryReplyEvents,
   inquiryReplyJobs,
-  orderItems,
-  orders,
-  products,
-  shipments,
 } from '@/lib/db/schema'
 
 type LegacyDraftPayload = {
@@ -32,6 +30,9 @@ type LegacyDraftPayload = {
 
 type BotDraftPayload = {
   text?: string
+  botId?: string
+  needsHumanReview?: boolean
+  reviewReason?: string | null
   updatedAt?: string
 }
 
@@ -41,6 +42,9 @@ export interface SerializedReplySnapshot {
   draftVersion: number
   authorType: InquiryAuthorType
   authorId: string | null
+  botDraftBy: string | null
+  needsHumanReview: boolean
+  reviewReason: string | null
   draftUpdatedAt: string | null
   approvedText: string | null
   approvedVersion: number | null
@@ -50,10 +54,12 @@ export interface SerializedReplySnapshot {
   holdReason: string | null
   completionSource: InquiryCompletionSource | null
   completedAt: string | null
+  externalAnsweredAt: string | null
+  marketplaceReceiptId: string | null
+  workerId: string | null
   claimed: boolean
   lastErrorCode: string | null
   lastErrorSummary: string | null
-  botDispatchEnabled: false
 }
 
 export interface SerializedReplyEvent {
@@ -130,6 +136,10 @@ function buildReplySnapshot(
         ? 'external'
         : null
     const completedAtDate = job.completedAt ?? inquiryAnsweredAt
+    const needsHumanReview =
+      effectiveState !== 'completed'
+      && effectiveState !== 'processing'
+      && (Boolean(job.needsHumanReview) || hasUnconfirmedPlaceholder(job.draftText))
 
     return {
       state: effectiveState,
@@ -137,6 +147,11 @@ function buildReplySnapshot(
       draftVersion: job.draftVersion,
       authorType: isKnownAuthorType(job.authorType) ? job.authorType : 'manual',
       authorId: job.authorId ?? null,
+      botDraftBy: job.botDraftBy ?? null,
+      needsHumanReview,
+      reviewReason:
+        job.reviewReason
+        ?? (needsHumanReview ? extractUnconfirmedPlaceholderReason(job.draftText) : null),
       draftUpdatedAt: job.draftUpdatedAt ? job.draftUpdatedAt.toISOString() : null,
       approvedText: job.approvedText ?? null,
       approvedVersion: job.approvedVersion ?? null,
@@ -146,10 +161,16 @@ function buildReplySnapshot(
       holdReason: job.holdReason ?? null,
       completionSource,
       completedAt: completedAtDate ? completedAtDate.toISOString() : null,
+      externalAnsweredAt: job.externalAnsweredAt
+        ? job.externalAnsweredAt.toISOString()
+        : inquiryAnsweredAt
+          ? inquiryAnsweredAt.toISOString()
+          : null,
+      marketplaceReceiptId: job.marketplaceReceiptId ?? null,
+      workerId: job.workerId ?? null,
       claimed: Boolean(job.claimId),
       lastErrorCode: job.lastErrorCode ?? null,
       lastErrorSummary: job.lastErrorSummary ?? null,
-      botDispatchEnabled: false,
     }
   }
 
@@ -173,6 +194,9 @@ function buildReplySnapshot(
       : initialText
         ? 'drafted'
         : 'pending'
+  const fallbackNeedsReview =
+    state !== 'completed'
+    && (Boolean(botDraft?.needsHumanReview) || hasUnconfirmedPlaceholder(initialText))
 
   return {
     state,
@@ -180,6 +204,11 @@ function buildReplySnapshot(
     draftVersion: 0,
     authorType: initialAuthorType,
     authorId: null,
+    botDraftBy: typeof botDraft?.botId === 'string' ? botDraft.botId : null,
+    needsHumanReview: fallbackNeedsReview,
+    reviewReason:
+      (typeof botDraft?.reviewReason === 'string' ? botDraft.reviewReason : null)
+      ?? (fallbackNeedsReview ? extractUnconfirmedPlaceholderReason(initialText) : null),
     draftUpdatedAt:
       typeof legacyDraft?.updatedAt === 'string'
         ? legacyDraft.updatedAt
@@ -200,10 +229,12 @@ function buildReplySnapshot(
     holdReason: null,
     completionSource: inquiryAnsweredAt ? 'external' : null,
     completedAt: inquiryAnsweredAt ? inquiryAnsweredAt.toISOString() : null,
+    externalAnsweredAt: inquiryAnsweredAt ? inquiryAnsweredAt.toISOString() : null,
+    marketplaceReceiptId: null,
+    workerId: null,
     claimed: false,
     lastErrorCode: null,
     lastErrorSummary: null,
-    botDispatchEnabled: false,
   }
 }
 
@@ -298,14 +329,10 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       requestedAt: inquiries.requestedAt,
       rawData: inquiries.rawData,
       answeredAt: inquiries.answeredAt,
-      orderId: orders.id,
-      orderStatus: orders.status,
+      orderId: inquiries.orderId,
       marketplaceOrderId: inquiries.marketplaceOrderId,
-      collectedAt: orders.collectedAt,
-      orderUpdatedAt: orders.updatedAt,
     })
     .from(inquiries)
-    .leftJoin(orders, and(eq(inquiries.orderId, orders.id), eq(orders.userId, auth.workspace)))
     .where(and(eq(inquiries.id, id), eq(inquiries.userId, auth.workspace)))
     .limit(1)
 
@@ -313,7 +340,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: '문의를 찾을 수 없습니다.' }, { status: 404 })
   }
 
-  const [jobRows, eventRows, items] = await Promise.all([
+  const [jobRows, eventRows, evidence] = await Promise.all([
     db
       .select()
       .from(inquiryReplyJobs)
@@ -343,65 +370,14 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
         if (isUndefinedInquiryReplyTableError(error)) return []
         throw error
       }),
-    row.orderId
-      ? db
-          .select({
-            name: orderItems.productName,
-            option: orderItems.optionText,
-            quantity: orderItems.quantity,
-            sku: orderItems.sku,
-          })
-          .from(orderItems)
-          .where(eq(orderItems.orderId, row.orderId))
-      : Promise.resolve([]),
+    loadLatestInquiryEvidence(auth.workspace, {
+      inquiryId: row.id,
+      orderId: row.orderId,
+      marketplaceOrderId: row.marketplaceOrderId,
+      rawData: row.rawData,
+    }),
   ])
   const [job] = jobRows
-
-  const skus = items.map((item) => item.sku).filter((sku): sku is string => Boolean(sku))
-  const masterProducts = skus.length
-    ? await db
-        .select({
-          sku: products.internalSku,
-          name: products.name,
-          description: products.description,
-          updatedAt: products.updatedAt,
-        })
-        .from(products)
-        .where(and(eq(products.userId, auth.workspace), inArray(products.internalSku, skus)))
-    : []
-
-  const [delivery, history] = row.orderId
-    ? await Promise.all([
-        db
-          .select({
-            carrier: shipments.carrierName,
-            tracking: shipments.trackingNumber,
-            shippedAt: shipments.shippedAt,
-            updatedAt: shipments.updatedAt,
-          })
-          .from(shipments)
-          .where(and(eq(shipments.orderId, row.orderId), eq(shipments.userId, auth.workspace)))
-          .orderBy(desc(shipments.updatedAt))
-          .limit(5),
-        db
-          .select({
-            question: inquiries.question,
-            answeredAt: inquiries.answeredAt,
-            marketplaceId: inquiries.marketplaceId,
-          })
-          .from(inquiries)
-          .where(
-            and(
-              eq(inquiries.orderId, row.orderId),
-              eq(inquiries.userId, auth.workspace),
-              ne(inquiries.id, id),
-              isNotNull(inquiries.answeredAt),
-            ),
-          )
-          .orderBy(desc(inquiries.answeredAt))
-          .limit(5),
-      ])
-    : [[], []]
 
   const legacyDraft = extractLegacyDraft(row.rawData)
   const reply = buildReplySnapshot(row.answeredAt, row.rawData, job ?? null)
@@ -422,17 +398,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     events: serializeEvents(eventRows),
     draft: compatDraft,
     answeredAt: row.answeredAt,
-    evidence: {
-      orderId: row.orderId,
-      orderStatus: row.orderStatus,
-      collectedAt: row.collectedAt,
-      orderUpdatedAt: row.orderUpdatedAt,
-      marketplaceOrderId: row.marketplaceOrderId,
-      items,
-      masterProducts,
-      delivery,
-      history,
-    },
+    evidence,
   })
 }
 
@@ -666,20 +632,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         )
       }
     } else if (action === 'approve') {
-      if (fromState !== 'drafted') {
+      if (fromState === 'approved') {
         return buildConflictResponse(
           currentJob ?? null,
           expectedVersion,
-          '초안을 먼저 임시 저장한 뒤 승인할 수 있습니다.',
-          'MUST_SAVE_BEFORE_APPROVE',
-        )
-      }
-      if (currentSnapshot.draftText !== text) {
-        return buildConflictResponse(
-          currentJob ?? null,
-          expectedVersion,
-          '편집 중인 본문이 저장된 초안과 다릅니다. 먼저 임시 저장한 뒤 승인해 주세요.',
-          'UNSAVED_DRAFT_MISMATCH',
+          '이미 몰 등록 대기(승인) 상태입니다. 본문을 수정하려면 먼저 승인 취소를 실행해 주세요.',
+          'APPROVAL_LOCKED',
         )
       }
     } else if (action === 'cancel_approval') {
@@ -707,6 +665,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     let nextDraftText = currentSnapshot.draftText
     let nextAuthorType: InquiryAuthorType = currentSnapshot.authorType
     let nextAuthorId: string | null = currentSnapshot.authorId
+    let nextNeedsHumanReview: boolean = currentJob?.needsHumanReview ?? false
+    let nextReviewReason: string | null = currentJob?.reviewReason ?? null
     let nextDraftUpdatedAt: Date | null = currentJob?.draftUpdatedAt ?? null
     let nextApprovedText: string | null = currentJob?.approvedText ?? null
     let nextApprovedVersion: number | null = currentJob?.approvedVersion ?? null
@@ -714,6 +674,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     let nextApprovedBy: string | null = currentJob?.approvedBy ?? null
     let nextApprovedAt: Date | null = currentJob?.approvedAt ?? null
     let nextHoldReason: string | null = currentJob?.holdReason ?? null
+    let nextLastClaimId: string | null = currentJob?.lastClaimId ?? null
+    let nextLastErrorCode: string | null = currentJob?.lastErrorCode ?? null
+    let nextLastErrorSummary: string | null = currentJob?.lastErrorSummary ?? null
     let eventType = 'draft_saved'
     let eventNote: string | null = null
     let eventSnapshotRevision: string | null = null
@@ -725,9 +688,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       if (currentSnapshot.authorType === 'bot') {
         eventMetadata.editedFromBotDraft = true
       }
+      const placeholderStillPresent = hasUnconfirmedPlaceholder(text)
       nextDraftText = text
       nextAuthorType = 'manual'
       nextAuthorId = auth.user.id
+      nextNeedsHumanReview = placeholderStillPresent
+      nextReviewReason = placeholderStillPresent
+        ? extractUnconfirmedPlaceholderReason(text)
+        : null
       nextDraftUpdatedAt = now
       nextApprovedText = null
       nextApprovedVersion = null
@@ -735,16 +703,38 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       nextApprovedBy = null
       nextApprovedAt = null
       nextHoldReason = null
+      nextLastErrorCode = null
+      nextLastErrorSummary = null
       eventType = 'draft_saved'
     } else if (action === 'approve') {
       toState = 'approved'
+      const editedOnApprove = text !== currentSnapshot.draftText
+      if (editedOnApprove) {
+        eventMetadata.editedOnApprove = true
+        if (currentSnapshot.authorType === 'bot') {
+          eventMetadata.editedFromBotDraft = true
+        }
+      }
+      if (fromState === 'failed') {
+        eventMetadata.reapprovedAfterFailure = true
+      }
       const snapshotRevision = crypto.randomUUID()
+      nextDraftText = text
+      nextAuthorType =
+        editedOnApprove || currentSnapshot.authorType !== 'bot' ? 'manual' : 'bot'
+      nextAuthorId = auth.user.id
+      nextNeedsHumanReview = false
+      nextReviewReason = null
+      nextDraftUpdatedAt = now
       nextApprovedText = text
       nextApprovedVersion = nextVersion
       nextApprovedRevision = snapshotRevision
       nextApprovedBy = auth.user.id
       nextApprovedAt = now
       nextHoldReason = null
+      nextLastClaimId = null
+      nextLastErrorCode = null
+      nextLastErrorSummary = null
       eventType = 'approved'
       eventSnapshotRevision = snapshotRevision
       eventApprovedBody = text
@@ -799,6 +789,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           draftVersion: nextVersion,
           authorType: nextAuthorType,
           authorId: nextAuthorId,
+          needsHumanReview: nextNeedsHumanReview,
+          reviewReason: nextReviewReason,
           draftUpdatedAt: nextDraftUpdatedAt,
           approvedText: nextApprovedText,
           approvedVersion: nextApprovedVersion,
@@ -806,6 +798,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           approvedBy: nextApprovedBy,
           approvedAt: nextApprovedAt,
           holdReason: nextHoldReason,
+          lastClaimId: nextLastClaimId,
+          lastErrorCode: nextLastErrorCode,
+          lastErrorSummary: nextLastErrorSummary,
           updatedAt: now,
         })
         .onConflictDoNothing({ target: [inquiryReplyJobs.inquiryId] })
@@ -820,6 +815,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           draftVersion: nextVersion,
           authorType: nextAuthorType,
           authorId: nextAuthorId,
+          needsHumanReview: nextNeedsHumanReview,
+          reviewReason: nextReviewReason,
           draftUpdatedAt: nextDraftUpdatedAt,
           approvedText: nextApprovedText,
           approvedVersion: nextApprovedVersion,
@@ -827,6 +824,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           approvedBy: nextApprovedBy,
           approvedAt: nextApprovedAt,
           holdReason: nextHoldReason,
+          lastClaimId: nextLastClaimId,
+          lastErrorCode: nextLastErrorCode,
+          lastErrorSummary: nextLastErrorSummary,
           updatedAt: now,
         })
         .where(
@@ -959,10 +959,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const condition = revision
       ? sql`COALESCE(${inquiries.rawData}, '{}'::jsonb)->'_csDraft'->>'revision' = ${revision}`
       : sql`NOT (COALESCE(${inquiries.rawData}, '{}'::jsonb) ? '_csDraft')`
-    const approvalCondition =
-      action === 'approve'
-        ? sql`COALESCE(${inquiries.rawData}, '{}'::jsonb)->'_csDraft'->>'text' = ${text}`
-        : sql`true`
     const rows = await db
       .update(inquiries)
       .set({
@@ -975,7 +971,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           eq(inquiries.userId, auth.workspace),
           sql`${inquiries.answeredAt} IS NULL`,
           condition,
-          approvalCondition,
         ),
       )
       .returning({ id: inquiries.id })

@@ -54,6 +54,9 @@ export interface SerializableCsTicket {
   updatedAt: string
   needsLogistics: boolean
   needsMarketplaceReply: boolean
+  needsHumanReview?: boolean
+  reviewReason?: string | null
+  draftAuthorType?: 'manual' | 'bot' | 'external' | null
 }
 
 interface CsWorkbenchProps {
@@ -184,7 +187,7 @@ function buildReplyDraft(ticket: SerializableCsTicket, inspection: string, note:
   if (ticket.source === 'inquiry') {
     return [
       '안녕하세요. 문의해 주셔서 감사합니다.',
-      '[답변 내용을 작성해 주세요. 상품·주문·배송 정보와 과거 답변의 최신 여부 확인 필요]',
+      '[확인 필요: 최신 상품·주문·배송·재고 정보를 확인해 답변을 작성해 주세요]',
     ].join('\n')
   }
   const lines = [
@@ -525,9 +528,11 @@ export function CsWorkbench({
           action={basePath}
           onSubmit={confirmFormSubmitIfDirty}
           className={`mt-4 grid gap-2 ${
-            sourceLocked
-              ? 'lg:grid-cols-[180px_180px_200px_1fr_auto]'
-              : 'lg:grid-cols-[180px_180px_180px_180px_1fr_auto]'
+            isInquiryMode
+              ? 'lg:grid-cols-[180px_190px_140px_1fr_auto]'
+              : sourceLocked
+                ? 'lg:grid-cols-[180px_180px_200px_1fr_auto]'
+                : 'lg:grid-cols-[180px_180px_180px_180px_1fr_auto]'
           }`}
         >
           {!sourceLocked && (
@@ -543,17 +548,19 @@ export function CsWorkbench({
               ))}
             </select>
           )}
-          <select
-            name="workstream"
-            defaultValue={filters.workstream}
-            className="h-8 rounded border px-2 text-sm"
-          >
-            {WORKSTREAM_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
+          {!isInquiryMode && (
+            <select
+              name="workstream"
+              defaultValue={filters.workstream}
+              className="h-8 rounded border px-2 text-sm"
+            >
+              {WORKSTREAM_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          )}
           <select
             name="marketplace"
             defaultValue={filters.marketplace}
@@ -610,32 +617,34 @@ export function CsWorkbench({
           </Button>
         </form>
 
-        <div className="mt-3 flex flex-wrap gap-1.5">
-          {WORKSTREAM_OPTIONS.map((option) => (
+        {!isInquiryMode && (
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {WORKSTREAM_OPTIONS.map((option) => (
+              <Link
+                key={option.value}
+                href={filterHref('workstream', option.value === 'all' ? '' : option.value)}
+                onClick={confirmNavigationIfDirty}
+                className={`rounded px-2.5 py-1 text-xs font-medium ring-1 ${
+                  (filters.workstream || 'all') === option.value
+                    ? 'bg-gray-900 text-white ring-gray-900'
+                    : 'bg-white text-gray-600 ring-gray-200 hover:bg-gray-50'
+                }`}
+              >
+                {option.label}
+              </Link>
+            ))}
             <Link
-              key={option.value}
-              href={filterHref('workstream', option.value === 'all' ? '' : option.value)}
-              onClick={confirmNavigationIfDirty}
+              href={filterHref('status', filters.status === 'open' ? '' : 'open')}
               className={`rounded px-2.5 py-1 text-xs font-medium ring-1 ${
-                (filters.workstream || 'all') === option.value
-                  ? 'bg-gray-900 text-white ring-gray-900'
-                  : 'bg-white text-gray-600 ring-gray-200 hover:bg-gray-50'
+                filters.status === 'open'
+                  ? 'bg-amber-600 text-white ring-amber-600'
+                  : 'bg-amber-50 text-amber-800 ring-amber-200 hover:bg-amber-100'
               }`}
             >
-              {option.label}
+              미처리만 보기 ({stats.open.toLocaleString('ko-KR')})
             </Link>
-          ))}
-          <Link
-            href={filterHref('status', filters.status === 'open' ? '' : 'open')}
-            className={`rounded px-2.5 py-1 text-xs font-medium ring-1 ${
-              filters.status === 'open'
-                ? 'bg-amber-600 text-white ring-amber-600'
-                : 'bg-amber-50 text-amber-800 ring-amber-200 hover:bg-amber-100'
-            }`}
-          >
-            미처리만 보기 ({stats.open.toLocaleString('ko-KR')})
-          </Link>
-        </div>
+          </div>
+        )}
 
         {showBarcodeLookup && (
           <div className="mt-4 grid gap-3 lg:grid-cols-[minmax(360px,0.9fr)_1fr]">
@@ -773,17 +782,31 @@ export function CsWorkbench({
                   className={`cursor-pointer hover:bg-gray-50 ${
                     activeSelected?.id === ticket.id && activeSelected.source === ticket.source
                       ? 'bg-blue-50/70'
-                      : ''
+                      : ticket.needsHumanReview
+                        ? 'bg-amber-50/40'
+                        : ''
                   }`}
                 >
                   <td className="px-3 py-3 align-top">
-                    <span
-                      className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ring-1 ${statusClass(
-                        ticket.status,
-                      )}`}
-                    >
-                      {ticket.statusLabel}
-                    </span>
+                    <div className="flex flex-col items-start gap-1">
+                      <span
+                        className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ring-1 ${statusClass(
+                          ticket.status,
+                        )}`}
+                      >
+                        {ticket.statusLabel}
+                      </span>
+                      {ticket.needsHumanReview && (
+                        <span className="inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900 ring-1 ring-amber-400">
+                          확인 필요
+                        </span>
+                      )}
+                      {ticket.draftAuthorType === 'bot' && ticket.status === 'drafted' && !ticket.needsHumanReview && (
+                        <span className="inline-flex rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 ring-1 ring-sky-200">
+                          봇 초안
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="px-3 py-3 align-top text-gray-700">{ticket.typeLabel}</td>
                   <td className="px-3 py-3 align-top">
@@ -961,7 +984,7 @@ export function CsWorkbench({
                 {activeSelected.source === 'inquiry' && (
                   <section className="space-y-1.5 rounded border border-gray-200 bg-gray-50 p-3">
                     <div className="flex items-center justify-between text-xs font-semibold text-gray-700">
-                      <span>문의 원문 (읽기 전용 보존)</span>
+                      <span>문의 원문</span>
                       <span className="font-mono text-[11px] font-normal text-gray-400">
                         {activeSelected.marketplaceReferenceId}
                       </span>

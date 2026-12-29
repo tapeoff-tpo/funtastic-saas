@@ -5,10 +5,10 @@ import { InquiryDraft, type InquiryDetailData } from './inquiry-draft'
 
 const data: InquiryDetailData = {
   canEdit: true,
-  reply: { state: 'drafted', draftText: '초기 초안', draftVersion: 1, authorType: 'manual', authorId: null, draftUpdatedAt: null, approvedText: null, approvedVersion: null, approvedRevision: null, approvedBy: null, approvedAt: null, holdReason: null, completionSource: null, completedAt: null, claimed: false, lastErrorCode: null, lastErrorSummary: null, botDispatchEnabled: false },
+  reply: { state: 'drafted', draftText: '초기 초안', draftVersion: 1, authorType: 'manual', authorId: null, botDraftBy: null, needsHumanReview: false, reviewReason: null, draftUpdatedAt: null, approvedText: null, approvedVersion: null, approvedRevision: null, approvedBy: null, approvedAt: null, holdReason: null, completionSource: null, completedAt: null, claimed: false, lastErrorCode: null, lastErrorSummary: null },
   draft: { text: '초기 초안', revision: '1', status: 'draft', updatedAt: '2026-01-01' },
   answeredAt: null,
-  evidence: { orderId: null, orderStatus: null, collectedAt: null, orderUpdatedAt: null, marketplaceOrderId: null, items: [], masterProducts: [], delivery: [], history: [] },
+  evidence: { orderId: null, orderStatus: null, collectedAt: null, orderUpdatedAt: null, marketplaceOrderId: null, order: null, items: [], masterProducts: [], delivery: [], inventory: [] },
 }
 
 afterEach(() => vi.unstubAllGlobals())

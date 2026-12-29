@@ -48,17 +48,26 @@ export function hasBotAuthHeader(request: Request): boolean {
 export function loadConfiguredBotTokens(): BotTokenEntry[] {
   const entries: BotTokenEntry[] = []
 
-  const single = process.env.BOT_INGEST_API_TOKEN?.trim()
-  if (single) {
-    entries.push({
-      botId: 'default-bot',
-      token: single,
-      allowedMarketplaces: null,
-    })
+  const singleTokens = [
+    { env: process.env.BOT_INGEST_API_TOKEN?.trim(), botId: 'default-bot' },
+    { env: process.env.BOT_INQUIRY_API_TOKEN?.trim(), botId: 'inquiry-bot' },
+  ]
+  for (const item of singleTokens) {
+    if (item.env) {
+      entries.push({
+        botId: item.botId,
+        token: item.env,
+        allowedMarketplaces: null,
+      })
+    }
   }
 
-  const rawMulti = process.env.BOT_INGEST_API_TOKENS?.trim()
-  if (rawMulti) {
+  const rawMultiValues = [
+    process.env.BOT_INGEST_API_TOKENS?.trim(),
+    process.env.BOT_INQUIRY_API_TOKENS?.trim(),
+  ].filter((v): v is string => Boolean(v))
+
+  for (const rawMulti of rawMultiValues) {
     if (rawMulti.startsWith('{')) {
       try {
         const parsed = JSON.parse(rawMulti) as Record<string, unknown>
@@ -225,6 +234,66 @@ export async function authenticateBotIngestRequest(
       ok: false,
       status: 403,
       error: error instanceof Error ? error.message : '이 메뉴의 수정 권한이 없습니다.',
+    }
+  }
+
+  const workspaceUserId = await getWorkspaceUserId(user.id)
+  return {
+    ok: true,
+    context: {
+      authType: 'session',
+      workspaceUserId,
+      botId: null,
+      allowedMarketplaces: null,
+    },
+  }
+}
+
+export function isMarketplaceAllowedForBot(
+  allowedMarketplaces: string[] | null,
+  marketplaceId: string,
+): boolean {
+  if (!allowedMarketplaces || allowedMarketplaces.length === 0) return true
+  return allowedMarketplaces.includes(marketplaceId.trim().toLowerCase())
+}
+
+export async function authenticateBotInquiryRequest(
+  request: Request,
+  options: { write: boolean },
+): Promise<BotIngestAuthResult> {
+  const providedToken = readBotTokenFromRequest(request)
+  if (providedToken) {
+    return authenticateBotIngestRequest(request, {
+      dryRun: !options.write,
+      entityTypes: new Set(['inquiry']),
+    })
+  }
+
+  const supabase = await createClient()
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser()
+
+  if (authError || !user) {
+    return {
+      ok: false,
+      status: 401,
+      error: '인증이 필요합니다. Authorization: Bearer <token> 또는 로그인 세션을 사용하세요.',
+    }
+  }
+
+  try {
+    if (options.write) {
+      await assertMenuEdit('/cs/inquiries')
+    } else {
+      await assertMenuAccess('/cs/inquiries')
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      status: 403,
+      error: error instanceof Error ? error.message : '이 메뉴의 권한이 없습니다.',
     }
   }
 

@@ -16,13 +16,14 @@ vi.mock('next/navigation', () => ({
 
 const SAMPLE_SUMMARY: SummaryData = {
   totals: {
+    unanswered: 4,
+    queued_processing: 1,
+    completed: 4,
+    failed_held: 1,
     pending: 3,
-    in_progress: 2,
     drafted: 1,
     approved: 1,
     processing: 0,
-    completed: 4,
-    failed_held: 1,
     failed: 0,
     held: 1,
     total: 10,
@@ -32,13 +33,14 @@ const SAMPLE_SUMMARY: SummaryData = {
       marketplaceId: 'ohouse',
       marketplaceName: '오늘의집',
       counts: {
+        unanswered: 4,
+        queued_processing: 1,
+        completed: 1,
+        failed_held: 0,
         pending: 3,
-        in_progress: 2,
         drafted: 1,
         approved: 1,
         processing: 0,
-        completed: 1,
-        failed_held: 0,
         failed: 0,
         held: 0,
         total: 6,
@@ -48,13 +50,14 @@ const SAMPLE_SUMMARY: SummaryData = {
       marketplaceId: 'coupang',
       marketplaceName: '쿠팡',
       counts: {
+        unanswered: 0,
+        queued_processing: 0,
+        completed: 3,
+        failed_held: 1,
         pending: 0,
-        in_progress: 0,
         drafted: 0,
         approved: 0,
         processing: 0,
-        completed: 3,
-        failed_held: 1,
         failed: 0,
         held: 1,
         total: 4,
@@ -72,27 +75,32 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('InquiryMarketplaceSummary UI', () => {
-  it('renders total row, marketplace rows, clickable 0-count cells, active state, and reset link', () => {
+describe('InquiryMarketplaceSummary UI (4-bucket matrix)', () => {
+  it('renders 미답변 / 등록대기·처리중 / 등록완료 / 보류·실패 columns, clickable 0-count cells, active state, and reset link', () => {
     render(
       <InquiryMarketplaceSummary
         summary={SAMPLE_SUMMARY}
         basePath="/cs/inquiries"
         selectedMarketplace="ohouse"
-        selectedReplyStatus="processing"
+        selectedReplyStatus="queued_processing"
         search="배송"
         workstream="all"
         hasActiveFilters={true}
       />,
     )
 
-    const zeroActiveCell = screen.getByRole('link', { name: '오늘의집 처리중 0건' })
-    expect(zeroActiveCell.getAttribute('aria-current')).toBe('true')
-    expect(zeroActiveCell.getAttribute('href')).toBe(
-      '/cs/inquiries?marketplace=ohouse&replyStatus=processing&search=%EB%B0%B0%EC%86%A1&page=1',
+    const activeCell = screen.getByRole('link', { name: '오늘의집 등록대기·처리중 1건' })
+    expect(activeCell.getAttribute('aria-current')).toBe('true')
+    expect(activeCell.getAttribute('href')).toBe(
+      '/cs/inquiries?marketplace=ohouse&replyStatus=queued_processing&search=%EB%B0%B0%EC%86%A1&page=1',
     )
 
-    const coupangFailedHeldCell = screen.getByRole('link', { name: '쿠팡 실패/보류 1건' })
+    const zeroCell = screen.getByRole('link', { name: '쿠팡 미답변 0건' })
+    expect(zeroCell.getAttribute('href')).toBe(
+      '/cs/inquiries?marketplace=coupang&replyStatus=unanswered&search=%EB%B0%B0%EC%86%A1&page=1',
+    )
+
+    const coupangFailedHeldCell = screen.getByRole('link', { name: '쿠팡 보류·실패 1건' })
     expect(coupangFailedHeldCell.getAttribute('href')).toBe(
       '/cs/inquiries?marketplace=coupang&replyStatus=failed_held&search=%EB%B0%B0%EC%86%A1&page=1',
     )
@@ -102,10 +110,8 @@ describe('InquiryMarketplaceSummary UI', () => {
   })
 })
 
-describe('InquiryDraft & CsWorkbench Phase 1 UI', () => {
-  it('supports draft save, approval snapshot lock, pre-claim cancel, and 409 conflict diff display', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
-
+describe('InquiryDraft & CsWorkbench 3-stage UI', () => {
+  it('highlights [확인 필요] bot draft, shows latest inventory/delivery without past answers or Phase 1 banner, and approves edited text directly', async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       if (!init?.method || init.method === 'GET') {
         return new Response(
@@ -115,10 +121,13 @@ describe('InquiryDraft & CsWorkbench Phase 1 UI', () => {
             draft: null,
             reply: {
               state: 'drafted',
-              draftText: '봇 초안: 안내드립니다.',
+              draftText: '안녕하세요. [확인 필요: 재입고 예정일] 안내드립니다.',
               draftVersion: 1,
               authorType: 'bot',
               authorId: null,
+              botDraftBy: 'reply-bot-1',
+              needsHumanReview: true,
+              reviewReason: '재입고 예정일 확인이 필요합니다.',
               draftUpdatedAt: '2026-12-28T01:00:00.000Z',
               approvedText: null,
               approvedVersion: null,
@@ -131,19 +140,59 @@ describe('InquiryDraft & CsWorkbench Phase 1 UI', () => {
               claimed: false,
               lastErrorCode: null,
               lastErrorSummary: null,
-              botDispatchEnabled: false,
             },
             events: [],
             evidence: {
-              orderId: null,
-              orderStatus: null,
-              collectedAt: null,
-              orderUpdatedAt: null,
-              marketplaceOrderId: null,
-              items: [],
-              masterProducts: [],
-              delivery: [],
-              history: [],
+              orderId: 'ord-1',
+              orderStatus: 'preparing',
+              collectedAt: '2026-12-28T00:00:00.000Z',
+              orderUpdatedAt: '2026-12-28T00:30:00.000Z',
+              marketplaceOrderId: 'OH-100',
+              order: {
+                orderId: 'ord-1',
+                internalNo: '10001',
+                marketplaceOrderId: 'OH-100',
+                status: 'preparing',
+                marketplaceStatus: '배송준비중',
+                orderedAt: '2026-12-28T00:00:00.000Z',
+                collectedAt: '2026-12-28T00:00:00.000Z',
+                updatedAt: '2026-12-28T00:30:00.000Z',
+                buyerName: '가명고객',
+                recipientName: '가명고객',
+                deliveryMessage: null,
+              },
+              items: [{ name: '원목 선반', option: '화이트', quantity: 1, sku: 'SKU-100' }],
+              masterProducts: [
+                {
+                  sku: 'SKU-100',
+                  name: '원목 선반 화이트',
+                  description: '국내 출고',
+                  purchasingStatus: 'active',
+                  updatedAt: '2026-12-28T00:00:00.000Z',
+                },
+              ],
+              delivery: [
+                {
+                  carrier: 'CJ대한통운',
+                  tracking: '1234567890',
+                  shippedAt: '2026-12-28T01:00:00.000Z',
+                  updatedAt: '2026-12-28T01:00:00.000Z',
+                },
+              ],
+              inventory: [
+                {
+                  sku: 'SKU-100',
+                  productName: '원목 선반 화이트',
+                  warehouseZone: '1창고',
+                  sectorCode: 'A-1',
+                  optionName: '화이트',
+                  totalStock: 20,
+                  reservedStock: 2,
+                  availableStock: 18,
+                  defectiveStock: 0,
+                  updatedAt: '2026-12-28T00:50:00.000Z',
+                },
+              ],
             },
           }),
           { status: 200 },
@@ -151,7 +200,7 @@ describe('InquiryDraft & CsWorkbench Phase 1 UI', () => {
       }
 
       const body = JSON.parse(String(init.body))
-      if (body.action === 'save' && body.text === '충돌 테스트 본문') {
+      if (body.action === 'approve' && body.text === '충돌 테스트 본문') {
         return new Response(
           JSON.stringify({
             error: '버전 충돌 발생',
@@ -169,47 +218,20 @@ describe('InquiryDraft & CsWorkbench Phase 1 UI', () => {
         )
       }
 
-      if (body.action === 'save') {
-        return new Response(
-          JSON.stringify({
-            reply: {
-              state: 'drafted',
-              draftText: body.text,
-              draftVersion: 2,
-              authorType: 'manual',
-              authorId: 'staff-1',
-              draftUpdatedAt: '2026-12-28T02:00:00.000Z',
-              approvedText: null,
-              approvedVersion: null,
-              approvedRevision: null,
-              approvedBy: null,
-              approvedAt: null,
-              holdReason: null,
-              completionSource: null,
-              completedAt: null,
-              claimed: false,
-              lastErrorCode: null,
-              lastErrorSummary: null,
-              botDispatchEnabled: false,
-            },
-            events: [],
-          }),
-          { status: 200 },
-        )
-      }
-
       if (body.action === 'approve') {
         return new Response(
           JSON.stringify({
             reply: {
               state: 'approved',
               draftText: body.text,
-              draftVersion: 3,
+              draftVersion: 2,
               authorType: 'manual',
               authorId: 'staff-1',
-              draftUpdatedAt: '2026-12-28T02:00:00.000Z',
+              needsHumanReview: false,
+              reviewReason: null,
+              draftUpdatedAt: '2026-12-28T02:05:00.000Z',
               approvedText: body.text,
-              approvedVersion: 3,
+              approvedVersion: 2,
               approvedRevision: 'rev-33334444',
               approvedBy: 'staff-1',
               approvedAt: '2026-12-28T02:05:00.000Z',
@@ -219,7 +241,6 @@ describe('InquiryDraft & CsWorkbench Phase 1 UI', () => {
               claimed: false,
               lastErrorCode: null,
               lastErrorSummary: null,
-              botDispatchEnabled: false,
             },
             events: [
               {
@@ -229,7 +250,7 @@ describe('InquiryDraft & CsWorkbench Phase 1 UI', () => {
                 toState: 'approved',
                 actorType: 'staff',
                 actorId: 'staff-1',
-                draftVersion: 3,
+                draftVersion: 2,
                 snapshotRevision: 'rev-33334444',
                 note: null,
                 errorCode: null,
@@ -246,40 +267,145 @@ describe('InquiryDraft & CsWorkbench Phase 1 UI', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const dirtySpy = vi.fn()
-    render(<InquiryDraft id="inq-1" onDirtyChange={dirtySpy} />)
+    const { container } = render(<InquiryDraft id="inq-1" onDirtyChange={dirtySpy} />)
 
     const textarea = (await screen.findByLabelText('문의 답변 초안')) as HTMLTextAreaElement
-    expect(textarea.value).toBe('봇 초안: 안내드립니다.')
-    expect(screen.getByText(/출처: 봇 초안/)).toBeInTheDocument()
-    expect(screen.getByText(/외부 판매처 자동 등록 및 답변봇 발송은 현재/)).toBeInTheDocument()
+    expect(textarea.value).toBe('안녕하세요. [확인 필요: 재입고 예정일] 안내드립니다.')
+    expect(screen.getByText('확인 필요')).toBeInTheDocument()
+    expect(screen.getByText(/재입고 예정일 확인이 필요합니다/)).toBeInTheDocument()
+    expect(screen.getByText(/CJ대한통운 1234567890/)).toBeInTheDocument()
+    expect(screen.getByText(/가용 18개 \/ 총 20개/)).toBeInTheDocument()
 
-    // Trigger 409 conflict and verify comparison panel renders
+    // Zero Phase 1 disabled banners or past answers
+    const renderedText = container.textContent ?? ''
+    expect(renderedText).not.toContain('Phase 1')
+    expect(renderedText).not.toContain('비활성')
+    expect(renderedText).not.toContain('과거 답변')
+    expect(renderedText).not.toContain('같은 주문의 답변 이력')
+
+    // Approve is disabled while [확인 필요] placeholder remains
+    const approveBtn = screen.getByRole('button', { name: '승인(몰 등록 요청)' }) as HTMLButtonElement
+    expect(approveBtn.disabled).toBe(true)
+
+    // 409 conflict diff still displays cleanly on direct approve
     fireEvent.change(textarea, { target: { value: '충돌 테스트 본문' } })
     expect(dirtySpy).toHaveBeenLastCalledWith(true)
-    fireEvent.click(screen.getByRole('button', { name: '임시 저장' }))
+    expect(approveBtn.disabled).toBe(false)
+    fireEvent.click(approveBtn)
 
     await waitFor(() => {
-      expect(screen.getByText(/버전 충돌 감지/)).toBeInTheDocument()
+      expect(screen.getByText(/수정 충돌이 발생했습니다/)).toBeInTheDocument()
       expect(screen.getByText('다른 담당자가 먼저 저장한 최신 본문')).toBeInTheDocument()
     })
 
-    // Save edited manual draft -> approve -> verify readOnly lock & cancel button
-    fireEvent.change(textarea, { target: { value: '수기 수정 완료 답변입니다.' } })
-    fireEvent.click(screen.getByRole('button', { name: '임시 저장' }))
-
-    await waitFor(() => {
-      expect(screen.getByText('v2')).toBeInTheDocument()
-    })
-
-    fireEvent.click(screen.getByRole('button', { name: '승인 / 등록 요청' }))
+    // Direct edit -> click 승인(몰 등록 요청) WITHOUT separate save step!
+    fireEvent.change(textarea, { target: { value: '안녕하세요. 내일 오전 출고 예정입니다.' } })
+    fireEvent.click(screen.getByRole('button', { name: '승인(몰 등록 요청)' }))
 
     await waitFor(() => {
       expect(textarea.readOnly).toBe(true)
-      expect(screen.getByRole('button', { name: '승인 취소 (수정 전환)' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '승인 취소' })).toBeInTheDocument()
+      expect(screen.getByText(/승인되었습니다\. 담당봇이 쇼핑몰에 답변을 등록합니다/)).toBeInTheDocument()
     })
   })
 
-  it('keeps processing and completed inquiries read-only and warns on dirty row switch in CsWorkbench', async () => {
+  it('shows plain Korean failure reason on failed state and allows direct re-approval after editing', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (!init?.method || init.method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            canEdit: true,
+            answeredAt: null,
+            draft: null,
+            reply: {
+              state: 'failed',
+              draftText: '이전 시도 답변 본문',
+              draftVersion: 2,
+              authorType: 'manual',
+              authorId: 'staff-1',
+              needsHumanReview: false,
+              reviewReason: null,
+              draftUpdatedAt: '2026-12-28T01:00:00.000Z',
+              approvedText: '이전 시도 답변 본문',
+              approvedVersion: 2,
+              approvedRevision: 'rev-2',
+              approvedBy: 'staff-1',
+              approvedAt: '2026-12-28T01:00:00.000Z',
+              holdReason: null,
+              completionSource: null,
+              completedAt: null,
+              claimed: false,
+              lastErrorCode: 'LOGIN_EXPIRED',
+              lastErrorSummary: '오늘의집 로그인 세션이 만료되어 답변 등록에 실패했습니다.',
+            },
+            events: [],
+            evidence: {
+              orderId: null,
+              orderStatus: null,
+              collectedAt: null,
+              orderUpdatedAt: null,
+              marketplaceOrderId: null,
+              order: null,
+              items: [],
+              masterProducts: [],
+              delivery: [],
+              inventory: [],
+            },
+          }),
+          { status: 200 },
+        )
+      }
+
+      const body = JSON.parse(String(init.body))
+      return new Response(
+        JSON.stringify({
+          reply: {
+            state: 'approved',
+            draftText: body.text,
+            draftVersion: 3,
+            authorType: 'manual',
+            authorId: 'staff-1',
+            needsHumanReview: false,
+            reviewReason: null,
+            draftUpdatedAt: '2026-12-28T03:00:00.000Z',
+            approvedText: body.text,
+            approvedVersion: 3,
+            approvedRevision: 'rev-3',
+            approvedBy: 'staff-1',
+            approvedAt: '2026-12-28T03:00:00.000Z',
+            holdReason: null,
+            completionSource: null,
+            completedAt: null,
+            claimed: false,
+            lastErrorCode: null,
+            lastErrorSummary: null,
+          },
+          events: [],
+        }),
+        { status: 200 },
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<InquiryDraft id="inq-failed" onDirtyChange={vi.fn()} />)
+
+    expect(
+      await screen.findByText(/오늘의집 로그인 세션이 만료되어 답변 등록에 실패했습니다/),
+    ).toBeInTheDocument()
+
+    const textarea = screen.getByLabelText('문의 답변 초안') as HTMLTextAreaElement
+    expect(textarea.readOnly).toBe(false)
+
+    fireEvent.change(textarea, { target: { value: '수정 후 재승인 답변입니다.' } })
+    fireEvent.click(screen.getByRole('button', { name: '승인(몰 등록 요청)' }))
+
+    await waitFor(() => {
+      expect(textarea.readOnly).toBe(true)
+      expect(screen.getByText(/승인되었습니다/)).toBeInTheDocument()
+    })
+  })
+
+  it('keeps processing inquiries read-only, displays 확인 필요 badge in list, and warns on dirty row switch in CsWorkbench', async () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     vi.stubGlobal(
       'fetch',
@@ -292,11 +418,13 @@ describe('InquiryDraft & CsWorkbench Phase 1 UI', () => {
             answeredAt: null,
             draft: null,
             reply: {
-              state: isLocked ? 'processing' : 'pending',
-              draftText: isLocked ? '처리중 잠금 본문' : '',
-              draftVersion: isLocked ? 2 : 0,
-              authorType: 'manual',
+              state: isLocked ? 'processing' : 'drafted',
+              draftText: isLocked ? '처리중 잠금 본문' : '초안 본문',
+              draftVersion: isLocked ? 2 : 1,
+              authorType: isLocked ? 'manual' : 'bot',
               authorId: null,
+              needsHumanReview: !isLocked,
+              reviewReason: !isLocked ? '재고 확인 필요' : null,
               draftUpdatedAt: null,
               approvedText: isLocked ? '처리중 잠금 본문' : null,
               approvedVersion: isLocked ? 2 : null,
@@ -309,7 +437,6 @@ describe('InquiryDraft & CsWorkbench Phase 1 UI', () => {
               claimed: isLocked,
               lastErrorCode: null,
               lastErrorSummary: null,
-              botDispatchEnabled: false,
             },
             events: [],
             evidence: {
@@ -318,10 +445,11 @@ describe('InquiryDraft & CsWorkbench Phase 1 UI', () => {
               collectedAt: null,
               orderUpdatedAt: null,
               marketplaceOrderId: null,
+              order: null,
               items: [],
               masterProducts: [],
               delivery: [],
-              history: [],
+              inventory: [],
             },
           }),
           { status: 200 },
@@ -335,11 +463,11 @@ describe('InquiryDraft & CsWorkbench Phase 1 UI', () => {
         source: 'inquiry',
         workstream: 'cs',
         title: '상품문의',
-        description: '원문 질문 A (읽기 전용 확인)',
+        description: '원문 질문 A',
         answerText: null,
         answeredAt: null,
-        status: 'pending',
-        statusLabel: '미답변',
+        status: 'drafted',
+        statusLabel: '초안 준비',
         type: 'product',
         typeLabel: '상품문의',
         marketplaceId: 'ohouse',
@@ -355,6 +483,9 @@ describe('InquiryDraft & CsWorkbench Phase 1 UI', () => {
         updatedAt: '2026-12-28T01:00:00.000Z',
         needsLogistics: false,
         needsMarketplaceReply: true,
+        needsHumanReview: true,
+        reviewReason: '재고 확인 필요',
+        draftAuthorType: 'bot',
       },
       {
         id: 'inq-proc',
@@ -412,22 +543,23 @@ describe('InquiryDraft & CsWorkbench Phase 1 UI', () => {
       />,
     )
 
-    expect(screen.getByText('문의 원문 (읽기 전용 보존)')).toBeInTheDocument()
+    expect(screen.getByText('문의 원문')).toBeInTheDocument()
+    expect(screen.getAllByText('확인 필요').length).toBeGreaterThanOrEqual(1)
     const textarea = (await screen.findByLabelText('문의 답변 초안')) as HTMLTextAreaElement
     expect(textarea.readOnly).toBe(false)
 
-    // Type unsaved draft and click second row -> confirm returns false, stays on first row!
+    // Unsaved edit -> switch row blocked when confirm is false
     fireEvent.change(textarea, { target: { value: '미저장 작성 중...' } })
     fireEvent.click(screen.getByText('가명상품2'))
     expect(confirmSpy).toHaveBeenCalled()
     expect(screen.getByText('가명고객1')).toBeInTheDocument()
 
-    // Allow navigation -> switches to processing inquiry, editor is locked read-only!
+    // Switch row allowed -> processing inquiry is read-only locked
     confirmSpy.mockReturnValue(true)
     fireEvent.click(screen.getByText('가명상품2'))
     expect(await screen.findByText('가명고객2')).toBeInTheDocument()
     const lockedTextarea = (await screen.findByDisplayValue('처리중 잠금 본문')) as HTMLTextAreaElement
     expect(lockedTextarea.readOnly).toBe(true)
-    expect(screen.queryByRole('button', { name: '임시 저장' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '승인(몰 등록 요청)' })).toBeNull()
   })
 })

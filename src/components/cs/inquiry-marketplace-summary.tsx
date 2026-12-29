@@ -27,12 +27,10 @@ interface InquiryMarketplaceSummaryProps {
 function bucketTone(key: InquirySummaryBucketKey, count: number, active: boolean): string {
   if (active) {
     switch (key) {
-      case 'pending':
+      case 'unanswered':
         return 'bg-amber-600 text-white ring-2 ring-amber-700 font-semibold'
-      case 'in_progress':
+      case 'queued_processing':
         return 'bg-indigo-600 text-white ring-2 ring-indigo-700 font-semibold'
-      case 'processing':
-        return 'bg-blue-600 text-white ring-2 ring-blue-700 font-semibold'
       case 'completed':
         return 'bg-emerald-600 text-white ring-2 ring-emerald-700 font-semibold'
       case 'failed_held':
@@ -45,12 +43,10 @@ function bucketTone(key: InquirySummaryBucketKey, count: number, active: boolean
   }
 
   switch (key) {
-    case 'pending':
+    case 'unanswered':
       return 'bg-amber-50 text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100'
-    case 'in_progress':
+    case 'queued_processing':
       return 'bg-indigo-50 text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100'
-    case 'processing':
-      return 'bg-blue-50 text-blue-800 ring-1 ring-blue-200 hover:bg-blue-100'
     case 'completed':
       return 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100'
     case 'failed_held':
@@ -59,11 +55,14 @@ function bucketTone(key: InquirySummaryBucketKey, count: number, active: boolean
 }
 
 function bucketSubHint(key: InquirySummaryBucketKey, counts: InquirySummaryCounts): string | null {
-  if (key === 'in_progress' && counts.in_progress > 0) {
-    return `초안 ${counts.drafted} · 승인 ${counts.approved}`
+  if (key === 'unanswered' && counts.drafted > 0) {
+    return `초안 ${counts.drafted}`
+  }
+  if (key === 'queued_processing' && counts.queued_processing > 0) {
+    return `대기 ${counts.approved} · 처리 ${counts.processing}`
   }
   if (key === 'failed_held' && counts.failed_held > 0) {
-    return `실패 ${counts.failed} · 보류 ${counts.held}`
+    return `보류 ${counts.held} · 실패 ${counts.failed}`
   }
   return null
 }
@@ -77,8 +76,14 @@ function isBucketActive(
   if (selectedMarketplace !== rowMarketplace) return false
   if (selectedReplyStatus === bucketKey) return true
   if (
-    bucketKey === 'in_progress'
-    && (selectedReplyStatus === 'drafted' || selectedReplyStatus === 'approved')
+    bucketKey === 'unanswered'
+    && (selectedReplyStatus === 'pending' || selectedReplyStatus === 'drafted')
+  ) {
+    return true
+  }
+  if (
+    bucketKey === 'queued_processing'
+    && (selectedReplyStatus === 'approved' || selectedReplyStatus === 'processing')
   ) {
     return true
   }
@@ -113,16 +118,11 @@ export function InquiryMarketplaceSummary({
 
   return (
     <section
-      aria-label="몰별 문의 상태 요약"
+      aria-label="쇼핑몰별 문의 건수 요약"
       className="rounded-md border border-gray-200 bg-white"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-3 py-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-xs font-semibold text-gray-800">몰별 문의 답변 현황</h2>
-          <span className="text-[11px] text-gray-500">
-            셀 클릭 시 해당 몰·상태로 즉시 필터링됩니다 (0건 셀도 선택 가능)
-          </span>
-        </div>
+        <h2 className="text-xs font-semibold text-gray-800">쇼핑몰별 문의 현황</h2>
         <Link
           href={basePath}
           onClick={onBeforeNavigate}
@@ -137,7 +137,7 @@ export function InquiryMarketplaceSummary({
         </Link>
       </div>
 
-      {/* Desktop / Tablet Compact Matrix Table */}
+      {/* Desktop / Tablet Matrix Table */}
       <div className="hidden overflow-x-auto md:block">
         <table className="min-w-full border-collapse text-xs">
           <thead>
@@ -185,7 +185,7 @@ export function InquiryMarketplaceSummary({
                       aria-label={`전체 합계 ${bucket.label} ${count}건`}
                       aria-current={active ? 'true' : undefined}
                       title={subHint ?? `전체 합계 · ${bucket.label}`}
-                      className={`inline-flex min-w-[3.25rem] flex-col items-center justify-center rounded px-2 py-0.5 transition ${bucketTone(
+                      className={`inline-flex min-w-[3.5rem] flex-col items-center justify-center rounded px-2 py-0.5 transition ${bucketTone(
                         bucket.key,
                         count,
                         active,
@@ -254,7 +254,7 @@ export function InquiryMarketplaceSummary({
                           aria-label={`${row.marketplaceName} ${bucket.label} ${count}건`}
                           aria-current={active ? 'true' : undefined}
                           title={subHint ?? `${row.marketplaceName} · ${bucket.label}`}
-                          className={`inline-flex min-w-[3.25rem] flex-col items-center justify-center rounded px-2 py-0.5 transition ${bucketTone(
+                          className={`inline-flex min-w-[3.5rem] flex-col items-center justify-center rounded px-2 py-0.5 transition ${bucketTone(
                             bucket.key,
                             count,
                             active,
@@ -291,7 +291,7 @@ export function InquiryMarketplaceSummary({
             <span>전체 합계</span>
             <span>{summary.totals.total.toLocaleString('ko-KR')}건</span>
           </div>
-          <div className="grid grid-cols-5 gap-1">
+          <div className="grid grid-cols-4 gap-1">
             {INQUIRY_SUMMARY_BUCKETS.map((bucket) => {
               const count = summary.totals[bucket.key]
               const active = isBucketActive(
@@ -336,7 +336,7 @@ export function InquiryMarketplaceSummary({
               </span>
             </summary>
             <div className="border-t border-gray-100 px-2.5 py-2">
-              <div className="grid grid-cols-5 gap-1">
+              <div className="grid grid-cols-4 gap-1">
                 {INQUIRY_SUMMARY_BUCKETS.map((bucket) => {
                   const count = row.counts[bucket.key]
                   const active = isBucketActive(

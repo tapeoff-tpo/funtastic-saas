@@ -13,6 +13,7 @@ export interface CjOrderRow {
   marketplaceOrderId: string
   recipientName: string
   recipientPhone: string
+  recipientPhone2?: string
   recipientAddress: string
   productName: string       // 내부 상품명 (매핑 후)
   optionText?: string
@@ -25,9 +26,17 @@ export interface CjOrderRow {
   senderPhone: string
   senderAddress: string
   originalProductName?: string  // 수집상품명 (마켓 원본)
-  pickingLocation?: string      // 피킹위치 (e.g. '1창고 A-01-03')
+  currentStock?: number | null  // 현재고 (T열)
+  pickingLocation?: string      // 피킹위치 (e.g. '(F1-B-2-3)' or '1창고 A-01-03')
+  adminMemo?: string            // 관리자메모 (Y열)
   shipmentGroupId?: string
   isCombinedShipment?: boolean
+}
+
+export function formatPickingLocationPrefix(pickingLocation?: string): string {
+  const trimmed = pickingLocation?.trim()
+  if (!trimmed) return ''
+  return trimmed.startsWith('(') && trimmed.endsWith(')') ? trimmed : `(${trimmed})`
 }
 
 const HEADERS = [
@@ -94,14 +103,15 @@ export async function generateCjExcel(rows: CjOrderRow[]): Promise<Buffer> {
       : row.productName
 
     // 상품명에 위치 접두사 추가
-    const displayName = row.pickingLocation
-      ? `(${row.pickingLocation}) ${row.productName}`
+    const locationPrefix = formatPickingLocationPrefix(row.pickingLocation)
+    const displayName = locationPrefix
+      ? `${locationPrefix} ${row.productName}`
       : row.productName
 
     const dataRow = ws.addRow([
       row.recipientName,
       row.recipientPhone,
-      '',
+      row.recipientPhone2 ?? '',
       row.recipientAddress,
       displayName,
       1,
@@ -118,12 +128,12 @@ export async function generateCjExcel(rows: CjOrderRow[]): Promise<Buffer> {
       row.marketplaceItemId ?? '',
       row.marketplaceOrderId,
       '',
-      '',
+      row.currentStock ?? '',
       row.originalProductName ?? row.productName,
       row.optionText ?? '',
       productAndOption,
       row.pickingLocation ?? '',
-      '',
+      row.adminMemo ?? '',
     ])
 
     // 합포장 행은 실제 shipment group 기준으로 같은 묶음끼리 같은 색으로 표시한다.

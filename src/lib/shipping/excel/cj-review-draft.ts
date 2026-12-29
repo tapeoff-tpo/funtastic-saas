@@ -1,6 +1,6 @@
 /** Isolated workbook transformation. Inputs must already have mapping, set expansion and gifts applied. */
 import ExcelJS from 'exceljs'
-import { generateCjExcel, type CjOrderRow } from './cj-export'
+import { formatPickingLocationPrefix, generateCjExcel, type CjOrderRow } from './cj-export'
 
 export async function generateCjReviewDraft(rows: CjOrderRow[], soldOutBySku: ReadonlyMap<string, string>): Promise<Buffer> {
   if (rows.some((row) => !row.internalSku)) throw new Error('모든 품목의 매핑 SKU가 필요합니다.')
@@ -11,9 +11,13 @@ export async function generateCjReviewDraft(rows: CjOrderRow[], soldOutBySku: Re
   const count = (row: CjOrderRow) => countByAddress.get(row.recipientAddress.toLowerCase()) ?? 0
   const soldOut = (row: CjOrderRow) => soldOutBySku.has(row.internalSku!)
   const compare = (a: string, b: string) => a.localeCompare(b, 'ko')
+  const displayName = (row: CjOrderRow) => {
+    const prefix = formatPickingLocationPrefix(row.pickingLocation)
+    return prefix ? `${prefix} ${row.productName}` : row.productName
+  }
   const sorted = [...rows].sort((a, b) => Number(soldOut(a)) - Number(soldOut(b)) ||
     compare(a.senderName, b.senderName) || a.quantity - b.quantity ||
-    compare(a.productName, b.productName) || compare(a.pickingLocation ? `(${a.pickingLocation}) ${a.productName}` : a.productName, b.pickingLocation ? `(${b.pickingLocation}) ${b.productName}` : b.productName) || count(a) - count(b))
+    compare(a.productName, b.productName) || compare(displayName(a), displayName(b)) || count(a) - count(b))
   const wb = new ExcelJS.Workbook()
   await wb.xlsx.load(await generateCjExcel(sorted) as unknown as ExcelJS.Buffer)
   const main = wb.getWorksheet('발주서')!

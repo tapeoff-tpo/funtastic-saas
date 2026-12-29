@@ -4,7 +4,7 @@ const state = vi.hoisted(() => ({ getUser: vi.fn(), access: vi.fn(), classify: v
 vi.mock('@/lib/auth/server', () => ({ createClient: async () => ({ auth: { getUser: state.getUser } }) }))
 vi.mock('@/lib/auth/menu-access', () => ({ assertMenuAccess: state.access }))
 vi.mock('@/lib/admin-accounts/queries', () => ({ getWorkspaceUserId: async () => 'workspace' }))
-vi.mock('@/lib/shipping/excel/cj-review-reader', () => ({ classifyCjReviewOrders: state.classify }))
+vi.mock('@/lib/shipping/excel/cj-review-reader', () => ({ classifyCjReviewOrders: state.classify, MAX_CJ_REVIEW_ORDERS: 5000 }))
 vi.mock('@/lib/shipping/excel/cj-review-pipeline', () => ({ generateCjReviewFromSnapshot: state.generate }))
 import { POST } from './route'
 const id = '00000000-0000-4000-8000-000000000001'
@@ -33,4 +33,20 @@ it('rejects changes while a workbook is being generated', async () => {
     return Buffer.from('synthetic')
   })
   expect((await POST(request({ orderIds: [id], fingerprint: first.fingerprint }))).status).toBe(409)
+})
+it('accepts selections larger than 500 orders up to 5000 and rejects above 5000', async () => {
+  const makeUuid = (i: number) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
+  const bulkIds = Array.from({ length: 1350 }, (_, i) => makeUuid(i + 1))
+  state.classify.mockResolvedValueOnce({
+    snapshot: { orders: bulkIds.map((orderId) => ({ components: [{ orderId }] })) },
+    excluded: [],
+  })
+  const ok = await POST(request({ orderIds: bulkIds }))
+  expect(ok.status).toBe(200)
+  const payload = await ok.json()
+  expect(payload.included).toHaveLength(1350)
+
+  const overLimit = Array.from({ length: 5001 }, (_, i) => makeUuid(i + 1))
+  const rejected = await POST(request({ orderIds: overLimit }))
+  expect(rejected.status).toBe(400)
 })

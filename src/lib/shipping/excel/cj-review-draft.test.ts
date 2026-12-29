@@ -24,6 +24,42 @@ describe('CJ 검토용 초안', () => {
   it('rejects unmapped items', async () => {
     await expect(generateCjReviewDraft([{ ...row('A', '주소', '가'), internalSku: undefined }], new Map())).rejects.toThrow('매핑 SKU')
   })
+  it('populates C, I, M/N/O, T, X, Y columns and avoids double-parenthesizing sector codes', async () => {
+    const fullRow: CjOrderRow = {
+      orderId: 'ord-1',
+      marketplaceOrderId: 'MKT-1',
+      recipientName: '홍길동',
+      recipientPhone: '010-1111-2222',
+      recipientPhone2: '031-333-4444',
+      recipientAddress: '경기 광주시 테스트로 1',
+      productName: '델토 리드줄',
+      optionText: '민트',
+      quantity: 2,
+      internalSku: '112001-0001',
+      marketplaceItemId: '63598943',
+      deliveryMessage: '[abcd1234]문 앞에 놓아주세요',
+      senderName: '도매꾹',
+      senderPhone: '070-7525-7771',
+      senderAddress: '경기 광주시 직동로 8(직동) 물류창고',
+      originalProductName: '강아지 리드줄',
+      currentStock: 0,
+      pickingLocation: '(F1-B-2-3)',
+      adminMemo: 'S',
+    }
+    const bytes = await generateCjReviewDraft([fullRow], new Map())
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.load(bytes as unknown as ExcelJS.Buffer)
+    const main = wb.getWorksheet('발주서')!
+    expect(main.getCell('C2').value).toBe('031-333-4444')
+    expect(main.getCell('E2').value).toBe('(F1-B-2-3) 델토 리드줄')
+    expect(main.getCell('I2').value).toBe('[abcd1234]문 앞에 놓아주세요')
+    expect(main.getCell('M2').value).toBe('도매꾹')
+    expect(main.getCell('N2').value).toBe('070-7525-7771')
+    expect(main.getCell('O2').value).toBe('경기 광주시 직동로 8(직동) 물류창고')
+    expect(main.getCell('T2').value).toBe(0)
+    expect(main.getCell('X2').value).toBe('(F1-B-2-3)')
+    expect(main.getCell('Y2').value).toBe('S')
+  })
 })
 
 it('combines synthetic expanded components, gift matching and stock-list parsing into a workbook', async () => {

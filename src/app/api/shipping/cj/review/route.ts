@@ -3,10 +3,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/auth/server'
 import { assertMenuAccess } from '@/lib/auth/menu-access'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { classifyCjReviewOrders } from '@/lib/shipping/excel/cj-review-reader'
+import { classifyCjReviewOrders, MAX_CJ_REVIEW_ORDERS } from '@/lib/shipping/excel/cj-review-reader'
 import { generateCjReviewFromSnapshot } from '@/lib/shipping/excel/cj-review-pipeline'
 
 export const runtime = 'nodejs'
+export const maxDuration = 300
 function fingerprint(value: unknown): string { return createHash('sha256').update(JSON.stringify(value)).digest('hex') }
 export async function POST(req: NextRequest) {
   const supabase = await createClient()
@@ -16,7 +17,7 @@ export async function POST(req: NextRequest) {
   let body: { orderIds?: unknown; fingerprint?: unknown }
   try { body = await req.json() } catch { return NextResponse.json({ error: '요청 형식이 잘못되었습니다.' }, { status: 400 }) }
   const ids = body.orderIds
-  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 500 || ids.some((id) => typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))) return NextResponse.json({ error: '주문 선택을 확인하세요.' }, { status: 400 })
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_CJ_REVIEW_ORDERS || ids.some((id) => typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))) return NextResponse.json({ error: '주문 선택을 확인하세요.' }, { status: 400 })
   try {
     const workspace = await getWorkspaceUserId(user.id)
     const result = await classifyCjReviewOrders(workspace, ids)

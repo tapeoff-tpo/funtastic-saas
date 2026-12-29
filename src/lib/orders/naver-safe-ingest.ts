@@ -2173,9 +2173,8 @@ export async function runNaverSafeIngest(params: {
     existingInquiryRows,
   } = dryRun
     ? await db.transaction(async (tx) => {
-        await tx.execute(sql`SET TRANSACTION READ ONLY`)
         return loadExistingSnapshot(tx)
-      })
+      }, { isolationLevel: 'repeatable read' })
     : await loadExistingSnapshot(db)
 
   const existingOrdersByMktOrderId = new Map<string, typeof existingOrderRows>()

@@ -122,7 +122,7 @@ export async function getSsjFundData(userId: string, options: { useEcount?: bool
       SELECT purchase_key, amount_cents, paid_at FROM public.ssj_fund_bulk_payments
       WHERE workspace_id = ${userId}::uuid
     `),
-  ]), { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  ]), { isolationLevel: 'repeatable read' })
   const opening = events.find((event) => event.kind === 'opening')
   const cutoff = opening ? new Date(opening.occurred_at).getTime() : null
   const openingDay = opening ? dayInKorea(opening.occurred_at) : null

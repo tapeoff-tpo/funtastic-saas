@@ -1,0 +1,62 @@
+// @vitest-environment node
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import postgres from 'postgres'
+import { drizzle } from 'drizzle-orm/postgres-js'
+import { getTableColumns, getTableName } from 'drizzle-orm'
+import * as schema from '@/lib/db/schema'
+import { companySettings, giftRules, orderItems, orders } from '@/lib/db/schema'
+const url = process.env.CJ_REVIEW_TEST_DATABASE_URL
+const safe = (() => { try { const u = new URL(url ?? ''); return u.hostname === '127.0.0.1' && u.port === '55437' && u.pathname === '/cj_review_test' } catch { return false } })()
+const state = vi.hoisted(() => ({ db: null as unknown }))
+vi.mock('@/lib/db', () => ({ get db() { return state.db } }))
+import { readCjReviewSnapshot } from './cj-review-reader'
+import { expandOrderItemsForDeduction } from '@/lib/inventory/actions'
+const owner = '00000000-0000-4000-8000-000000000001'
+const other = '00000000-0000-4000-8000-000000000002'
+const orderId = '00000000-0000-4000-8000-000000000003'
+const itemId = '00000000-0000-4000-8000-000000000004'
+;(safe ? describe : describe.skip)('CJ review isolated postgres', () => {
+  const client = postgres(url!, { max: 5 })
+  beforeAll(async () => {
+    for (const table of [orders, orderItems, companySettings, giftRules]) {
+      const columns = Object.values(getTableColumns(table)).map((col) => {
+        const type = col.getSQLType() === 'order_status' ? 'text' : col.getSQLType()
+        return `"${col.name}" ${type}`
+      })
+      await client.unsafe(`CREATE TABLE IF NOT EXISTS "${getTableName(table)}" (${columns.join(', ')})`)
+    }
+    state.db = drizzle(client, { schema })
+  })
+  beforeEach(async () => {
+    await client`TRUNCATE orders, order_items, company_settings, gift_rules`
+    await client`INSERT INTO orders (id,user_id,marketplace_id,marketplace_order_id,status,is_held,raw_data,is_copy) VALUES (${orderId},${owner},'fictional','fictional','new',false,'{}',false)`
+    await client`INSERT INTO order_items (id,order_id,product_name,quantity,unit_price,sku_multiplier,fulfillment_code,locked_at,locked_components) VALUES (${itemId},${orderId},'synthetic',1,100,1,'normal',now(),${JSON.stringify({ version: 1, components: [{ sku: 'SYN-A', quantity: 2, productName: '가상 A', optionName: null }, { sku: 'SYN-B', quantity: 1, productName: '가상 B', optionName: null }] })}::jsonb)`
+  })
+  afterAll(async () => { await client.end() })
+  it('enforces workspace isolation and matches inventory deduction components', async () => {
+    await expect(readCjReviewSnapshot(other, [orderId])).rejects.toThrow('찾을 수 없습니다')
+    const snapshot = await readCjReviewSnapshot(owner, [orderId])
+    const deduction = await (state.db as typeof import('@/lib/db').db).transaction((tx) => expandOrderItemsForDeduction(tx, owner, orderId))
+    expect(snapshot.orders[0].components.map((r) => ({ sku: r.internalSku, quantity: r.quantity }))).toEqual(deduction)
+  })
+  it('keeps a stable read-only database view during a concurrent change', async () => {
+    await client.begin('isolation level repeatable read read only', async (tx) => {
+      const before = await tx`SELECT quantity FROM order_items WHERE id = ${itemId}`
+      await client`UPDATE order_items SET quantity = 9 WHERE id = ${itemId}`
+      const after = await tx`SELECT quantity FROM order_items WHERE id = ${itemId}`
+      expect(before[0].quantity).toBe(1)
+      expect(after[0].quantity).toBe(1)
+    })
+    expect((await client`SELECT quantity FROM order_items WHERE id = ${itemId}`)[0].quantity).toBe(9)
+  })
+  it('blocks split parents and children before any export', async () => {
+    for (const role of ['source-parent', 'component']) {
+      await client`UPDATE orders SET raw_data = ${JSON.stringify({ setSplit: { role } })}::jsonb WHERE id = ${orderId}`
+      await expect(readCjReviewSnapshot(owner, [orderId])).rejects.toThrow('세트 분리')
+    }
+  })
+  it('blocks unpersisted qualifying gifts', async () => {
+    await client`INSERT INTO gift_rules (id,user_id,condition_type,trigger_sku,conditions,gift_sku,gift_quantity,is_active) VALUES ('00000000-0000-4000-8000-000000000005',${owner},'sku','SYN-A','[]','GIFT',1,true)`
+    await expect(readCjReviewSnapshot(owner, [orderId])).rejects.toThrow('사은품을 먼저 적용')
+  })
+})

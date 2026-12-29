@@ -13,6 +13,7 @@ import { isValidTransition } from './types'
 import { deductForOrder, restoreForOrder } from '@/lib/inventory/actions'
 import { lockOrderItemsForOrders } from './locking'
 import { logOrderChange, logOrderChanges } from './change-log'
+import { isPreMappingSetSourceParent } from './pre-mapping-set-split-meta'
 
 type ActionResult = { success: boolean; error?: string }
 
@@ -164,6 +165,7 @@ export async function releaseOrder(orderId: string): Promise<ActionResult> {
         status: orders.status,
         isHeld: orders.isHeld,
         previousStatus: orders.previousStatus,
+        rawData: orders.rawData,
       })
       .from(orders)
       .where(eq(orders.id, orderId))
@@ -173,6 +175,9 @@ export async function releaseOrder(orderId: string): Promise<ActionResult> {
       return { success: false, error: 'Order not found' }
     }
 
+    if (isPreMappingSetSourceParent(order.rawData)) {
+      return { success: false, error: '세트 분리 원본 주문은 보류를 해제할 수 없습니다.' }
+    }
     if (!order.isHeld) {
       return { success: false, error: 'Order is not held' }
     }
@@ -262,7 +267,7 @@ export async function forceBulkUpdateStatus(
     // This serializes concurrent manual updates for the same order and prevents
     // a double inventory deduction.
     const lockedOrders = await tx
-      .select({ id: orders.id, status: orders.status, mappedAt: orders.mappedAt })
+      .select({ id: orders.id, status: orders.status, mappedAt: orders.mappedAt, rawData: orders.rawData })
       .from(orders)
       .where(and(eq(orders.userId, userId), inArray(orders.id, orderIdsToUpdate)))
       .for('update')
@@ -273,6 +278,9 @@ export async function forceBulkUpdateStatus(
       .map((orderId) => ({ orderId, error: 'Order not found' }))
     errors.push(...missingAfterLock)
 
+    errors.push(...lockedOrders
+      .filter((order) => isPreMappingSetSourceParent(order.rawData))
+      .map((order) => ({ orderId: order.id, error: '세트 분리 원본 주문의 상태를 변경할 수 없습니다.' })))
     const lockedBlockedIds = new Set(errors.map((error) => error.orderId).filter(Boolean))
     const updateableOrders = lockedOrders.filter((order) => !lockedBlockedIds.has(order.id))
     if (updateableOrders.length === 0) return []

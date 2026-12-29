@@ -9,6 +9,7 @@ const safe = (() => { try { const u = new URL(url ?? ''); return ['127.0.0.1', '
 const state = vi.hoisted(() => ({ db: null as unknown }))
 vi.mock('@/lib/db', () => ({ get db() { return state.db } }))
 import { commitPreMappingSetSplit } from './pre-mapping-set-split'
+import { forceBulkUpdateStatus, releaseOrder } from './actions'
 
 const workspace = '00000000-0000-4000-8000-000000000001'
 const orderId = '00000000-0000-4000-8000-000000000002'
@@ -49,6 +50,12 @@ const components = [
     expect(children.map((row) => row.quantity)).toEqual([2, 4, 6])
     expect((await client`SELECT count(*)::int AS n FROM order_change_logs`)[0].n).toBe(4)
     expect((await client`SELECT count(*)::int AS n FROM shipment_groups`)[0].n).toBe(1)
+  })
+  it('prevents releasing or forcibly changing the preserved parent', async () => {
+    await commitPreMappingSetSplit(workspace, workspace, { orderId, components })
+    expect(await releaseOrder(orderId)).toMatchObject({ success: false })
+    expect(await forceBulkUpdateStatus(workspace, [orderId], 'confirmed')).toMatchObject({ updated: 0 })
+    expect((await client`SELECT is_held, status FROM orders WHERE id = ${orderId}`)[0]).toMatchObject({ is_held: true, status: 'new' })
   })
   it('blocks mapped and locked orders and keeps their source item', async () => {
     await client`UPDATE orders SET mapped_at = now() WHERE id = ${orderId}`

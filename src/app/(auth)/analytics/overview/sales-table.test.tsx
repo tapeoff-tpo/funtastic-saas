@@ -21,4 +21,10 @@ describe('SalesTable', () => {
     const cells = within(within(screen.getByRole('table')).getAllByRole('row')[1]).getAllByRole('cell')
     expect(cells.slice(-3).map((cell) => cell.textContent)).toEqual(['100', '-', '-'])
   })
+
+  it('does not show zero for unavailable costs', () => {
+    render(<SalesTable rows={[row]} totals={row} previousRows={[]} completeMonth={false} costsUnavailable />)
+    const cells = within(within(screen.getByRole('table')).getAllByRole('row')[1]).getAllByRole('cell')
+    expect([cells[3].textContent, cells[5].textContent, cells[6].textContent]).toEqual(['-', '-', '-'])
+  })
 })

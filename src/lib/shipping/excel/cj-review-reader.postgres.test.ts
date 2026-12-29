@@ -124,6 +124,26 @@ const itemId = '00000000-0000-4000-8000-000000000004'
     expect(result.excluded).toEqual([{ orderId: split, reason: expect.stringContaining('세트 분리') }])
     await expect(classifyCjReviewOrders(other, [orderId, split])).rejects.toThrow('찾을 수 없습니다')
   })
+  it('exports complete frozen split children only when no gift rules are active', async () => {
+    const a = '00000000-0000-4000-8000-000000000011'
+    const b = '00000000-0000-4000-8000-000000000012'
+    await client`UPDATE orders SET is_held=true, raw_data=${JSON.stringify({ preMappingSetSplit: { role: 'source-parent', childOrderIds: [a, b] } })}::jsonb WHERE id=${orderId}`
+    for (const [child, sku] of [[a, 'A'], [b, 'B']]) {
+      const raw = { setSplit: { role: 'component' }, preMappingSetSplit: { role: 'component', sourceOrderId: orderId } }
+      const locked = { version: 1, components: [{ sku, quantity: 1, productName: 'synthetic', optionName: null }] }
+      await client`INSERT INTO orders (id,user_id,marketplace_id,marketplace_order_id,status,is_held,raw_data,is_copy) VALUES (${child},${owner},'fictional','split','new',false,${JSON.stringify(raw)}::jsonb,true)`
+      await client`INSERT INTO order_items (id,order_id,product_name,quantity,unit_price,sku_multiplier,fulfillment_code,locked_at,locked_components) VALUES (gen_random_uuid(),${child},'synthetic',1,0,1,'pre-set-split',now(),${JSON.stringify(locked)}::jsonb)`
+    }
+    expect((await classifyCjReviewOrders(owner, [a, b])).snapshot.orders).toHaveLength(2)
+    expect((await classifyCjReviewOrders(owner, [a])).excluded).toHaveLength(1)
+    await client`INSERT INTO gift_rules (id,user_id,condition_type,trigger_sku,conditions,gift_sku,gift_quantity,is_active) VALUES ('00000000-0000-4000-8000-000000000005',${owner},'sku','A','[]','GIFT',1,true)`
+    expect((await classifyCjReviewOrders(owner, [a, b])).excluded).toHaveLength(2)
+    await client`DELETE FROM gift_rules`
+    await client`UPDATE order_items SET locked_components=null WHERE order_id=${b}`
+    const incomplete = await classifyCjReviewOrders(owner, [a,b])
+    expect(incomplete.snapshot.orders).toHaveLength(0)
+    expect(incomplete.excluded).toHaveLength(2)
+  })
   it('blocks unpersisted qualifying gifts', async () => {
     await client`INSERT INTO gift_rules (id,user_id,condition_type,trigger_sku,conditions,gift_sku,gift_quantity,is_active) VALUES ('00000000-0000-4000-8000-000000000005',${owner},'sku','SYN-A','[]','GIFT',1,true)`
     await expect(readCjReviewSnapshot(owner, [orderId])).rejects.toThrow('사은품을 먼저 적용')

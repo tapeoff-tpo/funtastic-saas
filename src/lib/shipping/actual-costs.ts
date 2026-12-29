@@ -67,7 +67,7 @@ const HEADER_CANDIDATES: Record<ActualShippingCostCarrier, {
     orderNumber: ['주문번호', '고객주문번호', '쇼핑몰주문번호'],
     acceptedAt: ['접수일자', '접수일', '인수일자'],
     deliveredAt: ['배송일자', '배송완료일', '배달일자'],
-    packageType: ['박스크기', '포장', '포장구분', '포장형태'],
+    packageType: ['박스타입', '박스크기', '포장', '포장구분', '포장형태'],
     quantity: ['수량', '박스수량', '박스수'],
     paymentType: ['운임구분', '결제구분', '지불방법'],
     shipmentType: ['접수구분', '운송상품', '배송구분'],
@@ -132,6 +132,7 @@ export async function ensureActualShippingCostsTable(): Promise<void> {
   await db.execute(sql`
     CREATE INDEX IF NOT EXISTS actual_shipping_costs_shipment_idx
       ON actual_shipping_costs(shipment_id)
+      WHERE shipment_id IS NOT NULL
   `)
   await db.execute(sql`
     ALTER TABLE actual_shipping_costs
@@ -140,6 +141,7 @@ export async function ensureActualShippingCostsTable(): Promise<void> {
   await db.execute(sql`
     CREATE INDEX IF NOT EXISTS actual_shipping_costs_order_idx
       ON actual_shipping_costs(order_id)
+      WHERE order_id IS NOT NULL
   `)
   await db.execute(sql`
     CREATE INDEX IF NOT EXISTS actual_shipping_costs_user_tracking_lookup_idx
@@ -289,7 +291,7 @@ export async function importActualShippingCosts(data: {
       shipmentType: row.shipmentType,
       sourceFileName: data.sourceFileName,
       rowNumber: row.rowNumber,
-      rawData: row.rawData,
+      rawData: {} as Record<string, unknown>,
       updatedAt: new Date(),
     }
   })
@@ -318,7 +320,7 @@ export async function importActualShippingCosts(data: {
           shipmentType: sql`excluded.shipment_type`,
           sourceFileName: sql`excluded.source_file_name`,
           rowNumber: sql`excluded.row_number`,
-          rawData: sql`excluded.raw_data`,
+          rawData: sql`'{}'::jsonb`,
           updatedAt: sql`excluded.updated_at`,
         },
       })

@@ -92,6 +92,7 @@ const SHIPMENT_DATE_HEADERS = ['출고완료일자', '출고완료 날짜', '출
 const MARKETPLACE_FEE_HEADERS = ['판매자할인금액+수수료']
 const PROFIT_HEADERS = ['순이익액', '순이익', '이익금액']
 const SALES_TOTAL_HEADERS = ['판매가x수량', '판매가×수량']
+const TRACKING_NUMBER_HEADERS = ['송장번호', '운송장번호', '운송장 번호']
 
 // 품목 화면과 매출분석이 같은 Works 원가를 사용하도록 고정한다.
 // p 별칭은 출고반영 집계 CTE의 products 조인에서 사용한다.
@@ -162,7 +163,8 @@ const TABLE_SQL = sql`
   CREATE INDEX IF NOT EXISTS outbound_reflection_batches_user_created_idx
     ON outbound_reflection_batches(user_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS outbound_reflection_lines_user_batch_status_idx
-    ON outbound_reflection_lines(user_id, batch_id, reflection_status, row_number);
+    ON outbound_reflection_lines(user_id, batch_id, reflection_status, row_number)
+    WHERE reflection_status IN ('ready', 'blocked');
   CREATE INDEX IF NOT EXISTS outbound_reflection_lines_user_date_idx
     ON outbound_reflection_lines(user_id, shipment_date, reflection_status);
   CREATE UNIQUE INDEX IF NOT EXISTS outbound_reflection_applied_source_key_idx
@@ -290,26 +292,34 @@ export async function importOutboundReflectionBatch(input: {
     sourceKeyCounts.set(line.sourceKey, (sourceKeyCounts.get(line.sourceKey) ?? 0) + 1)
   }
 
-  const mappedLines = pendingLines.map((line) => buildOutboundLine({
-    ...line,
-    sku: line.row.sku?.trim() || pickByHeaders(line.raw, SABANGNET_SKU_HEADERS) || null,
-    productName: line.row.productName || null,
-    optionText: line.row.optionText || null,
-    quantity: line.row.quantity,
-    salesAmount: resolveOutboundSalesAmount({
-      parsedAmount: line.row.totalAmount,
-      raw: line.raw,
+  const mappedLines = pendingLines.map((line) => ({
+    ...buildOutboundLine({
+      rowNumber: line.rowNumber,
+      sourceOrderNumber: line.sourceOrderNumber,
+      sourceKey: line.sourceKey,
+      shipmentDate: line.shipmentDate,
       marketplaceName: line.marketplaceName,
       marketplaceId: line.marketplaceId,
+      sku: line.row.sku?.trim() || pickByHeaders(line.raw, SABANGNET_SKU_HEADERS) || null,
+      productName: line.row.productName || null,
+      optionText: line.row.optionText || null,
+      quantity: line.row.quantity,
+      salesAmount: resolveOutboundSalesAmount({
+        parsedAmount: line.row.totalAmount,
+        raw: line.raw,
+        marketplaceName: line.marketplaceName,
+        marketplaceId: line.marketplaceId,
+      }),
+      shippingFee: line.row.shippingFee ?? null,
+      marketplaceFee: outboundMarketplaceFee(line.raw, line.marketplaceName),
+      profitAmount: parseCurrency(pickByHeaders(line.raw, PROFIT_HEADERS)),
+      claimType: claimTypeFromText(pickByHeaders(line.raw, ORDER_STATUS_HEADERS)),
+      duplicateInFile: (sourceKeyCounts.get(line.sourceKey) ?? 0) > 1,
+      alreadyApplied: appliedKeys.has(line.sourceKey),
+      legacyConfirmed: legacyKeys.has(line.sourceKey),
+      skuSet,
     }),
-    shippingFee: line.row.shippingFee ?? null,
-    marketplaceFee: outboundMarketplaceFee(line.raw, line.marketplaceName),
-    profitAmount: parseCurrency(pickByHeaders(line.raw, PROFIT_HEADERS)),
-    claimType: claimTypeFromText(pickByHeaders(line.raw, ORDER_STATUS_HEADERS)),
-    duplicateInFile: (sourceKeyCounts.get(line.sourceKey) ?? 0) > 1,
-    alreadyApplied: appliedKeys.has(line.sourceKey),
-    legacyConfirmed: legacyKeys.has(line.sourceKey),
-    skuSet,
+    rawData: buildMinimalOutboundRawData(line.raw),
   }))
 
   const readyRows = mappedLines.filter((line) => line.reflectionStatus === 'ready').length
@@ -326,7 +336,8 @@ export async function importOutboundReflectionBatch(input: {
     RETURNING id
   `))
 
-  for (const chunk of chunks(mappedLines, 300)) {
+  const persistableLines = mappedLines.filter(shouldPersistOutboundReflectionLine)
+  for (const chunk of chunks(persistableLines, 300)) {
     await db.execute(sql`
       INSERT INTO outbound_reflection_lines (
         batch_id, user_id, row_number, source_key, source_order_number, shipment_date,
@@ -337,7 +348,7 @@ export async function importOutboundReflectionBatch(input: {
         ${batch.id}::uuid, ${input.userId}::uuid, ${line.rowNumber}, ${line.sourceKey}, ${line.sourceOrderNumber}, ${line.shipmentDate}::date,
         ${line.marketplaceName || null}, ${line.marketplaceId}, ${line.sku}, ${line.productName}, ${line.optionText}, ${line.quantity},
         ${line.salesAmount}, ${line.shippingFee}, ${line.marketplaceFee}, ${line.profitAmount}, ${line.claimType},
-        ${line.reflectionStatus}, ${JSON.stringify(line.issueCodes)}::jsonb, ${JSON.stringify(line.issueMessages)}::jsonb, ${JSON.stringify(line.raw)}::jsonb
+        ${line.reflectionStatus}, ${JSON.stringify(line.issueCodes)}::jsonb, ${JSON.stringify(line.issueMessages)}::jsonb, ${JSON.stringify(line.rawData)}::jsonb
       )`), sql`, `)}
     `)
   }
@@ -485,7 +496,6 @@ export async function updateOutboundReflectionLine(
     marketplaceFee: number | null
     profitAmount: number | null
     claimType: string | null
-    rawData: RawExcelRow
   }>(await db.execute(sql`
     SELECT
       id,
@@ -503,8 +513,7 @@ export async function updateOutboundReflectionLine(
       shipping_fee AS "shippingFee",
       marketplace_fee AS "marketplaceFee",
       profit_amount AS "profitAmount",
-      claim_type AS "claimType",
-      raw_data AS "rawData"
+      claim_type AS "claimType"
     FROM outbound_reflection_lines
     WHERE id = ${lineId}::uuid
       AND user_id = ${userId}::uuid
@@ -533,7 +542,6 @@ export async function updateOutboundReflectionLine(
     shipmentDate: current.shipmentDate,
     marketplaceName: current.marketplaceName ?? '',
     marketplaceId: current.marketplaceId,
-    raw: current.rawData,
     sku: cleanOptionalString(patch.sku) ?? current.sku,
     productName: cleanOptionalString(patch.productName) ?? current.productName,
     optionText: cleanOptionalString(patch.optionText) ?? current.optionText,
@@ -901,6 +909,22 @@ export async function getOutboundReflectionSalesAggregates(input: {
   }))
 }
 
+export function buildMinimalOutboundRawData(raw: RawExcelRow): RawExcelRow {
+  for (const key of TRACKING_NUMBER_HEADERS) {
+    const value = raw[key]?.trim()
+    if (value) return { 송장번호: value }
+  }
+  const fallback = pickByHeaders(raw, TRACKING_NUMBER_HEADERS)
+  return fallback ? { 송장번호: fallback } : {}
+}
+
+export function shouldPersistOutboundReflectionLine(line: {
+  reflectionStatus: OutboundReflectionStatus
+  issueCodes: OutboundReflectionIssueCode[]
+}): boolean {
+  return !(line.reflectionStatus === 'excluded' && line.issueCodes.includes('already_reflected'))
+}
+
 function buildOutboundLine(input: {
   rowNumber: number
   sourceOrderNumber: string
@@ -908,7 +932,6 @@ function buildOutboundLine(input: {
   shipmentDate: string
   marketplaceName: string
   marketplaceId: string | null
-  raw: RawExcelRow
   sku: string | null
   productName: string | null
   optionText: string | null
@@ -991,7 +1014,10 @@ async function refreshOutboundReflectionBatchCounts(
     SET ready_rows = ${normalized.readyRows},
         blocked_rows = ${normalized.blockedRows},
         applied_rows = ${normalized.appliedRows},
-        excluded_rows = ${normalized.excludedRows},
+        excluded_rows = GREATEST(
+          ${normalized.excludedRows},
+          total_rows - ${normalized.readyRows} - ${normalized.blockedRows} - ${normalized.appliedRows}
+        ),
         applied_at = CASE WHEN ${normalized.readyRows} = 0 AND ${normalized.appliedRows} > 0 THEN NOW() ELSE applied_at END
     WHERE id = ${batchId}::uuid
       AND user_id = ${userId}::uuid

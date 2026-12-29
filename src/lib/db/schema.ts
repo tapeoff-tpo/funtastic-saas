@@ -447,8 +447,12 @@ export const actualShippingCosts = pgTable(
       table.normalizedTrackingNumber,
     ),
     index('actual_shipping_costs_user_imported_idx').on(table.userId, table.importedAt),
-    index('actual_shipping_costs_shipment_idx').on(table.shipmentId),
-    index('actual_shipping_costs_order_idx').on(table.orderId),
+    index('actual_shipping_costs_shipment_idx')
+      .on(table.shipmentId)
+      .where(sql`${table.shipmentId} IS NOT NULL`),
+    index('actual_shipping_costs_order_idx')
+      .on(table.orderId)
+      .where(sql`${table.orderId} IS NOT NULL`),
   ],
 )
 

@@ -1,3 +1,6 @@
+import { GET as getInquiryDetail } from '@/app/api/cs/inquiries/[id]/route'
+import type { InquiryDetailData } from '@/components/cs/inquiry-draft'
+import type { NextRequest } from 'next/server'
 import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { CsCollectPanel } from '@/components/cs/cs-collect-panel'
@@ -56,6 +59,10 @@ export default async function CsInquiriesPage({
     pageSize: 25,
   })
 
+  const firstTicket = result.tickets[0]
+  const initialDraftData = firstTicket ? await loadInitialInquiry(firstTicket.id) : null
+  const initialInquiryDraft = firstTicket && initialDraftData ? { inquiryId: firstTicket.id, data: initialDraftData } : null
+
   return (
     <div className="space-y-2">
       <div className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
@@ -93,6 +100,7 @@ export default async function CsInquiriesPage({
         title="문의"
         showBarcodeLookup={false}
         showInspectionTools={false}
+        initialInquiryDraft={initialInquiryDraft}
         inquirySummary={result.summary}
         replyStatus={result.normalizedReplyStatus}
         filters={{
@@ -105,4 +113,9 @@ export default async function CsInquiriesPage({
       />
     </div>
   )
+}
+
+async function loadInitialInquiry(id: string): Promise<InquiryDetailData | null> {
+  const response = await getInquiryDetail({} as NextRequest, { params: Promise.resolve({ id }) })
+  return response.ok ? await response.json() as InquiryDetailData : null
 }

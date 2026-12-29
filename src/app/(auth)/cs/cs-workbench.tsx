@@ -19,7 +19,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { InquiryDraft } from '@/components/cs/inquiry-draft'
+import { InquiryDraft, type InquiryDetailData } from '@/components/cs/inquiry-draft'
 import { InquiryMarketplaceSummary } from '@/components/cs/inquiry-marketplace-summary'
 import {
   INQUIRY_STATUS_FILTER_OPTIONS,
@@ -66,6 +66,7 @@ interface CsWorkbenchProps {
   title?: string
   showBarcodeLookup?: boolean
   showInspectionTools?: boolean
+  initialInquiryDraft?: { inquiryId: string; data: InquiryDetailData } | null
   inquirySummary?: InquiryMarketplaceSummaryData
   replyStatus?: InquiryReplyStatusFilterValue
   filters: {
@@ -249,6 +250,7 @@ export function CsWorkbench({
   title = '상품검수 / CS 작업함',
   showBarcodeLookup = true,
   showInspectionTools = true,
+  initialInquiryDraft = null,
   inquirySummary,
   replyStatus = '',
   filters,
@@ -259,6 +261,7 @@ export function CsWorkbench({
     tickets[0]?.source ?? null,
   )
   const [closedManually, setClosedManually] = useState(false)
+  const [invalidatedBootstrap, setInvalidatedBootstrap] = useState(false)
   const [localTicketOverrides, setLocalTicketOverrides] = useState<
     Record<string, { status: string; statusLabel: string }>
   >({})
@@ -739,6 +742,7 @@ export function CsWorkbench({
                       return
                     }
                     setDraftDirty(false)
+                    if (activeSelected?.id !== ticket.id || activeSelected.source !== ticket.source) setInvalidatedBootstrap(true)
                     setClosedManually(false)
                     setSelectedId(ticket.id)
                     setSelectedSource(ticket.source)
@@ -880,6 +884,7 @@ export function CsWorkbench({
                         return
                       }
                       setDraftDirty(false)
+                      setInvalidatedBootstrap(true)
                       setClosedManually(true)
                     }}
                     className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
@@ -1012,6 +1017,8 @@ export function CsWorkbench({
                   <InquiryDraft
                     key={activeSelected.id}
                     id={activeSelected.id}
+                    initialInquiryId={initialInquiryDraft?.inquiryId}
+                    initialData={!invalidatedBootstrap ? initialInquiryDraft?.data : null}
                     onDirtyChange={setDraftDirty}
                     onStateSynced={(nextState: InquiryReplyState, nextLabel: string) => {
                       setLocalTicketOverrides((current) => ({

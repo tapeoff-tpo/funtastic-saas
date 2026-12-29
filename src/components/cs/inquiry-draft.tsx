@@ -61,7 +61,7 @@ type VersionConflictInfo = {
   serverUpdatedAt: string | null
 }
 
-type InquiryDetailData = {
+export type InquiryDetailData = {
   canEdit?: boolean
   reply?: ReplySnapshot
   events?: ReplyEvent[]
@@ -174,15 +174,20 @@ function activeSnapshotText(reply: ReplySnapshot): string {
 
 export function InquiryDraft({
   id,
+  initialData = null,
+  initialInquiryId,
   onDirtyChange,
   onStateSynced,
 }: {
   id: string
+  initialData?: InquiryDetailData | null
+  initialInquiryId?: string
   onDirtyChange: (dirty: boolean) => void
   onStateSynced?: (nextState: InquiryReplyState, nextLabel: string) => void
 }) {
-  const [data, setData] = useState<InquiryDetailData | null>(null)
-  const [text, setText] = useState('')
+  const bootstrap = initialInquiryId === id && initialData?.reply && typeof initialData.canEdit === 'boolean' ? initialData : null
+  const [data, setData] = useState<InquiryDetailData | null>(bootstrap)
+  const [text, setText] = useState(() => bootstrap ? activeSnapshotText(deriveFallbackReply(bootstrap)) : '')
   const [reasonNote, setReasonNote] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -195,6 +200,8 @@ export function InquiryDraft({
     setError('')
     setNotice('')
     setReasonNote('')
+    if (bootstrap) return () => controller.abort()
+    setData(null)
     fetch(`/api/cs/inquiries/${id}`, { signal: controller.signal })
       .then(async (res) => {
         if (!res.ok) throw new Error('근거와 초안을 불러오지 못했습니다.')
@@ -210,7 +217,7 @@ export function InquiryDraft({
         if (e.name !== 'AbortError') setError(e.message)
       })
     return () => controller.abort()
-  }, [id, onDirtyChange])
+  }, [id, onDirtyChange, bootstrap])
 
   const reply = data ? deriveFallbackReply(data) : null
   const baselineText = reply ? activeSnapshotText(reply) : ''

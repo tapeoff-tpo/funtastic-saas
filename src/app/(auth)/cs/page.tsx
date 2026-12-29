@@ -1,10 +1,13 @@
+import { GET as getInquiryDetail } from '@/app/api/cs/inquiries/[id]/route'
+import type { InquiryDetailData } from '@/components/cs/inquiry-draft'
+import type { NextRequest } from 'next/server'
 import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
 import { canUseMenu } from '@/lib/auth/menu-permissions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { getCsTickets, getInquiryDraftDetails, type CsFilters, type CsTicket } from '@/lib/cs/queries'
+import { getCsTickets, type CsFilters, type CsTicket } from '@/lib/cs/queries'
 import { CsWorkbench, type SerializableCsTicket } from './cs-workbench'
 
 export const metadata: Metadata = {
@@ -52,7 +55,7 @@ export default async function CsPage({
   const firstTicket = result.tickets[0]
   const initialDraftData =
     firstTicket?.source === 'inquiry' && access && canUseMenu(access, '/cs/inquiries')
-      ? await getInquiryDraftDetails(workspaceUserId, firstTicket.id)
+      ? await loadInitialInquiry(firstTicket.id)
       : null
   const initialInquiryDraft =
     firstTicket && initialDraftData
@@ -77,4 +80,9 @@ export default async function CsPage({
       }}
     />
   )
+}
+
+async function loadInitialInquiry(id: string): Promise<InquiryDetailData | null> {
+  const response = await getInquiryDetail({} as NextRequest, { params: Promise.resolve({ id }) })
+  return response.ok ? await response.json() as InquiryDetailData : null
 }

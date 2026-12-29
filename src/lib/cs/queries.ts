@@ -1,6 +1,6 @@
-import { and, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, count, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
-import { claims, inquiries, marketplaceConnections, orderItems, orders } from '@/lib/db/schema'
+import { claims, inquiries, marketplaceConnections, orderItems, orders, products, shipments } from '@/lib/db/schema'
 import { MARKETPLACE_DISPLAY_NAMES } from '@/lib/marketplace/collect-options'
 import type { ClaimStatus, ClaimType } from '@/lib/orders/types'
 
@@ -85,6 +85,30 @@ export interface CsTicketResult {
   stats: CsTicketStats
   total: number
   marketplaces: Array<{ value: string; label: string }>
+}
+
+export interface InquiryDraftRecord {
+  text: string
+  revision: string
+  status: 'draft' | 'approved'
+  updatedAt: string
+  updatedBy?: string
+}
+
+export interface InquiryDraftDetails {
+  draft: InquiryDraftRecord | null
+  answeredAt: string | null
+  evidence: {
+    orderId: string | null
+    orderStatus: string | null
+    collectedAt: string | null
+    orderUpdatedAt: string | null
+    marketplaceOrderId: string | null
+    items: Array<{ name: string; option: string | null; quantity: number; sku: string | null }>
+    masterProducts: Array<{ sku: string; name: string; description: string | null; updatedAt: string }>
+    delivery: Array<{ carrier: string; tracking: string; shippedAt: string | null; updatedAt: string }>
+    history: Array<{ question: string; answeredAt: string; marketplaceId: string }>
+  }
 }
 
 const CLAIM_TYPES: ClaimType[] = ['cancel', 'return', 'exchange']
@@ -243,57 +267,182 @@ export async function getUnansweredInquiries(
   }
 }
 
+function toIsoOrNull(value: Date | string | null | undefined): string | null {
+  if (!value) return null
+  return value instanceof Date ? value.toISOString() : String(value)
+}
+
+function toIsoString(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : String(value)
+}
+
+export async function getInquiryDraftDetails(
+  workspaceUserId: string,
+  inquiryId: string,
+): Promise<InquiryDraftDetails | null> {
+  const [row] = await db
+    .select({
+      id: inquiries.id,
+      rawData: inquiries.rawData,
+      answeredAt: inquiries.answeredAt,
+      orderId: orders.id,
+      orderStatus: orders.status,
+      marketplaceOrderId: inquiries.marketplaceOrderId,
+      collectedAt: orders.collectedAt,
+      orderUpdatedAt: orders.updatedAt,
+    })
+    .from(inquiries)
+    .leftJoin(orders, and(eq(inquiries.orderId, orders.id), eq(orders.userId, workspaceUserId)))
+    .where(and(eq(inquiries.id, inquiryId), eq(inquiries.userId, workspaceUserId)))
+    .limit(1)
+
+  if (!row) return null
+
+  const [items, delivery, history] = row.orderId
+    ? await Promise.all([
+        db
+          .select({
+            name: orderItems.productName,
+            option: orderItems.optionText,
+            quantity: orderItems.quantity,
+            sku: orderItems.sku,
+          })
+          .from(orderItems)
+          .where(eq(orderItems.orderId, row.orderId)),
+        db
+          .select({
+            carrier: shipments.carrierName,
+            tracking: shipments.trackingNumber,
+            shippedAt: shipments.shippedAt,
+            updatedAt: shipments.updatedAt,
+          })
+          .from(shipments)
+          .where(and(eq(shipments.orderId, row.orderId), eq(shipments.userId, workspaceUserId)))
+          .orderBy(desc(shipments.updatedAt))
+          .limit(5),
+        db
+          .select({
+            question: inquiries.question,
+            answeredAt: inquiries.answeredAt,
+            marketplaceId: inquiries.marketplaceId,
+          })
+          .from(inquiries)
+          .where(
+            and(
+              eq(inquiries.orderId, row.orderId),
+              eq(inquiries.userId, workspaceUserId),
+              ne(inquiries.id, inquiryId),
+              isNotNull(inquiries.answeredAt),
+            ),
+          )
+          .orderBy(desc(inquiries.answeredAt))
+          .limit(5),
+      ])
+    : [[], [], []]
+
+  const skus = items.map((item) => item.sku).filter((sku): sku is string => Boolean(sku))
+  const masterProducts = skus.length > 0
+    ? await db
+        .select({
+          sku: products.internalSku,
+          name: products.name,
+          description: products.description,
+          updatedAt: products.updatedAt,
+        })
+        .from(products)
+        .where(and(eq(products.userId, workspaceUserId), inArray(products.internalSku, skus)))
+    : []
+
+  return {
+    draft: (row.rawData?._csDraft ?? null) as InquiryDraftRecord | null,
+    answeredAt: toIsoOrNull(row.answeredAt),
+    evidence: {
+      orderId: row.orderId,
+      orderStatus: row.orderStatus,
+      collectedAt: toIsoOrNull(row.collectedAt),
+      orderUpdatedAt: toIsoOrNull(row.orderUpdatedAt),
+      marketplaceOrderId: row.marketplaceOrderId,
+      items,
+      masterProducts: masterProducts.map((product) => ({
+        sku: product.sku,
+        name: product.name,
+        description: product.description,
+        updatedAt: toIsoString(product.updatedAt),
+      })),
+      delivery: delivery.map((entry) => ({
+        carrier: entry.carrier,
+        tracking: entry.tracking,
+        shippedAt: toIsoOrNull(entry.shippedAt),
+        updatedAt: toIsoString(entry.updatedAt),
+      })),
+      history: history.map((entry) => ({
+        question: entry.question,
+        answeredAt: toIsoOrNull(entry.answeredAt) ?? '',
+        marketplaceId: entry.marketplaceId,
+      })),
+    },
+  }
+}
+
 export async function getCsTickets(
   userId: string,
   filters: CsFilters = {},
 ): Promise<CsTicketResult> {
   const page = Math.max(filters.page ?? 1, 1)
   const pageSize = Math.min(Math.max(filters.pageSize ?? 25, 10), 100)
+  const sourceFilter = filters.source ?? 'all'
+  const shouldLoadClaims = sourceFilter === 'all' || sourceFilter === 'claim'
+  const shouldLoadInquiries = sourceFilter === 'all' || sourceFilter === 'inquiry'
 
-  const claimRows = await db
-    .select({
-      id: claims.id,
-      orderId: claims.orderId,
-      marketplaceId: claims.marketplaceId,
-      marketplaceClaimId: claims.marketplaceClaimId,
-      claimType: claims.claimType,
-      claimStatus: claims.claimStatus,
-      reason: claims.reason,
-      requestedAt: claims.requestedAt,
-      updatedAt: claims.updatedAt,
-      internalNo: orders.internalNo,
-      marketplaceOrderId: sql<string | null>`COALESCE(${orders.marketplaceOrderId}, ${claims.rawData}->>'marketplaceOrderId')`,
-      buyerName: orders.buyerName,
-      recipientName: orders.recipientName,
-    })
-    .from(claims)
-    .leftJoin(orders, eq(claims.orderId, orders.id))
-    .where(eq(claims.userId, userId))
-    .orderBy(desc(claims.requestedAt))
-    .limit(300)
-
-  const inquiryRows = await db
-    .select({
-      id: inquiries.id,
-      orderId: inquiries.orderId,
-      marketplaceId: inquiries.marketplaceId,
-      marketplaceInquiryId: inquiries.marketplaceInquiryId,
-      marketplaceOrderId: inquiries.marketplaceOrderId,
-      inquiryType: inquiries.inquiryType,
-      question: inquiries.question,
-      answeredAt: inquiries.answeredAt,
-      requestedAt: inquiries.requestedAt,
-      updatedAt: inquiries.updatedAt,
-      orderInternalNo: orders.internalNo,
-      orderMarketplaceOrderId: orders.marketplaceOrderId,
-      buyerName: orders.buyerName,
-      recipientName: orders.recipientName,
-    })
-    .from(inquiries)
-    .leftJoin(orders, eq(inquiries.orderId, orders.id))
-    .where(eq(inquiries.userId, userId))
-    .orderBy(desc(inquiries.requestedAt))
-    .limit(300)
+  const [claimRows, inquiryRows] = await Promise.all([
+    shouldLoadClaims
+      ? db
+          .select({
+            id: claims.id,
+            orderId: claims.orderId,
+            marketplaceId: claims.marketplaceId,
+            marketplaceClaimId: claims.marketplaceClaimId,
+            claimType: claims.claimType,
+            claimStatus: claims.claimStatus,
+            reason: claims.reason,
+            requestedAt: claims.requestedAt,
+            updatedAt: claims.updatedAt,
+            internalNo: orders.internalNo,
+            marketplaceOrderId: sql<string | null>`COALESCE(${orders.marketplaceOrderId}, ${claims.rawData}->>'marketplaceOrderId')`,
+            buyerName: orders.buyerName,
+            recipientName: orders.recipientName,
+          })
+          .from(claims)
+          .leftJoin(orders, eq(claims.orderId, orders.id))
+          .where(eq(claims.userId, userId))
+          .orderBy(desc(claims.requestedAt))
+          .limit(300)
+      : Promise.resolve([]),
+    shouldLoadInquiries
+      ? db
+          .select({
+            id: inquiries.id,
+            orderId: inquiries.orderId,
+            marketplaceId: inquiries.marketplaceId,
+            marketplaceInquiryId: inquiries.marketplaceInquiryId,
+            marketplaceOrderId: inquiries.marketplaceOrderId,
+            inquiryType: inquiries.inquiryType,
+            question: inquiries.question,
+            answeredAt: inquiries.answeredAt,
+            requestedAt: inquiries.requestedAt,
+            updatedAt: inquiries.updatedAt,
+            orderInternalNo: orders.internalNo,
+            orderMarketplaceOrderId: orders.marketplaceOrderId,
+            buyerName: orders.buyerName,
+            recipientName: orders.recipientName,
+          })
+          .from(inquiries)
+          .leftJoin(orders, eq(inquiries.orderId, orders.id))
+          .where(eq(inquiries.userId, userId))
+          .orderBy(desc(inquiries.requestedAt))
+          .limit(300)
+      : Promise.resolve([]),
+  ])
 
   const orderIds = Array.from(
     new Set([

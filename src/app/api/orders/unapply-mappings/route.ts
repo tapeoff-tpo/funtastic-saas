@@ -5,7 +5,7 @@ import { db } from '@/lib/db'
 import { mappingSources, orderItems, orders } from '@/lib/db/schema'
 import { buildMappingIndex, lookupMappingRef, EXACT_OPTION_ID } from '@/lib/orders/mapping-match'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { logOrderChanges } from '@/lib/orders/change-log'
 
 type MappingSourceRow = {
@@ -159,6 +159,7 @@ export async function POST(req: NextRequest) {
       .set({
         mappedAt: null,
         mappedByUserId: null,
+        status: sql`CASE WHEN ${orders.status} = 'confirmed' THEN 'new'::order_status ELSE ${orders.status} END`,
         updatedAt: new Date(),
       })
       .where(and(eq(orders.userId, workspaceUserId), inArray(orders.id, orderIds)))

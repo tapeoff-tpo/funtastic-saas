@@ -16,7 +16,7 @@ import { eq, sql } from 'drizzle-orm'
 import { DataTable } from './data-table'
 import { OrderFilters } from './filters'
 import { OrderTabs } from './order-tabs'
-import { getProfile, getWorkspaceUserId } from '@/lib/admin-accounts/queries'
+import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import type { OrderRow } from './columns'
 import type { OrderFilters as OrderFiltersParams, OrderStatus } from '@/lib/orders/types'
@@ -132,10 +132,7 @@ export default async function OrdersPage({
   if (!user) redirect('/login')
 
   const params = await searchParamsCache.parse(searchParams)
-  const [workspaceUserId, profile] = await Promise.all([
-    getWorkspaceUserId(user.id),
-    getProfile(user.id),
-  ])
+  const workspaceUserId = await getWorkspaceUserId(user.id)
   const hasDateFilter = Boolean(params.dateFrom || params.dateTo || params.datePreset === 'all')
   const selectedStatuses = parseStatusFilter(params.status)
   const singleStatus = selectedStatuses.length === 1 ? selectedStatuses[0] : undefined
@@ -145,6 +142,7 @@ export default async function OrdersPage({
   const multipleMarketplaces = selectedMarketplaces.length > 1 ? selectedMarketplaces : undefined
   const connectionsPromise = db
     .select({
+      id: marketplaceConnections.id,
       marketplaceId: marketplaceConnections.marketplaceId,
       displayName: marketplaceConnections.displayName,
       isManual: marketplaceConnections.isManual,
@@ -215,7 +213,7 @@ export default async function OrdersPage({
         excludeClaimLikeOrders: isGeneralStatusTab,
         includeMappingDetails: needsMappingDetails,
         includeStock: needsStockDetails,
-      })
+      }, connectionsPromise)
     : { orders: [] as Awaited<ReturnType<typeof getOrders>>['orders'], total: 0 }
   const [connections, businessSettings, { orders: orderList, total }] = await Promise.all([
     connectionsPromise,
@@ -334,7 +332,7 @@ export default async function OrdersPage({
           templateRegistrationInDropdown={isMappingDoneTab}
           showMappingColumn={isNewTab || isMappingDoneTab || isConfirmedTab}
           showScanColumn={isScanFilterTab}
-          canUnlockOrderSnapshots={profile?.role === 'super_admin'}
+          canUnlockOrderSnapshots={user.authorization?.access.superAdmin === true}
         />
       ) : (
         <div className="rounded border bg-muted/30 px-6 py-12 text-center text-sm text-muted-foreground">

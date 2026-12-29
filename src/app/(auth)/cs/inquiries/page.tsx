@@ -4,10 +4,10 @@ import { CsCollectPanel } from '@/components/cs/cs-collect-panel'
 import { ManualRegistration } from '@/components/cs/manual-registration'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
-import { canEditMenu } from '@/lib/auth/menu-permissions'
+import { canEditMenu, canUseMenu } from '@/lib/auth/menu-permissions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { isManualCsRegistrationPaused } from '@/lib/cs/manual-registration-config'
-import { getCsTickets, type CsFilters, type CsTicket } from '@/lib/cs/queries'
+import { getCsTickets, getInquiryDraftDetails, type CsFilters, type CsTicket } from '@/lib/cs/queries'
 import { CsWorkbench, type SerializableCsTicket } from '../cs-workbench'
 
 export const metadata: Metadata = {
@@ -51,6 +51,15 @@ export default async function CsInquiriesPage({
   }
 
   const result = await getCsTickets(workspaceUserId, filters)
+  const firstTicket = result.tickets[0]
+  const initialDraftData =
+    firstTicket?.source === 'inquiry' && access && canUseMenu(access, '/cs/inquiries')
+      ? await getInquiryDraftDetails(workspaceUserId, firstTicket.id)
+      : null
+  const initialInquiryDraft =
+    firstTicket && initialDraftData
+      ? { inquiryId: firstTicket.id, data: initialDraftData }
+      : null
 
   return (
     <div className="space-y-2">
@@ -89,6 +98,7 @@ export default async function CsInquiriesPage({
         title="문의"
         showBarcodeLookup={false}
         showInspectionTools={false}
+        initialInquiryDraft={initialInquiryDraft}
         filters={{
           source: 'inquiry',
           workstream: filters.workstream ?? 'all',

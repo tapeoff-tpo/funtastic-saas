@@ -20,7 +20,12 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { InquiryDraft } from '@/components/cs/inquiry-draft'
-import type { CsTicketStats, CsTicketSource, CsWorkstream } from '@/lib/cs/queries'
+import type { CsTicketStats, CsTicketSource, CsWorkstream, InquiryDraftDetails } from '@/lib/cs/queries'
+
+export interface InitialInquiryDraftBootstrap {
+  inquiryId: string
+  data: InquiryDraftDetails
+}
 
 export interface SerializableCsTicket {
   id: string
@@ -59,6 +64,7 @@ interface CsWorkbenchProps {
   title?: string
   showBarcodeLookup?: boolean
   showInspectionTools?: boolean
+  initialInquiryDraft?: InitialInquiryDraftBootstrap | null
   filters: {
     source: string
     workstream: string
@@ -237,10 +243,12 @@ export function CsWorkbench({
   title = '상품검수 / CS 작업함',
   showBarcodeLookup = true,
   showInspectionTools = true,
+  initialInquiryDraft = null,
   filters,
 }: CsWorkbenchProps) {
   const router = useRouter()
   const [selected, setSelected] = useState<SerializableCsTicket | null>(tickets[0] ?? null)
+  const [invalidatedBootstrap, setInvalidatedBootstrap] = useState<InitialInquiryDraftBootstrap | null>(null)
   const [inspection, setInspection] = useState(INSPECTION_OPTIONS[0])
   const [note, setNote] = useState('')
   const [draftDirty, setDraftDirty] = useState(false)
@@ -515,6 +523,9 @@ export function CsWorkbench({
                   key={`${ticket.source}-${ticket.id}`}
                   onClick={() => {
                     if (draftDirty && !window.confirm('저장하지 않은 초안이 있습니다. 다른 문의로 이동하시겠습니까?')) return
+                    if (activeSelected?.id !== ticket.id || activeSelected.source !== ticket.source) {
+                      if (initialInquiryDraft) setInvalidatedBootstrap(initialInquiryDraft)
+                    }
                     setDraftDirty(false)
                     setSelected(ticket)
                   }}
@@ -608,6 +619,7 @@ export function CsWorkbench({
                     type="button"
                     onClick={() => {
                       if (draftDirty && !window.confirm('저장하지 않은 초안이 있습니다. 상세를 닫으시겠습니까?')) return
+                      if (initialInquiryDraft) setInvalidatedBootstrap(initialInquiryDraft)
                       setDraftDirty(false)
                       setSelected(null)
                     }}
@@ -688,7 +700,19 @@ export function CsWorkbench({
                 )}
 
                 {activeSelected.source === 'inquiry' ? (
-                  <InquiryDraft key={activeSelected.id} id={activeSelected.id} onDirtyChange={setDraftDirty} />
+                  <InquiryDraft
+                    key={activeSelected.id}
+                    id={activeSelected.id}
+                    initialData={
+                      initialInquiryDraft &&
+                      invalidatedBootstrap !== initialInquiryDraft &&
+                      initialInquiryDraft.inquiryId === activeSelected.id
+                        ? initialInquiryDraft.data
+                        : null
+                    }
+                    initialInquiryId={initialInquiryDraft?.inquiryId}
+                    onDirtyChange={setDraftDirty}
+                  />
                 ) : (
                   <section className="space-y-2">
                     <div className="flex items-center gap-2 text-sm font-semibold text-gray-950">

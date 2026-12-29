@@ -39,6 +39,13 @@ const itemId = '00000000-0000-4000-8000-000000000004'
     const deduction = await (state.db as typeof import('@/lib/db').db).transaction((tx) => expandOrderItemsForDeduction(tx, owner, orderId))
     expect(snapshot.orders[0].components.map((r) => ({ sku: r.internalSku, quantity: r.quantity }))).toEqual(deduction)
   })
+  it('handles concurrent review requests without changing the order', async () => {
+    const outputs = await Promise.all(Array.from({ length: 6 }, () => readCjReviewSnapshot(owner, [orderId])))
+    expect(outputs.every((output) => output.orders[0].components.length === 2)).toBe(true)
+    const rows = await client`SELECT quantity, locked_components FROM order_items WHERE id = ${itemId}`
+    expect(rows[0].quantity).toBe(1)
+    expect(rows[0].locked_components.components).toHaveLength(2)
+  })
   it('keeps a stable read-only database view during a concurrent change', async () => {
     await client.begin('isolation level repeatable read read only', async (tx) => {
       const before = await tx`SELECT quantity FROM order_items WHERE id = ${itemId}`
@@ -48,6 +55,11 @@ const itemId = '00000000-0000-4000-8000-000000000004'
       expect(after[0].quantity).toBe(1)
     })
     expect((await client`SELECT quantity FROM order_items WHERE id = ${itemId}`)[0].quantity).toBe(9)
+  })
+  it('blocks a gift added after confirmation when inventory cannot resolve mixed snapshots', async () => {
+    await client`INSERT INTO order_items (id,order_id,product_name,marketplace_item_id,quantity,unit_price,sku,sku_multiplier,fulfillment_code) VALUES ('00000000-0000-4000-8000-000000000006',${orderId},'synthetic gift','gift:rule',1,0,'GIFT',1,'gift')`
+    await expect(readCjReviewSnapshot(owner, [orderId])).rejects.toThrow('확정 구성품')
+    await expect((state.db as typeof import('@/lib/db').db).transaction((tx) => expandOrderItemsForDeduction(tx, owner, orderId))).rejects.toThrow('혼합된 주문')
   })
   it('blocks split parents and children before any export', async () => {
     for (const role of ['source-parent', 'component']) {

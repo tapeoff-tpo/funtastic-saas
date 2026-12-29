@@ -4,13 +4,13 @@ import postgres from 'postgres'
 import { drizzle } from 'drizzle-orm/postgres-js'
 import { getTableColumns, getTableName } from 'drizzle-orm'
 import * as schema from '@/lib/db/schema'
-import { companySettings, giftRules, orderItems, orders } from '@/lib/db/schema'
+import { companySettings, giftRules, inventory, inventoryHistory, orderItems, orders } from '@/lib/db/schema'
 const url = process.env.CJ_REVIEW_TEST_DATABASE_URL
 const safe = (() => { try { const u = new URL(url ?? ''); return u.hostname === '127.0.0.1' && u.port === '55437' && u.pathname === '/cj_review_test' } catch { return false } })()
 const state = vi.hoisted(() => ({ db: null as unknown }))
 vi.mock('@/lib/db', () => ({ get db() { return state.db } }))
 import { classifyCjReviewOrders, readCjReviewSnapshot } from './cj-review-reader'
-import { expandOrderItemsForDeduction } from '@/lib/inventory/actions'
+import { deductForOrder, expandOrderItemsForDeduction } from '@/lib/inventory/actions'
 const owner = '00000000-0000-4000-8000-000000000001'
 const other = '00000000-0000-4000-8000-000000000002'
 const orderId = '00000000-0000-4000-8000-000000000003'
@@ -18,17 +18,17 @@ const itemId = '00000000-0000-4000-8000-000000000004'
 ;(safe ? describe : describe.skip)('CJ review isolated postgres', () => {
   const client = postgres(url!, { max: 5 })
   beforeAll(async () => {
-    for (const table of [orders, orderItems, companySettings, giftRules]) {
+    for (const table of [orders, orderItems, companySettings, giftRules, inventory, inventoryHistory]) {
       const columns = Object.values(getTableColumns(table)).map((col) => {
-        const type = col.getSQLType() === 'order_status' ? 'text' : col.getSQLType()
-        return `"${col.name}" ${type}`
+        const type = ['order_status', 'adjustment_reason'].includes(col.getSQLType()) ? 'text' : col.getSQLType()
+        return `"${col.name}" ${type}${col.name === 'id' ? ' DEFAULT gen_random_uuid()' : ''}`
       })
       await client.unsafe(`CREATE TABLE IF NOT EXISTS "${getTableName(table)}" (${columns.join(', ')})`)
     }
     state.db = drizzle(client, { schema })
   })
   beforeEach(async () => {
-    await client`TRUNCATE orders, order_items, company_settings, gift_rules`
+    await client`TRUNCATE orders, order_items, company_settings, gift_rules, inventory, inventory_history`
     await client`INSERT INTO orders (id,user_id,marketplace_id,marketplace_order_id,status,is_held,raw_data,is_copy) VALUES (${orderId},${owner},'fictional','fictional','new',false,'{}',false)`
     await client`INSERT INTO order_items (id,order_id,product_name,quantity,unit_price,sku_multiplier,fulfillment_code,locked_at,locked_components) VALUES (${itemId},${orderId},'synthetic',1,100,1,'normal',now(),${JSON.stringify({ version: 1, components: [{ sku: 'SYN-A', quantity: 2, productName: '가상 A', optionName: null }, { sku: 'SYN-B', quantity: 1, productName: '가상 B', optionName: null }] })}::jsonb)`
   })
@@ -62,6 +62,32 @@ const itemId = '00000000-0000-4000-8000-000000000004'
     const deduction = await (state.db as typeof import('@/lib/db').db).transaction((tx) => expandOrderItemsForDeduction(tx, owner, orderId))
     expect(snapshot.orders[0].components.map((row) => ({ sku: row.internalSku, quantity: row.quantity }))).toEqual(deduction)
     expect(deduction).toContainEqual({ sku: 'GIFT', quantity: 1 })
+  })
+  it('deducts the actual component and added gift quantities in one transaction', async () => {
+    await client`INSERT INTO order_items (id,order_id,product_name,marketplace_item_id,quantity,unit_price,sku,sku_multiplier,fulfillment_code) VALUES ('00000000-0000-4000-8000-000000000006',${orderId},'synthetic gift','gift:rule',1,0,'GIFT',1,'gift')`
+    for (const sku of ['SYN-A', 'SYN-B', 'GIFT']) await client`INSERT INTO inventory (id,user_id,sku,product_name,total_stock,reserved_stock,available_stock,created_at) VALUES (gen_random_uuid(),${owner},${sku},${sku},10,0,10,now())`
+    await (state.db as typeof import('@/lib/db').db).transaction((tx) => deductForOrder(tx, owner, orderId))
+    const rows = await client`SELECT sku,total_stock FROM inventory ORDER BY sku`
+    expect(rows.map((row) => [row.sku, row.total_stock])).toEqual([['GIFT', 9], ['SYN-A', 8], ['SYN-B', 9]])
+    expect((await client`SELECT count(*)::int AS count FROM inventory_history`)[0].count).toBe(3)
+  })
+  it('deducts a split child and its applied gift without deducting the held parent', async () => {
+    const child = '00000000-0000-4000-8000-000000000008'
+    await client`UPDATE orders SET is_held = true, raw_data = '{"setSplit":{"role":"source-parent"}}'::jsonb WHERE id = ${orderId}`
+    await client`INSERT INTO orders (id,user_id,marketplace_id,marketplace_order_id,status,is_held,raw_data,is_copy) VALUES (${child},${owner},'fictional','fictional','new',false,'{"setSplit":{"role":"component"}}',true)`
+    await client`INSERT INTO order_items (id,order_id,product_name,quantity,unit_price,sku_multiplier,fulfillment_code,locked_at,locked_components) VALUES ('00000000-0000-4000-8000-000000000009',${child},'synthetic component',1,0,1,'pre-set-split',now(),${JSON.stringify({ version: 1, components: [{ sku: 'SYN-A', quantity: 2, productName: '가상 A', optionName: null }] })}::jsonb)`
+    await client`INSERT INTO order_items (id,order_id,product_name,marketplace_item_id,quantity,unit_price,sku,sku_multiplier,fulfillment_code) VALUES ('00000000-0000-4000-8000-000000000010',${child},'synthetic gift','gift:rule',1,0,'GIFT',1,'gift')`
+    for (const sku of ['SYN-A', 'SYN-B', 'GIFT']) await client`INSERT INTO inventory (id,user_id,sku,product_name,total_stock,reserved_stock,available_stock,created_at) VALUES (gen_random_uuid(),${owner},${sku},${sku},10,0,10,now())`
+    await (state.db as typeof import('@/lib/db').db).transaction((tx) => deductForOrder(tx, owner, child))
+    const rows = await client`SELECT sku,total_stock FROM inventory ORDER BY sku`
+    expect(rows.map((row) => [row.sku, row.total_stock])).toEqual([['GIFT', 9], ['SYN-A', 8], ['SYN-B', 10]])
+    expect((await client`SELECT is_held FROM orders WHERE id = ${orderId}`)[0].is_held).toBe(true)
+  })
+  it('rolls back all inventory and history when one component is missing', async () => {
+    await client`INSERT INTO inventory (id,user_id,sku,product_name,total_stock,reserved_stock,available_stock,created_at) VALUES (gen_random_uuid(),${owner},'SYN-A','synthetic',10,0,10,now())`
+    await expect((state.db as typeof import('@/lib/db').db).transaction((tx) => deductForOrder(tx, owner, orderId))).rejects.toThrow('출고 재고를 찾을 수 없습니다')
+    expect((await client`SELECT total_stock FROM inventory WHERE sku = 'SYN-A'`)[0].total_stock).toBe(10)
+    expect((await client`SELECT count(*)::int AS count FROM inventory_history`)[0].count).toBe(0)
   })
   it('continues to reject ambiguous non-gift mixed records', async () => {
     await client`INSERT INTO order_items (id,order_id,product_name,quantity,unit_price,sku,sku_multiplier,fulfillment_code) VALUES ('00000000-0000-4000-8000-000000000006',${orderId},'synthetic',1,0,'X',1,'normal')`

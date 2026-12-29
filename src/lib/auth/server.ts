@@ -2,6 +2,7 @@ import { cookies } from 'next/headers'
 import { createHash } from 'node:crypto'
 import { hash } from 'bcryptjs'
 import { LOCAL_SESSION_COOKIE, validateLocalSession, revokeLocalSession, authDatabase } from './local-session'
+import { PROXY_SESSION_COOKIE } from './proxy-session-cookie'
 
 /** Menu and API authentication uses Aiven sessions only. */
 export async function createClient() {
@@ -14,8 +15,8 @@ export async function createClient() {
   return { auth: {
     getUser: async () => ({ data: { user: await current() }, error: null }),
     getClaims: async () => { const user=await current(); return { data:user ? { claims:{sub:user.id,app_metadata:user.app_metadata} }:null,error:null } },
-    signOut: async () => { const token=store.get(LOCAL_SESSION_COOKIE)?.value; if(token)await revokeLocalSession(token);store.delete(LOCAL_SESSION_COOKIE);return {error:null} },
-    exchangeCodeForSession: async (_code: string) => ({error:{message:'External OAuth is not enabled'}}),
+    signOut: async () => { const token=store.get(LOCAL_SESSION_COOKIE)?.value; if(token)await revokeLocalSession(token);store.delete(LOCAL_SESSION_COOKIE);store.delete(PROXY_SESSION_COOKIE);return {error:null} },
+    exchangeCodeForSession: async (code: string) => ({error:{message:code ? 'External OAuth is not enabled' : 'External OAuth is not enabled'}}),
     updateUser: async ({password}:{password:string}) => {
       const user=await current()
       if(!user)return {error:{message:'로그인이 필요합니다.'}}

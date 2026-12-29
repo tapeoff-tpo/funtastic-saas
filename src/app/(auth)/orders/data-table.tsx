@@ -184,6 +184,7 @@ export function DataTable({
             showLogisticsMessageAction={showLogisticsMessageAction}
             allowSelectedExport={allowSelectedExport}
             templateRegistrationInDropdown={templateRegistrationInDropdown}
+            onOpenOrderDetail={(id) => setDetailOrderId(id)}
           />
         </div>
         <div

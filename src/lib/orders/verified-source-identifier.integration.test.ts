@@ -107,6 +107,33 @@ describe('isolated verified source identifier', () => {
     expect((await post(input)).status).toBe(409)
     expect((await client.query('SELECT count(*)::int AS n FROM order_item_source_identifiers')).rows[0]).toEqual({ n: 0 })
   })
+  it('matches punctuation and internal suffix variants only when they resolve to one SKU', async () => {
+    await client.exec(`
+      UPDATE inventory SET product_name = 'fixture product_18제곱미터', option_name = 'blue<10개입>';
+      UPDATE order_items SET product_name = 'fixture product', option_text = 'blue (10개입)';
+      UPDATE mapping_sources SET product_name_snapshot = NULL, option_name_snapshot = 'blue (10개입)', marketplace_option_id = 'blue (10개입)';
+    `)
+    const variantInput = {
+      ...input,
+      productName: 'fixture product',
+      optionText: 'blue (10개입)',
+      sourceItems: [{ ...input.sourceItems[0], productName: 'fixture product', optionText: 'blue (10개입)' }],
+    }
+    const preview = await (await post(variantInput)).json()
+    expect(preview).toMatchObject({ applied: false, canApply: true, sku: 'SKU-1' })
+
+    // Different number must NOT match.
+    await client.exec(`UPDATE inventory SET option_name = 'blue<20개입>'`)
+    expect((await post(variantInput)).status).toBe(409)
+
+    // Two SKUs normalizing to the same key must still fail closed.
+    await client.exec(`
+      UPDATE inventory SET product_name = 'fixture product_집정리', option_name = 'blue<10개입>';
+      INSERT INTO inventory (id, user_id, sku, product_name, option_name) VALUES (gen_random_uuid(), '${workspace}', 'SKU-2', 'fixture product_재고관리용', 'blue(10개입)');
+    `)
+    expect((await post(variantInput)).status).toBe(409)
+    expect((await client.query('SELECT count(*)::int AS n FROM order_item_source_identifiers')).rows[0]).toEqual({ n: 0 })
+  })
   it('does not reuse evidence after the mapping component changes', async () => {
     const preview = await (await post(input)).json()
     expect((await post({ ...input, apply: true, previewToken: preview.previewToken })).status).toBe(200)

@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { useRouter } from 'next/navigation'
 import { ClaimList, MemoPanel } from './[id]/client'
 import { ORDER_STATUS_LABELS, type OrderStatus } from '@/lib/orders/types'
+import { canRemoveGiftInOrderStatus, isGiftOrderItem, isRawGiftMarker } from '@/lib/orders/gift-item'
 import { usesSkuMappingKey } from '@/lib/orders/mapping-key-marketplaces'
 
 const EDITABLE_CONFIRMED_ITEM_STATUSES = new Set<OrderStatus>(['new', 'confirmed', 'preparing', 'ready'])
@@ -39,12 +40,16 @@ const CHANGE_ACTION_LABELS: Record<string, string> = {
   'invoice.send_requested': '송장 송신시작',
   'invoice.sent': '송장 송신',
   'claim.created': '클레임접수',
+  'items.confirmed_updated': '확정상품 수정',
+  'gift.applied': '사은품 적용',
+  'gift.removed': '사은품 삭제',
 }
 
 function displayCollectedProductCode(
   marketplaceId: string,
-  item: { sku?: string | null; marketplaceItemId?: string | null },
+  item: { sku?: string | null; marketplaceItemId?: string | null; fulfillmentCode?: string | null },
 ): string | null {
+  if (isGiftOrderItem(item) || isRawGiftMarker(item.marketplaceItemId)) return null
   return usesSkuMappingKey(marketplaceId) && item.sku
     ? item.sku
     : item.marketplaceItemId ?? null
@@ -99,6 +104,8 @@ interface OrderDetail {
     quantity: number
     unitPrice: string
     sku: string | null
+    fulfillmentCode?: string | null
+    giftRuleName?: string | null
     lockedAt?: string | null
   }>
   claims: Array<{
@@ -196,6 +203,7 @@ export function OrderDetailDialog({ orderId, open, onOpenChange }: Props) {
   const [historyOpen, setHistoryOpen] = useState(false)
   const [editingItems, setEditingItems] = useState(false)
   const [savingItems, setSavingItems] = useState(false)
+  const [removingGiftItemId, setRemovingGiftItemId] = useState<string | null>(null)
   const [itemDrafts, setItemDrafts] = useState<Record<string, {
     sku: string
     productName: string
@@ -320,6 +328,36 @@ export function OrderDetailDialog({ orderId, open, onOpenChange }: Props) {
       toast.error(error instanceof Error ? error.message : '확정상품 수정에 실패했습니다.')
     } finally {
       setSavingItems(false)
+    }
+  }
+
+  const deleteGiftItem = async (itemId: string) => {
+    if (!order || removingGiftItemId) return
+    if (!window.confirm('이 사은품을 주문에서 삭제하시겠습니까?')) return
+
+    setRemovingGiftItemId(itemId)
+    try {
+      const res = await fetch(`/api/orders/${order.id}/items/${itemId}`, {
+        method: 'DELETE',
+      })
+      const data = await res.json().catch(() => ({})) as { error?: string }
+      if (!res.ok) {
+        toast.error(data.error ?? '사은품 삭제에 실패했습니다.')
+        return
+      }
+      const refreshedRes = await fetch(`/api/orders/${order.id}`)
+      if (refreshedRes.ok) {
+        const refreshed = await refreshedRes.json() as { order?: OrderDetail }
+        if (refreshed.order) setOrder(refreshed.order)
+      } else {
+        setOrder((prev) => (prev ? { ...prev, items: prev.items.filter((item) => item.id !== itemId) } : prev))
+      }
+      toast.success('사은품을 삭제했습니다.')
+      router.refresh()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '사은품 삭제에 실패했습니다.')
+    } finally {
+      setRemovingGiftItemId(null)
     }
   }
 
@@ -535,19 +573,45 @@ export function OrderDetailDialog({ orderId, open, onOpenChange }: Props) {
                   )}
                   <ul className="divide-y text-sm">
                     {order.items.map((item) => {
+                      const isGift = isGiftOrderItem(item)
+                      const canRemoveGift = isGift && canRemoveGiftInOrderStatus(order.status) && !editingItems
                       const collectedProductCode = displayCollectedProductCode(order.marketplaceId, item)
                       return (
-                      <li key={item.id} className="flex justify-between gap-3 py-2">
+                      <li
+                        key={item.id}
+                        className={
+                          isGift
+                            ? 'my-1.5 flex justify-between gap-3 rounded-md border border-rose-200 bg-rose-50/60 px-3 py-2.5'
+                            : 'flex justify-between gap-3 py-2'
+                        }
+                      >
                         <div className="flex-1 space-y-1">
-                          <div className="flex gap-2">
-                            <span className="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                              수집상품명
-                            </span>
-                            <span data-no-translate className="text-sm">{item.productName}</span>
-                          </div>
+                          {isGift ? (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="inline-flex shrink-0 items-center rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[11px] font-semibold text-rose-800">
+                                사은품
+                              </span>
+                              <span className="text-xs font-medium text-rose-800">
+                                {item.giftRuleName ? `적용 규칙: ${item.giftRuleName}` : '적용 구분: 사은품'}
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="flex gap-2">
+                              <span className="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                수집상품명
+                              </span>
+                              <span data-no-translate className="text-sm">{item.productName}</span>
+                            </div>
+                          )}
                           <div className="flex flex-wrap items-baseline gap-2">
-                            <span className="shrink-0 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700">
-                              확정상품명
+                            <span
+                              className={
+                                isGift
+                                  ? 'shrink-0 rounded bg-rose-100/80 px-1.5 py-0.5 text-[10px] font-medium text-rose-800'
+                                  : 'shrink-0 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700'
+                              }
+                            >
+                              {isGift ? '사은품명' : '확정상품명'}
                             </span>
                             {editingItems ? (
                               <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.2fr)_minmax(0,0.9fr)_80px]">
@@ -599,14 +663,14 @@ export function OrderDetailDialog({ orderId, open, onOpenChange }: Props) {
                                   placeholder="수량"
                                 />
                               </div>
-                            ) : item.displayName ? (
+                            ) : (item.displayName || isGift) ? (
                               <span className="text-sm font-medium">
                                 {item.sku && (
                                   <span data-no-translate className="mr-2 font-mono text-[10px] text-muted-foreground">
                                     {item.sku}
                                   </span>
                                 )}
-                                <span data-no-translate>{item.displayName}</span>
+                                <span data-no-translate>{item.displayName ?? item.productName}</span>
                               </span>
                             ) : (
                               <span className="text-sm italic text-muted-foreground">미매핑</span>
@@ -632,8 +696,18 @@ export function OrderDetailDialog({ orderId, open, onOpenChange }: Props) {
                             </div>
                           )}
                         </div>
-                        <div className="text-right text-xs">
-                          {Number(item.unitPrice).toLocaleString('ko-KR')}원 × {item.quantity}
+                        <div className="flex flex-col items-end justify-between gap-2 text-right text-xs">
+                          <span>{Number(item.unitPrice).toLocaleString('ko-KR')}원 × {item.quantity}</span>
+                          {canRemoveGift && (
+                            <button
+                              type="button"
+                              onClick={() => void deleteGiftItem(item.id)}
+                              disabled={removingGiftItemId === item.id}
+                              className="rounded border border-red-200 bg-white px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {removingGiftItemId === item.id ? '삭제 중...' : '사은품 삭제'}
+                            </button>
+                          )}
                         </div>
                       </li>
                     )})}

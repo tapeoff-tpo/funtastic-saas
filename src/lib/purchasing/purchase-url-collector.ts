@@ -21,25 +21,99 @@ function eligibleUrlProduct() {
 
 /** Keep new/unregistered products and groups with any non-discontinued option.
  * Only exact codes and explicit purchasing relations establish this identity.
- * The outer workflow table must be aliased as item.
+ *
+ * Preloads the workspace's `purchase_request_items` and discontinued `products`
+ * once per query via CTEs and hash-joins them instead of running a correlated
+ * full scan of `purchase_request_items` per `new_product_workflow_items` row.
  */
-function eligibleUrlWorkflow(userId: string) {
-  return sql`NOT EXISTS (
-    SELECT 1 FROM (
-      SELECT NULLIF(btrim(item.sabangnet_code), '') AS sku
-      UNION SELECT NULLIF(btrim(opt->>'sabangnetOptionCode'), '')
-        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(item.metadata->'optionDetails') = 'array'
-          THEN item.metadata->'optionDetails' ELSE '[]'::jsonb END) opt
-      UNION SELECT NULLIF(btrim(request.sku), '') FROM purchase_request_items request
-        WHERE request.user_id = ${userId}::uuid AND (
-          request.id::text = item.metadata->'purchaseLink'->>'requestId'
-          OR request.raw_data->'productWorkflow'->>'itemId' = item.id::text
-        )
-    ) related LEFT JOIN ${products} ON ${products.userId} = ${userId}::uuid
-      AND ${products.internalSku} = related.sku
-    WHERE related.sku IS NOT NULL
-    HAVING count(*) > 0 AND bool_and(${products.id} IS NOT NULL AND NOT ${eligibleUrlProduct()})
-  )`
+function eligibleWorkflowCte(
+  userId: string,
+  options: { workflowIds?: string[]; requireSourceUrl?: boolean } = {},
+) {
+  const idFilter = options.workflowIds?.length
+    ? sql`AND item.id::text IN (${sql.join(options.workflowIds.map((id) => sql`${id}`), sql`, `)})`
+    : sql``
+  const sourceUrlFilter = options.requireSourceUrl
+    ? sql`AND NULLIF(btrim(item.source_url), '') IS NOT NULL`
+    : sql``
+
+  return sql`
+    WITH candidate_workflows AS (
+      SELECT
+        item.id,
+        item.id::text AS id_text,
+        COALESCE(NULLIF(item.registered_product_name, ''), item.product_name) AS "productName",
+        item.source_url AS "sourceUrl",
+        NULLIF(btrim(item.sabangnet_code), '') AS primary_sku,
+        item.metadata->'purchaseLink'->>'requestId' AS linked_request_id,
+        CASE
+          WHEN jsonb_typeof(item.metadata->'optionDetails') = 'array'
+            THEN item.metadata->'optionDetails'
+          ELSE '[]'::jsonb
+        END AS option_details
+      FROM new_product_workflow_items item
+      WHERE item.user_id = ${userId}::uuid
+        ${sourceUrlFilter}
+        ${idFilter}
+    ),
+    workspace_requests AS MATERIALIZED (
+      SELECT
+        request.id::text AS request_id,
+        request.raw_data->'productWorkflow'->>'itemId' AS workflow_item_id,
+        NULLIF(btrim(request.sku), '') AS sku
+      FROM purchase_request_items request
+      WHERE request.user_id = ${userId}::uuid
+        AND NULLIF(btrim(request.sku), '') IS NOT NULL
+    ),
+    requests_by_id AS (
+      SELECT request_id, sku
+      FROM workspace_requests
+    ),
+    requests_by_workflow_item AS (
+      SELECT workflow_item_id, sku
+      FROM workspace_requests
+      WHERE workflow_item_id IS NOT NULL
+    ),
+    discontinued_skus AS MATERIALIZED (
+      SELECT ${products.internalSku} AS sku
+      FROM ${products}
+      WHERE ${products.userId} = ${userId}::uuid
+      GROUP BY ${products.internalSku}
+      HAVING bool_and(NOT ${eligibleUrlProduct()})
+    ),
+    workflow_related_skus AS (
+      SELECT cw.id, cw.primary_sku AS sku
+      FROM candidate_workflows cw
+      WHERE cw.primary_sku IS NOT NULL
+      UNION ALL
+      SELECT cw.id, NULLIF(btrim(opt->>'sabangnetOptionCode'), '') AS sku
+      FROM candidate_workflows cw
+      CROSS JOIN LATERAL jsonb_array_elements(cw.option_details) opt
+      WHERE NULLIF(btrim(opt->>'sabangnetOptionCode'), '') IS NOT NULL
+      UNION ALL
+      SELECT cw.id, rbi.sku
+      FROM candidate_workflows cw
+      JOIN requests_by_id rbi ON rbi.request_id = cw.linked_request_id
+      WHERE cw.linked_request_id IS NOT NULL
+      UNION ALL
+      SELECT cw.id, rbw.sku
+      FROM candidate_workflows cw
+      JOIN requests_by_workflow_item rbw ON rbw.workflow_item_id = cw.id_text
+    ),
+    ineligible_workflows AS (
+      SELECT wrs.id
+      FROM workflow_related_skus wrs
+      LEFT JOIN discontinued_skus ds ON ds.sku = wrs.sku
+      GROUP BY wrs.id
+      HAVING bool_and(ds.sku IS NOT NULL)
+    ),
+    eligible_workflows AS (
+      SELECT cw.*
+      FROM candidate_workflows cw
+      LEFT JOIN ineligible_workflows iw ON iw.id = cw.id
+      WHERE iw.id IS NULL
+    )
+  `
 }
 
 export type PurchaseUrlQueueItem = {
@@ -238,10 +312,10 @@ export async function getPurchaseUrlVerificationQueue(input: {
   }
 
   const workflowRows = await db.execute<{ id: string; productName: string; sourceUrl: string }>(sql`
-    SELECT id::text, COALESCE(NULLIF(registered_product_name, ''), product_name) AS "productName", source_url AS "sourceUrl"
-    FROM new_product_workflow_items item WHERE item.user_id = ${input.userId}::uuid AND NULLIF(btrim(item.source_url), '') IS NOT NULL
-      AND ${eligibleUrlWorkflow(input.userId)}
-    ORDER BY item.id
+    ${eligibleWorkflowCte(input.userId, { requireSourceUrl: true })}
+    SELECT ew.id_text AS id, ew."productName", ew."sourceUrl"
+    FROM eligible_workflows ew
+    ORDER BY ew.id
   `)
   for (const item of workflowRows) {
     const url = canonicalize1688OfferUrl(item.sourceUrl)
@@ -461,9 +535,12 @@ export async function markPurchaseUrlsAsVerifiedOpen(input: { userId: string; ur
       updated.push({ id: product.id, sku: product.internalSku, productName: product.name })
     }
     const workflows = workflowIds.length ? await tx.execute(sql`
-      UPDATE new_product_workflow_items item SET metadata = item.metadata - 'purchaseUrlVerification', updated_at = now()
-      WHERE item.user_id = ${input.userId}::uuid AND item.id::text IN (${sql.join(workflowIds.map(id => sql`${id}`), sql`, `)})
-        AND ${eligibleUrlWorkflow(input.userId)}
+      ${eligibleWorkflowCte(input.userId, { workflowIds })}
+      UPDATE new_product_workflow_items item
+      SET metadata = item.metadata - 'purchaseUrlVerification', updated_at = now()
+      FROM eligible_workflows ew
+      WHERE item.id = ew.id
+        AND item.user_id = ${input.userId}::uuid
         AND item.metadata->'purchaseUrlVerification'->>'status' = 'confirm_required'
         AND (NULLIF(item.metadata->'purchaseUrlVerification'->>'failedUrl', '') IS NULL
           OR regexp_replace(rtrim(split_part(split_part(item.metadata->'purchaseUrlVerification'->>'failedUrl', '?', 1), '#', 1), '/'), '^http://', 'https://') = ${url})
@@ -488,20 +565,26 @@ export async function markPurchaseUrlsForVerification(input: {
   await ensureNewProductWorkflowTables(input.userId)
   const workflowIds = skus.filter(sku => /^new-product:[0-9a-f-]{36}$/i.test(sku)).map(sku => sku.slice(12))
   const relatedCodes = workflowIds.length ? await db.execute<{ sku: string }>(sql`
-    SELECT DISTINCT sku FROM new_product_workflow_items item
-    CROSS JOIN LATERAL (SELECT item.sabangnet_code AS sku UNION SELECT opt->>'sabangnetOptionCode'
-      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(item.metadata->'optionDetails') = 'array'
-        THEN item.metadata->'optionDetails' ELSE '[]'::jsonb END) opt) codes
-    WHERE item.user_id = ${input.userId}::uuid AND item.id::text IN (${sql.join(workflowIds.map(id => sql`${id}`), sql`, `)})
-      AND ${eligibleUrlWorkflow(input.userId)}
+    ${eligibleWorkflowCte(input.userId, { workflowIds })}
+    SELECT DISTINCT codes.sku
+    FROM new_product_workflow_items item
+    JOIN eligible_workflows ew ON ew.id = item.id
+    CROSS JOIN LATERAL (
+      SELECT item.sabangnet_code AS sku
+      UNION
+      SELECT opt->>'sabangnetOptionCode'
+      FROM jsonb_array_elements(ew.option_details) opt
+    ) codes
+    WHERE item.user_id = ${input.userId}::uuid
       AND regexp_replace(rtrim(split_part(split_part(item.source_url, '?', 1), '#', 1), '/'), '^http://', 'https://') = ${url}
-      AND NULLIF(btrim(sku), '') IS NOT NULL
-    UNION SELECT request.sku FROM purchase_request_items request JOIN new_product_workflow_items item
-      ON (item.metadata->'purchaseLink'->>'requestId' = request.id::text OR request.raw_data->'productWorkflow'->>'itemId' = item.id::text)
-      AND item.user_id = request.user_id
-    WHERE request.user_id = ${input.userId}::uuid AND item.id::text IN (${sql.join(workflowIds.map(id => sql`${id}`), sql`, `)})
-      AND ${eligibleUrlWorkflow(input.userId)}
-      AND regexp_replace(rtrim(split_part(split_part(item.source_url, '?', 1), '#', 1), '/'), '^http://', 'https://') = ${url}
+      AND NULLIF(btrim(codes.sku), '') IS NOT NULL
+    UNION
+    SELECT request.sku
+    FROM purchase_request_items request
+    JOIN eligible_workflows ew
+      ON (ew.linked_request_id = request.id::text OR request.raw_data->'productWorkflow'->>'itemId' = ew.id_text)
+    WHERE request.user_id = ${input.userId}::uuid
+      AND regexp_replace(rtrim(split_part(split_part(ew."sourceUrl", '?', 1), '#', 1), '/'), '^http://', 'https://') = ${url}
   `) : []
   const lookupSkus = [...new Set([...skus.filter(sku => !sku.startsWith('new-product:')), ...relatedCodes.map(row => row.sku)])]
   const sources = lookupSkus.length ? await getPurchaseUrlReplacementSources(input.userId, lookupSkus, url) : []
@@ -559,12 +642,15 @@ export async function markPurchaseUrlsForVerification(input: {
     // Preserve the failing link for review and future verification when no
     // unambiguous newer purchase is available.
     if (workflowIds.length) await tx.execute(sql`
-      UPDATE new_product_workflow_items item SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+      ${eligibleWorkflowCte(input.userId, { workflowIds })}
+      UPDATE new_product_workflow_items item
+      SET metadata = COALESCE(item.metadata, '{}'::jsonb) || jsonb_build_object(
         'purchaseUrlVerification', jsonb_build_object('status', 'confirm_required', 'failedUrl', ${url}::text,
           'reason', ${reason}::text, 'checkedAt', now())), updated_at = now()
-      WHERE user_id = ${input.userId}::uuid AND id::text IN (${sql.join(workflowIds.map(id => sql`${id}`), sql`, `)})
-        AND ${eligibleUrlWorkflow(input.userId)}
-        AND regexp_replace(rtrim(split_part(split_part(source_url, '?', 1), '#', 1), '/'), '^http://', 'https://') = ${url}
+      FROM eligible_workflows ew
+      WHERE item.id = ew.id
+        AND item.user_id = ${input.userId}::uuid
+        AND regexp_replace(rtrim(split_part(split_part(item.source_url, '?', 1), '#', 1), '/'), '^http://', 'https://') = ${url}
     `)
     return { updated, replaced: replacements.length, updatedWorkflow }
   })

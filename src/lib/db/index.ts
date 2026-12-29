@@ -1,7 +1,10 @@
 import { drizzle } from 'drizzle-orm/postgres-js'
 import postgres from 'postgres'
 import * as schema from './schema'
-import { DATABASE_IDLE_SECONDS, keepDatabaseAliveUntilIdle } from './connection-lifecycle'
+import {
+  DATABASE_IDLE_SECONDS,
+  SERVERLESS_IDLE_SESSION_TIMEOUT_MS,
+} from './connection-lifecycle'
 
 const connectionString = process.env.DATABASE_URL!
 const isServerless = Boolean(process.env.VERCEL && process.env.VERCEL_REGION)
@@ -16,14 +19,12 @@ export const client = databaseGlobal.funtasticDatabaseClient ??= postgres(connec
   connect_timeout: 10,
   connection: {
     application_name: applicationName,
-    // Server-side fallback if the function is killed before its idle timer runs.
-    // This never interrupts a query or an open transaction.
-    ...(isServerless ? { idle_session_timeout: '30s' } : {}),
+    // Server-side fallback (in ms, PostgreSQL GUC_UNIT_MS) if the function is
+    // suspended before its client idle timer runs. Never interrupts active queries/tx.
+    ...(isServerless ? { idle_session_timeout: SERVERLESS_IDLE_SESSION_TIMEOUT_MS } : {}),
   },
 })
 
 export const db = drizzle(client, {
   schema,
-  // Use Drizzle's query hook without enabling SQL/parameter debug logging.
-  logger: { logQuery: () => keepDatabaseAliveUntilIdle() },
 })

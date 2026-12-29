@@ -36,6 +36,15 @@ export function sourceIdentifierEligible(input: VerifiedSourceRequest, order: {
     && !item.lockedAt && !item.lockedSku && !item.lockedMappingCodeId
 }
 
+export function normalizeCatalogMatchKey(value: string | null | undefined): string {
+  if (!value) return ''
+  return value
+    .trim()
+    .replace(/_(?:18제곱미터|재고관리용|집정리)\s*$/, '')
+    .replace(/[^0-9a-zA-Z가-힣]+/g, '')
+    .toLowerCase()
+}
+
 export function sourceIdentifierToken(workspaceId: string, input: VerifiedSourceRequest, state: unknown): string {
   const proposal = { ...input, apply: false, previewToken: undefined }
   return createHash('sha256').update(JSON.stringify({ workspaceId, proposal, state })).digest('hex')

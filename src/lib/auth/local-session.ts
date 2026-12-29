@@ -18,20 +18,45 @@ export function authDatabase() {
 }
 const digest = (token: string) => createHash('sha256').update(token).digest('hex')
 
+function mapSessionRow(row: Record<string, unknown>) {
+  const authorization: SessionAuthorization = {
+    deactivatedAt: null,
+    email: String(row.profileEmail),
+    access: {
+      superAdmin: row.role === 'super_admin',
+      allowedMenus: (row.allowedMenus as string[] | null | undefined) ?? null,
+      ...(row.newProductsReadOnly ? { newProductsReadOnly: true } : {}),
+      ...(Array.isArray(row.readOnlyMenus) ? { readOnlyMenus: row.readOnlyMenus as string[] } : {}),
+      canDeletePurchases: Boolean(row.canDeletePurchases ?? false),
+    },
+  }
+  return { id: String(row.id), email: String(row.email), mustChangePassword: false, authorization }
+}
+
 export async function createLocalSession(userId: string) {
   const sql = authDatabase()
   const token = randomBytes(32).toString('base64url')
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
-  const rows = await sql`
-    INSERT INTO app_auth_sessions(token_hash, user_id, expires_at)
-    SELECT ${digest(token)}, a.user_id, ${expiresAt.toISOString()}::timestamptz
-    FROM app_auth_accounts a JOIN user_profiles p ON p.id = a.user_id
-    WHERE a.user_id = ${userId}::uuid AND a.approval_status = 'approved'
-      AND p.deactivated_at IS NULL
-    RETURNING user_id
+  const [row] = await sql`
+    WITH inserted AS (
+      INSERT INTO app_auth_sessions(token_hash, user_id, expires_at)
+      SELECT ${digest(token)}, a.user_id, ${expiresAt.toISOString()}::timestamptz
+      FROM app_auth_accounts a JOIN user_profiles p ON p.id = a.user_id
+      WHERE a.user_id = ${userId}::uuid AND a.approval_status = 'approved'
+        AND p.deactivated_at IS NULL
+      RETURNING user_id
+    )
+    SELECT a.user_id::text AS id, a.email, p.email AS "profileEmail", p.role,
+      m.allowed_menus AS "allowedMenus", m.can_delete_purchases AS "canDeletePurchases",
+      (to_jsonb(m)->>'new_products_read_only')::boolean AS "newProductsReadOnly",
+      to_jsonb(m)->'read_only_menus' AS "readOnlyMenus"
+    FROM inserted s
+    JOIN app_auth_accounts a ON a.user_id = s.user_id
+    JOIN user_profiles p ON p.id = a.user_id
+    LEFT JOIN user_menu_permissions m ON m.user_id = p.id
   `
-  if (!rows.length) throw new Error('Account is not approved')
-  return { token, expiresAt }
+  if (!row) throw new Error('Account is not approved')
+  return { token, expiresAt, user: mapSessionRow(row) }
 }
 
 export const validateLocalSession = cache(async (token?: string) => {
@@ -49,18 +74,7 @@ export const validateLocalSession = cache(async (token?: string) => {
       AND a.approval_status = 'approved' AND p.deactivated_at IS NULL
   `
   if (!row) return null
-  const authorization: SessionAuthorization = {
-    deactivatedAt: null,
-    email: String(row.profileEmail),
-    access: {
-      superAdmin: row.role === 'super_admin',
-      allowedMenus: row.allowedMenus ?? null,
-      ...(row.newProductsReadOnly ? { newProductsReadOnly: true } : {}),
-      ...(Array.isArray(row.readOnlyMenus) ? { readOnlyMenus: row.readOnlyMenus } : {}),
-      canDeletePurchases: row.canDeletePurchases ?? false,
-    },
-  }
-  return { id: String(row.id), email: String(row.email), mustChangePassword: false, authorization }
+  return mapSessionRow(row)
 })
 
 export async function revokeLocalSession(token: string) {

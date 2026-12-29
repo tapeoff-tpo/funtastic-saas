@@ -1,4 +1,6 @@
 import { db } from '@/lib/db'
+import type { LockedComponentsSnapshot } from './locked-components'
+import { hasAnySetSplit } from './pre-mapping-set-split-meta'
 import {
   inventory,
   mappingCodes,
@@ -36,6 +38,7 @@ type Snapshot = {
   lockedQuantity: number
   lockedMappingCodeId: string | null
   lockedMappingCode: string | null
+  lockedComponents: LockedComponentsSnapshot
 }
 
 type SkuInfo = {
@@ -213,12 +216,7 @@ export async function lockOrderItemsForOrders(
     ))
     .where(and(eq(orders.userId, userId), inArray(orderItems.orderId, uniqueOrderIds)))
 
-  const unlockedItems = itemRows.filter((item) =>
-    !item.lockedAt
-    || (!item.lockedSku && !item.lockedMappingCodeId)
-    || !item.lockedProductName
-    || !item.lockedQuantity,
-  )
+  const unlockedItems = itemRows.filter((item) => !item.lockedAt)
   if (unlockedItems.length === 0) return 0
 
   const [sourceRows, componentRows, historicalAliasResult] = await Promise.all([
@@ -334,6 +332,12 @@ export async function lockOrderItemsForOrders(
         lockedQuantity: components.reduce((sum, component) => sum + component.quantity * orderQuantity, 0),
         lockedMappingCodeId: mappingCodeId,
         lockedMappingCode: mappingCodeById.get(mappingCodeId) ?? null,
+        lockedComponents: { version: 1, components: components.map((component) => ({
+          sku: component.sku,
+          quantity: component.quantity * orderQuantity,
+          productName: component.productName ?? component.sku,
+          optionName: component.optionName,
+        })) },
       }
     }
 
@@ -348,6 +352,11 @@ export async function lockOrderItemsForOrders(
       lockedQuantity: orderQuantity,
       lockedMappingCodeId: null,
       lockedMappingCode: null,
+      lockedComponents: { version: 1, components: [{
+        sku: directSku, quantity: orderQuantity,
+        productName: skuInfo?.productName ?? item.productName,
+        optionName: skuInfo?.optionName ?? item.optionText,
+      }] },
     }
   }
 
@@ -388,27 +397,22 @@ export async function unlockOrderItemsForOrders(
   const uniqueOrderIds = Array.from(new Set(orderIds.filter(Boolean)))
   if (uniqueOrderIds.length === 0) return { unlocked: 0 }
 
-  const ownedOrders = await db
-    .select({ id: orders.id })
-    .from(orders)
-    .where(and(eq(orders.userId, userId), inArray(orders.id, uniqueOrderIds)))
-  const ownedOrderIds = ownedOrders.map((order) => order.id)
-  if (ownedOrderIds.length === 0) return { unlocked: 0 }
-
-  const result = await db
-    .update(orderItems)
-    .set({
-      lockedSku: null,
-      lockedProductName: null,
-      lockedOptionName: null,
-      lockedQuantity: null,
-      lockedMappingCodeId: null,
-      lockedMappingCode: null,
-      lockedAt: null,
-      lockedByUserId: null,
-    })
-    .where(inArray(orderItems.orderId, ownedOrderIds))
-    .returning({ id: orderItems.id })
+  const result = await db.transaction(async (tx) => {
+    const ownedOrders = await tx.select({ id: orders.id, status: orders.status, rawData: orders.rawData })
+      .from(orders).where(and(eq(orders.userId, userId), inArray(orders.id, uniqueOrderIds)))
+      .orderBy(orders.id).for('update')
+    if (ownedOrders.some((order) => hasAnySetSplit(order.rawData) || order.status !== 'new')) return null
+    const ownedOrderIds = ownedOrders.map((order) => order.id)
+    if (!ownedOrderIds.length) return []
+    const updated = await tx.update(orderItems).set({
+      lockedSku: null, lockedProductName: null, lockedOptionName: null, lockedQuantity: null,
+      lockedMappingCodeId: null, lockedMappingCode: null, lockedComponents: null, lockedAt: null, lockedByUserId: null,
+    }).where(inArray(orderItems.orderId, ownedOrderIds)).returning({ id: orderItems.id })
+    await tx.update(orders).set({ mappedAt: null, mappedByUserId: null, updatedAt: new Date() })
+      .where(and(eq(orders.userId, userId), inArray(orders.id, ownedOrderIds)))
+    return updated
+  })
+  if (!result) return { unlocked: 0, error: '세트 분리 주문이나 신규 상태가 아닌 주문은 잠금 해제할 수 없습니다.' }
 
   return { unlocked: result.length }
 }

@@ -104,7 +104,7 @@ run('PostgreSQL 18.6 isolated non-destructive schema, RLS, CAS concurrency & sum
     )
     await sqlClient.unsafe(
       readFileSync(
-        path.resolve(process.cwd(), 'src/lib/db/migrations/0070_inquiry_reply_jobs.sql'),
+        path.resolve(process.cwd(), 'src/lib/db/migrations/0072_inquiry_reply_jobs.sql'),
         'utf8',
       ),
     )

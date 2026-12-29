@@ -1,3 +1,4 @@
+import { catalogCandidateFilter } from '@/lib/orders/catalog-candidate-filter'
 import { NextResponse } from 'next/server'
 import { and, eq, inArray } from 'drizzle-orm'
 import { db } from '@/lib/db'
@@ -8,7 +9,7 @@ import { canEditMenu } from '@/lib/auth/menu-permissions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { logOrderChange } from '@/lib/orders/change-log'
 import { isMappingSourceSnapshotCompatible } from '@/lib/orders/mapping-match'
-import { sourceEvidenceHash, sourceIdentifierEligible, sourceIdentifierToken, verifiedSourceRequest } from '@/lib/orders/verified-source-identifier'
+import { normalizeCatalogMatchKey, sourceEvidenceHash, sourceIdentifierEligible, sourceIdentifierToken, verifiedSourceRequest } from '@/lib/orders/verified-source-identifier'
 import { isApprovedLegacyItem } from '@/lib/orders/legacy-funtastic-20261228'
 
 const response = (body: object, status = 200) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } })
@@ -73,12 +74,18 @@ export async function POST(request: Request) {
         tx.select({ sku: productVariants.sku }).from(productVariants).innerJoin(products, eq(products.id, productVariants.productId)).where(and(eq(products.userId, workspaceId), inArray(productVariants.sku, skus))).limit(1),
       ])
       if (!inventoryRows.length && !productRows.length && !variantRows.length) throw new Error('invalid sku')
-      const [exactStock, exactVariants] = await Promise.all([
-        tx.select({ sku: inventory.sku }).from(inventory).where(and(eq(inventory.userId, workspaceId), eq(inventory.productName, item.productName), eq(inventory.optionName, input.optionText))),
-        tx.select({ sku: productVariants.sku }).from(productVariants).innerJoin(products, eq(products.id, productVariants.productId)).where(and(eq(products.userId, workspaceId), eq(products.name, item.productName), eq(productVariants.optionName, input.optionText))),
+      const targetNameKey = normalizeCatalogMatchKey(item.productName)
+      const targetOptionKey = normalizeCatalogMatchKey(input.optionText)
+      const [stockRows, variantRowsForMatch] = await Promise.all([
+        tx.select({ sku: inventory.sku, name: inventory.productName, option: inventory.optionName }).from(inventory).where(and(eq(inventory.userId, workspaceId), catalogCandidateFilter(inventory.productName, targetNameKey), catalogCandidateFilter(inventory.optionName, targetOptionKey))),
+        tx.select({ sku: productVariants.sku, name: products.name, option: productVariants.optionName }).from(productVariants).innerJoin(products, eq(products.id, productVariants.productId)).where(and(eq(products.userId, workspaceId), catalogCandidateFilter(products.name, targetNameKey), catalogCandidateFilter(productVariants.optionName, targetOptionKey))),
       ])
-      const exactSkus = [...new Set([...exactStock, ...exactVariants].map(row => row.sku.trim()).filter(Boolean))]
-      if (exactSkus.length !== 1 || exactSkus[0] !== components[0].sku) throw new Error('ambiguous product name or option')
+      const matchedCatalogSkus = [...stockRows, ...variantRowsForMatch]
+        .filter(row => normalizeCatalogMatchKey(row.name) === targetNameKey && normalizeCatalogMatchKey(row.option) === targetOptionKey)
+        .map(row => row.sku.trim())
+        .filter(Boolean)
+      const exactSkus = [...new Set(matchedCatalogSkus)]
+      if (!targetNameKey || !targetOptionKey || exactSkus.length !== 1 || exactSkus[0] !== components[0].sku) throw new Error('ambiguous product name or option')
       const token = sourceIdentifierToken(workspaceId, input, { status: order.status, mappedAt: order.mappedAt, connection: legacyBatch ? null : connection, item, source, components })
       if (!input.apply) return { applied: false, canApply: true, previewToken: token, sku: components[0].sku }
       if (token !== input.previewToken) throw new Error('concurrent change')

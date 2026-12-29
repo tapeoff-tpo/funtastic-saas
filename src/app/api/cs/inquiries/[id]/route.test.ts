@@ -108,7 +108,7 @@ beforeAll(async () => {
     'utf8',
   )
   const migration0070 = readFileSync(
-    path.resolve(process.cwd(), 'src/lib/db/migrations/0070_inquiry_reply_jobs.sql'),
+    path.resolve(process.cwd(), 'src/lib/db/migrations/0072_inquiry_reply_jobs.sql'),
     'utf8',
   )
   await pg.exec(migration013)

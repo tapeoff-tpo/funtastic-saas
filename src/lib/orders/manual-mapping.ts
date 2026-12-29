@@ -1550,6 +1550,12 @@ export async function safeRematchOrders(
   if (validOrderIds.length > 0) {
     try {
       matchedOrders = await db.transaction(async (tx) => {
+        const current = await tx.select({ id: orders.id, status: orders.status, rawData: orders.rawData })
+          .from(orders).where(and(eq(orders.userId, userId), inArray(orders.id, validOrderIds)))
+          .orderBy(orders.id).for('update')
+        if (current.length !== validOrderIds.length || current.some((order) => order.status !== 'new' || isPreMappingSetSourceParent(order.rawData) || isPreMappingSetHeld(order.rawData))) {
+          throw new Error('주문 상태가 변경되었거나 세트 분리된 원본입니다. 다시 확인해 주세요.')
+        }
         await lockOrderItemsForOrders(tx, userId, validOrderIds, actorUserId)
 
         const unresolvedItems = await tx

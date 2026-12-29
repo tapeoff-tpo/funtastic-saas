@@ -939,10 +939,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (!isUndefinedInquiryReplyTableError(error)) {
       throw error
     }
-    // Pre-migration fallback: preserve PR #15 `_csDraft` save/approve behavior if 0070 DDL is not yet applied.
+    // Pre-migration fallback: preserve PR #15 `_csDraft` save/approve behavior if 0072 DDL is not yet applied.
     if (action !== 'save' && action !== 'approve') {
       return NextResponse.json(
-        { error: '답변 상태 전환 테이블 마이그레이션(0070) 적용 후 사용할 수 있습니다.' },
+        { error: '답변 상태 전환 테이블 마이그레이션(0072) 적용 후 사용할 수 있습니다.' },
         { status: 503 },
       )
     }

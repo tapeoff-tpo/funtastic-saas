@@ -1158,6 +1158,7 @@ export function ShippingActions({
         splitOrders?: number
         createdCopies?: number
         skipped?: number
+        failures?: Array<{ reason: string }>
         error?: string
       }
 
@@ -1166,9 +1167,12 @@ export function ShippingActions({
         return
       }
 
-      if ((data.splitOrders ?? 0) === 0) {
+      if (data.failures?.length) {
+        toast.warning(`${data.failures.length}건 분리 실패: ${data.failures[0].reason}`)
+      }
+      if ((data.splitOrders ?? 0) === 0 && !data.failures?.length) {
         toast.info('분리할 세트 주문이 없습니다.')
-      } else {
+      } else if ((data.splitOrders ?? 0) > 0) {
         toast.success(`세트분리 완료: ${data.splitOrders}건 분리, ${data.createdCopies ?? 0}건 추가`)
       }
       router.refresh()

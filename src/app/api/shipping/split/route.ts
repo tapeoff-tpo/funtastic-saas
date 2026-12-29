@@ -23,6 +23,7 @@ import { orders, shipments, shipmentItems } from '@/lib/db/schema'
 import { eq, and } from 'drizzle-orm'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { lockOrderItemsForOrders } from '@/lib/orders/locking'
+import { isPreMappingSetSourceParent } from '@/lib/orders/pre-mapping-set-split-meta'
 
 interface SplitEntry {
   trackingNumber: string
@@ -74,6 +75,9 @@ export async function POST(req: NextRequest) {
 
   // 트랜잭션: 송장 N개 + 각각의 items + 출고 스냅샷 잠금
   const createdIds = await db.transaction(async (tx) => {
+    const [current] = await tx.select({ isHeld: orders.isHeld, rawData: orders.rawData }).from(orders)
+      .where(and(eq(orders.id, body.orderId), eq(orders.userId, workspaceUserId))).for('update')
+    if (!current || current.isHeld || isPreMappingSetSourceParent(current.rawData)) return null
     const ids: string[] = []
     for (const entry of body.shipments) {
       const [created] = await tx
@@ -109,5 +113,6 @@ export async function POST(req: NextRequest) {
     return ids
   })
 
+  if (!createdIds) return NextResponse.json({ error: '보류 또는 세트 분리 원본 주문은 출고할 수 없습니다.' }, { status: 409 })
   return NextResponse.json({ created: createdIds.length, shipmentIds: createdIds })
 }

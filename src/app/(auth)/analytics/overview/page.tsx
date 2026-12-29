@@ -4,9 +4,9 @@ import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { analyticsMonthKey, type MarketplaceSalesRow } from '@/lib/analytics/sales-dashboard'
 import { SalesTable } from './sales-table'
 import { loadDashboardSales } from './dashboard-sales'
+import { SalesSummary } from './sales-summary'
 
 export const metadata: Metadata = { title: '매출 대시보드' }
-const money = (value: number) => `${Math.round(value).toLocaleString('ko-KR')}원`
 
 export default async function AnalyticsOverviewPage({ searchParams }: { searchParams: Promise<{ month?: string }> }) {
   const user = await getCurrentUser()
@@ -35,9 +35,10 @@ export default async function AnalyticsOverviewPage({ searchParams }: { searchPa
 
   return <div className="space-y-5 text-center">
     <header className="flex flex-wrap items-end justify-between gap-3"><h1 className="text-xl font-bold">매출 대시보드</h1><form className="flex items-end gap-2"><label className="grid gap-1 text-xs text-muted-foreground">조회 월<input type="month" name="month" defaultValue={month} className="h-9 rounded border bg-background px-2 text-sm text-foreground" /></label><button type="submit" className="h-9 rounded border px-4 text-sm">조회</button></form></header>
-    {source === null ? <div role="alert" className="border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">매출 자료를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.</div> : <>
-      <p className="border-l-2 border-amber-500 px-3 py-2 text-sm text-muted-foreground">출고반영 및 로켓·대량 매출 기준입니다. 원가·수수료·배송비와 이익은 집계 개선 중이며 표시하지 않습니다.</p>
-      <section aria-label="매출 요약" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><div className="rounded-md border bg-card p-4"><div className="text-xs text-muted-foreground">선택 월 상품 매출</div><div className="mt-2 text-xl font-semibold tabular-nums">{money(totals.sales)}</div></div><div className="rounded-md border bg-card p-4"><div className="text-xs text-muted-foreground">결제배송비</div><div className="mt-2 text-xl font-semibold tabular-nums">{money(totals.paidShippingFee)}</div></div><div className="rounded-md border bg-card p-4"><div className="text-xs text-muted-foreground">이익금</div><div className="mt-2 text-xl font-semibold">-</div></div><div className="rounded-md border bg-card p-4"><div className="text-xs text-muted-foreground">예상 정산금</div><div className="mt-2 text-xl font-semibold">-</div></div></section>
+    <p className="border-l-2 border-amber-500 px-3 py-2 text-sm text-muted-foreground">출고반영 및 로켓·대량 매출 기준입니다. 예상 매출과 이익은 보고파일 기준 집계 연결 중입니다.</p>
+    {source === null && <div role="alert" className="border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">매출 자료를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.</div>}
+    <SalesSummary sales={source === null ? null : totals.sales} paidShippingFee={source === null ? null : totals.paidShippingFee} />
+    {source !== null && <>
       <SalesTable rows={rows} totals={totals} previousRows={previous} completeMonth={month < analyticsMonthKey() && currentDays >= previousDays} costsUnavailable />
     </>}
   </div>

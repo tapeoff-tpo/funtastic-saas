@@ -46,6 +46,32 @@ describe('request menu authorization', () => {
     expect((await proxy(new NextRequest('https://app.example/manifest.webmanifest'))).headers.get('x-middleware-next')).toBe('1')
     expect(mocks.user).not.toHaveBeenCalled()
   })
+  it('exempts /api/bot/inquiries(/*) from login redirect for bot-token and unauthenticated JSON auth while enforcing menu access for session cookies', async () => {
+    for (const path of [
+      '/api/bot/inquiries',
+      '/api/bot/inquiries/draft-targets',
+      '/api/bot/inquiries/dispatch/claim',
+      '/api/bot/inquiries/inq-1/complete',
+    ]) {
+      const noCookieRes = await proxy(new NextRequest(`https://app.example${path}`, { method: 'POST' }))
+      expect(noCookieRes.headers.get('x-middleware-next')).toBe('1')
+      expect(noCookieRes.headers.get('location')).toBeNull()
+
+      const botTokenRes = await proxy(
+        new NextRequest(`https://app.example${path}`, {
+          method: 'POST',
+          headers: { authorization: 'Bearer bot-secret' },
+        }),
+      )
+      expect(botTokenRes.headers.get('x-middleware-next')).toBe('1')
+      expect(botTokenRes.headers.get('location')).toBeNull()
+    }
+    expect(mocks.user).not.toHaveBeenCalled()
+
+    // Session cookie without /cs/inquiries permission is still blocked with 403
+    const forbiddenSessionRes = await proxy(request('/api/bot/inquiries/draft-targets', 'GET'))
+    expect(forbiddenSessionRes.status).toBe(403)
+  })
   it('clears any residual proxy snapshot cookie when visiting /login', async () => {
     const req = new NextRequest('https://app.example/login', {
       headers: { cookie: 'funtastic_session=revoked; funtastic_proxy_session=stale.sig' },

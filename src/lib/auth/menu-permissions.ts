@@ -149,6 +149,7 @@ const API_MENU_RULES: Array<[string, string[]]> = [
   ['/api/marketplace/credentials', ['/settings/marketplaces']], ['/api/cafe24/callback', ['/settings/marketplaces']],
   ['/api/cs/manual', ['/cs/inquiries', '/orders/claims']],
   ['/api/bot/ingest', ['/orders/import', '/orders/claims', '/cs/inquiries', '/cs']],
+  ['/api/bot/inquiries', ['/cs/inquiries']],
   ['/api/cs/inquiries', ['/cs/inquiries']], ['/api/cs/claims', ['/orders/claims']],
   ['/api/cs/collect', ['/cs/inquiries', '/orders/claims']], ['/api/cs/barcode', ['/cs']],
   ['/api/mobile/inspection', ['/cs']], ['/api/claims', ['/orders', '/orders/claims', '/cs']],

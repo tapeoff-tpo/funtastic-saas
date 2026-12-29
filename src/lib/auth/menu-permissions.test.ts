@@ -49,6 +49,25 @@ describe('menu authorization policy', () => {
     }
     expect(canAccessApi({ superAdmin: false, allowedMenus: ['/purchasing/orders'] }, '/api/bot/ingest', 'POST')).toBe(false)
   })
+  it('allows bot inquiries API only for the /cs/inquiries menu and enforces read-only', () => {
+    const editable = { superAdmin: false, allowedMenus: ['/cs/inquiries'] }
+    const readOnly = { superAdmin: false, allowedMenus: ['/cs/inquiries'], readOnlyMenus: ['/cs/inquiries'] }
+    for (const path of [
+      '/api/bot/inquiries',
+      '/api/bot/inquiries/draft-targets',
+      '/api/bot/inquiries/dispatch-queue',
+      '/api/bot/inquiries/dispatch/claim',
+      '/api/bot/inquiries/sample-id/draft',
+      '/api/bot/inquiries/sample-id/result',
+      '/api/bot/inquiries/sample-id/complete',
+    ]) {
+      expect(canAccessApi(editable, path, 'GET')).toBe(true)
+      expect(canAccessApi(editable, path, 'POST')).toBe(true)
+      expect(canAccessApi(readOnly, path, 'GET')).toBe(true)
+      expect(canAccessApi(readOnly, path, 'POST')).toBe(false)
+      expect(canAccessApi({ superAdmin: false, allowedMenus: ['/orders'] }, path, 'GET')).toBe(false)
+    }
+  })
   it('restricts inquiry and claim workflow APIs to their editable menus', () => {
     for (const [path, menu] of [['/api/cs/inquiries/id', '/cs/inquiries'], ['/api/cs/claims/id/workflow', '/orders/claims']]) {
       expect(canAccessApi({ superAdmin: false, allowedMenus: [menu] }, path, 'POST')).toBe(true)

@@ -1,11 +1,13 @@
 'use client'
 
 import { useState } from 'react'
-import { Copy } from 'lucide-react'
+import { Copy, ExternalLink } from 'lucide-react'
 import type { Purchase1688HistoryEntry } from '@/lib/purchasing/purchase-1688-history'
 
-function CopyOrderNumber({ number }: { number: string }) {
+function OrderNumberActions({ number }: { number: string }) {
   const [result, setResult] = useState<'success' | 'error'>()
+  const searchUrl = new URL('https://air.1688.com/app/ctf-page/trade-order-list/buyer-order-list.html')
+  searchUrl.search = new URLSearchParams({ word: number, page: '1', pageSize: '10' }).toString()
 
   async function copy() {
     try {
@@ -18,7 +20,11 @@ function CopyOrderNumber({ number }: { number: string }) {
 
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      <span className="select-all whitespace-nowrap font-mono text-xs" data-no-translate>{number}</span>
+      <a href={searchUrl.toString()} target="_blank" rel="noopener noreferrer" data-no-translate
+        aria-label={number + ' 1688 주문 검색 (새 탭)'}
+        className="inline-flex items-center gap-1 whitespace-nowrap font-mono text-xs text-primary underline underline-offset-2 hover:no-underline">
+        {number}<ExternalLink className="size-3" aria-hidden="true" />
+      </a>
       <button type="button" onClick={copy} aria-label={number + ' 주문번호 복사'}
         className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-xs hover:bg-muted">
         <Copy className="size-3" aria-hidden="true" />{result === 'success' ? '복사됨' : '복사'}
@@ -51,7 +57,7 @@ export function Purchase1688History({ entries, unavailable = false }: {
               <span>{entry.quantity === null ? '수량 확인 필요' : entry.quantity.toLocaleString('ko-KR') + '개'}</span>
               {entry.unitPriceCny !== null && <span>¥{entry.unitPriceCny.toLocaleString('ko-KR', { maximumFractionDigits: 2 })}/개</span>}
             </div>
-            <CopyOrderNumber number={entry.orderNumber} />
+            <OrderNumberActions number={entry.orderNumber} />
           </div>
         ))}
       </div>

@@ -48,16 +48,23 @@ const itemId = '00000000-0000-4000-8000-000000000004'
   })
   it('keeps a stable read-only database view during a concurrent change', async () => {
     await client.begin('isolation level repeatable read read only', async (tx) => {
-      const before = await tx`SELECT quantity FROM order_items WHERE id = ${itemId}`
+      const before = await tx.unsafe('SELECT quantity FROM order_items WHERE id = $1', [itemId])
       await client`UPDATE order_items SET quantity = 9 WHERE id = ${itemId}`
-      const after = await tx`SELECT quantity FROM order_items WHERE id = ${itemId}`
+      const after = await tx.unsafe('SELECT quantity FROM order_items WHERE id = $1', [itemId])
       expect(before[0].quantity).toBe(1)
       expect(after[0].quantity).toBe(1)
     })
     expect((await client`SELECT quantity FROM order_items WHERE id = ${itemId}`)[0].quantity).toBe(9)
   })
-  it('blocks a gift added after confirmation when inventory cannot resolve mixed snapshots', async () => {
+  it('includes a gift added after confirmation in both review and inventory', async () => {
     await client`INSERT INTO order_items (id,order_id,product_name,marketplace_item_id,quantity,unit_price,sku,sku_multiplier,fulfillment_code) VALUES ('00000000-0000-4000-8000-000000000006',${orderId},'synthetic gift','gift:rule',1,0,'GIFT',1,'gift')`
+    const snapshot = await readCjReviewSnapshot(owner, [orderId])
+    const deduction = await (state.db as typeof import('@/lib/db').db).transaction((tx) => expandOrderItemsForDeduction(tx, owner, orderId))
+    expect(snapshot.orders[0].components.map((row) => ({ sku: row.internalSku, quantity: row.quantity }))).toEqual(deduction)
+    expect(deduction).toContainEqual({ sku: 'GIFT', quantity: 1 })
+  })
+  it('continues to reject ambiguous non-gift mixed records', async () => {
+    await client`INSERT INTO order_items (id,order_id,product_name,quantity,unit_price,sku,sku_multiplier,fulfillment_code) VALUES ('00000000-0000-4000-8000-000000000006',${orderId},'synthetic',1,0,'X',1,'normal')`
     await expect(readCjReviewSnapshot(owner, [orderId])).rejects.toThrow('확정 구성품')
     await expect((state.db as typeof import('@/lib/db').db).transaction((tx) => expandOrderItemsForDeduction(tx, owner, orderId))).rejects.toThrow('혼합된 주문')
   })

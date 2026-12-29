@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { and, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { createClient } from '@/lib/auth/server'
 import { assertMenuAccess, assertMenuEdit } from '@/lib/auth/menu-access'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
+import { getInquiryDraftDetails } from '@/lib/cs/queries'
 import { db } from '@/lib/db'
-import { inquiries, orders, orderItems, products, shipments } from '@/lib/db/schema'
+import { inquiries } from '@/lib/db/schema'
 
 async function identity(edit: boolean): Promise<
   | { ok: false; error: NextResponse }
@@ -26,94 +27,9 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   const auth = await identity(false)
   if (!auth.ok) return auth.error
   const { id } = await params
-  const [row] = await db
-    .select({
-      id: inquiries.id,
-      rawData: inquiries.rawData,
-      answeredAt: inquiries.answeredAt,
-      orderId: orders.id,
-      orderStatus: orders.status,
-      marketplaceOrderId: inquiries.marketplaceOrderId,
-      collectedAt: orders.collectedAt,
-      orderUpdatedAt: orders.updatedAt,
-    })
-    .from(inquiries)
-    .leftJoin(orders, and(eq(inquiries.orderId, orders.id), eq(orders.userId, auth.workspace)))
-    .where(and(eq(inquiries.id, id), eq(inquiries.userId, auth.workspace)))
-    .limit(1)
-  if (!row) return NextResponse.json({ error: '문의를 찾을 수 없습니다.' }, { status: 404 })
-
-  const items = row.orderId
-    ? await db
-        .select({
-          name: orderItems.productName,
-          option: orderItems.optionText,
-          quantity: orderItems.quantity,
-          sku: orderItems.sku,
-        })
-        .from(orderItems)
-        .where(eq(orderItems.orderId, row.orderId))
-    : []
-  const skus = items.map((item) => item.sku).filter((sku): sku is string => Boolean(sku))
-  const masterProducts = skus.length
-    ? await db
-        .select({
-          sku: products.internalSku,
-          name: products.name,
-          description: products.description,
-          updatedAt: products.updatedAt,
-        })
-        .from(products)
-        .where(and(eq(products.userId, auth.workspace), inArray(products.internalSku, skus)))
-    : []
-  const [delivery, history] = row.orderId
-    ? await Promise.all([
-        db
-          .select({
-            carrier: shipments.carrierName,
-            tracking: shipments.trackingNumber,
-            shippedAt: shipments.shippedAt,
-            updatedAt: shipments.updatedAt,
-          })
-          .from(shipments)
-          .where(and(eq(shipments.orderId, row.orderId), eq(shipments.userId, auth.workspace)))
-          .orderBy(desc(shipments.updatedAt))
-          .limit(5),
-        db
-          .select({
-            question: inquiries.question,
-            answeredAt: inquiries.answeredAt,
-            marketplaceId: inquiries.marketplaceId,
-          })
-          .from(inquiries)
-          .where(
-            and(
-              eq(inquiries.orderId, row.orderId),
-              eq(inquiries.userId, auth.workspace),
-              ne(inquiries.id, id),
-              isNotNull(inquiries.answeredAt),
-            ),
-          )
-          .orderBy(desc(inquiries.answeredAt))
-          .limit(5),
-      ])
-    : [[], []]
-
-  return NextResponse.json({
-    draft: row.rawData?._csDraft ?? null,
-    answeredAt: row.answeredAt,
-    evidence: {
-      orderId: row.orderId,
-      orderStatus: row.orderStatus,
-      collectedAt: row.collectedAt,
-      orderUpdatedAt: row.orderUpdatedAt,
-      marketplaceOrderId: row.marketplaceOrderId,
-      items,
-      masterProducts,
-      delivery,
-      history,
-    },
-  })
+  const details = await getInquiryDraftDetails(auth.workspace, id)
+  if (!details) return NextResponse.json({ error: '문의를 찾을 수 없습니다.' }, { status: 404 })
+  return NextResponse.json(details)
 }
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {

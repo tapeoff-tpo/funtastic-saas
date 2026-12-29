@@ -186,6 +186,7 @@ export const navSections: NavSection[] = [
     items: [
       { href: '/analytics/overview', label: '대시보드', icon: BarChart3 },
       { href: '/analytics/channels', label: '매출분석', icon: BarChart3 },
+      { href: '/analytics/data-uploads', label: '자료 업로드', icon: FileSpreadsheet },
       { href: '/settings/market-settings', label: '설정', icon: Store },
       { href: '/analytics/settlements', label: '정산 캘린더', icon: CalendarDays },
       { href: '/analytics/rocket-outbound', label: '로켓배송/대량 매출', icon: FileSpreadsheet },

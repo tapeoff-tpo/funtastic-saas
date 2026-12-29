@@ -1,8 +1,8 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
-import { useQueryStates, parseAsString, parseAsInteger } from 'nuqs'
-import { Check, ChevronDown, Search } from 'lucide-react'
+import { useQueryStates, parseAsString, parseAsInteger, parseAsBoolean } from 'nuqs'
+import { Check, ChevronDown, Gift, Search } from 'lucide-react'
 import { ORDER_STATUS_LABELS, type OrderSearchField, type OrderStatus } from '@/lib/orders/types'
 import { CARRIERS } from '@/lib/shipping/carrier-codes'
 
@@ -359,6 +359,7 @@ export function OrderFilters({
     archive: parseAsString,
     carrier: parseAsString,
     marketplace: parseAsString,
+    hasGift: parseAsBoolean,
     search: parseAsString,
     searchField: parseAsString,
     dateField: parseAsString,
@@ -379,6 +380,7 @@ export function OrderFilters({
     filters.archive,
     filters.carrier,
     filters.marketplace,
+    filters.hasGift,
     filters.search,
     filters.searchField,
     filters.dateField,
@@ -435,6 +437,7 @@ export function OrderFilters({
       archive: null,
       carrier: null,
       marketplace: null,
+      hasGift: null,
       search: null,
       searchField: null,
       dateField: null,
@@ -767,6 +770,42 @@ export function OrderFilters({
           </button>
         </form>
       </div>
+
+      {/* Gift filter */}
+      <label
+        htmlFor="filter-has-gift"
+        className={`inline-flex h-9 cursor-pointer select-none items-center gap-1.5 rounded-md border px-3 text-sm font-medium transition-colors ${
+          draftFilters.hasGift
+            ? 'border-rose-300 bg-rose-50 text-rose-800'
+            : 'bg-background text-foreground hover:bg-muted/40'
+        }`}
+      >
+        <input
+          id="filter-has-gift"
+          type="checkbox"
+          checked={Boolean(draftFilters.hasGift)}
+          onChange={(e) => {
+            const nextHasGift = e.target.checked ? true : null
+            const nextDraft = {
+              ...draftFilters,
+              hasGift: nextHasGift,
+              page: 1,
+            }
+            setDraftFilters(nextDraft)
+            const trimmed = searchInput.trim()
+            startTransition(() => {
+              void setFilters({
+                ...nextDraft,
+                search: trimmed || null,
+                page: 1,
+              })
+            })
+          }}
+          className="h-3.5 w-3.5 rounded border-rose-300 accent-rose-600"
+        />
+        <Gift className="h-3.5 w-3.5 text-rose-600" aria-hidden="true" />
+        <span>사은품 포함 주문</span>
+      </label>
 
       {/* Reset */}
       <button

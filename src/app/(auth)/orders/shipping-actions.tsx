@@ -9,10 +9,12 @@ import { InvoiceUploadDialog } from './invoice-upload-dialog'
 import { ExcelImportDialog } from './excel-import-dialog'
 import { LogisticsMessageDialog } from './logistics-message-dialog'
 import { GiftRulesDialog } from './gift-rules-dialog'
+import { GiftApplyResultDialog } from './gift-apply-result-dialog'
 import { bulkCombineByContactAction } from './combined-actions'
 import { forceBulkChangeStatusAction } from './actions'
 import type { OrderRow } from './columns'
 import type { OrderStage } from '@/lib/orders/types'
+import { isGiftOrderItem, isRawGiftMarker, type AppliedGiftItem } from '@/lib/orders/gift-item'
 import { getIntegrationMethod } from '@/lib/marketplace/integration-methods'
 import { usesSkuMappingKey } from '@/lib/orders/mapping-key-marketplaces'
 import { stripMappingTextWrapper } from '@/lib/orders/mapping-match'
@@ -99,6 +101,7 @@ interface ShippingActionsProps {
   showLogisticsMessageAction?: boolean
   allowSelectedExport?: boolean
   templateRegistrationInDropdown?: boolean
+  onOpenOrderDetail?: (orderId: string) => void
 }
 
 /** Download a file by fetching — allows catching errors from the server */
@@ -302,6 +305,7 @@ export function ShippingActions({
   showLogisticsMessageAction = true,
   allowSelectedExport = true,
   templateRegistrationInDropdown = false,
+  onOpenOrderDetail,
 }: ShippingActionsProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -310,6 +314,11 @@ export function ShippingActions({
   const [logisticsMsgOpen, setLogisticsMsgOpen] = useState(false)
   const [mappingDialogOpen, setMappingDialogOpen] = useState(false)
   const [giftRulesOpen, setGiftRulesOpen] = useState(false)
+  const [giftApplyResult, setGiftApplyResult] = useState<{
+    applied: number
+    skipped: number
+    items: AppliedGiftItem[]
+  } | null>(null)
   const [applyingMappings, setApplyingMappings] = useState(false)
   const [allMappingProgress, setAllMappingProgress] = useState<number | null>(null)
   const [confirmingAllMapped, setConfirmingAllMapped] = useState(false)
@@ -824,7 +833,7 @@ export function ShippingActions({
   const mappingTargets = useMemo<MappingTarget[]>(() => {
     return ordersForMapping
       .flatMap((order) => order.items
-        .filter((item) => item.marketplaceItemId)
+        .filter((item) => item.marketplaceItemId && !isGiftOrderItem(item) && !isRawGiftMarker(item.marketplaceItemId))
         .map((item) => ({
           orderId: order.id,
           marketplaceId: order.marketplaceId,
@@ -1186,15 +1195,27 @@ export function ShippingActions({
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ orderIds: scope }),
       })
-      const data = await res.json().catch(() => ({})) as { applied?: number; message?: string; error?: string }
+      const data = await res.json().catch(() => ({})) as {
+        applied?: number
+        skipped?: number
+        appliedItems?: AppliedGiftItem[]
+        message?: string
+        error?: string
+      }
       if (!res.ok) {
         toast.error(data.error ?? '사은품 적용 실패')
         return
       }
-      if ((data.applied ?? 0) === 0) {
+      const appliedCount = data.applied ?? 0
+      if (appliedCount === 0) {
         toast.info(data.message ?? '적용할 사은품이 없습니다.')
       } else {
-        toast.success(`사은품 ${data.applied}건 추가`)
+        toast.success(`사은품 ${appliedCount}건 추가`)
+        setGiftApplyResult({
+          applied: appliedCount,
+          skipped: data.skipped ?? 0,
+          items: data.appliedItems ?? [],
+        })
       }
       router.refresh()
     } finally {
@@ -1580,6 +1601,18 @@ export function ShippingActions({
       <GiftRulesDialog
         open={giftRulesOpen}
         onOpenChange={setGiftRulesOpen}
+      />
+
+      <GiftApplyResultDialog
+        key={giftApplyResult ? `${giftApplyResult.applied}-${giftApplyResult.items.map((item) => item.itemId).join(',')}` : 'closed'}
+        open={giftApplyResult !== null}
+        onOpenChange={(open) => {
+          if (!open) setGiftApplyResult(null)
+        }}
+        applied={giftApplyResult?.applied ?? 0}
+        skipped={giftApplyResult?.skipped ?? 0}
+        items={giftApplyResult?.items ?? []}
+        onOpenOrderDetail={onOpenOrderDetail}
       />
 
       {rpaInvoiceFailure && (

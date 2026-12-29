@@ -1,32 +1,47 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { inquiryHandoffStatus } from '@/lib/cs/handoff-readiness'
+import type { InquiryDraftDetails } from '@/lib/cs/queries'
 
-type Draft = { text: string; revision: string; status: 'draft' | 'approved'; updatedAt: string }
-type Data = {
-  draft: Draft | null
-  answeredAt: string | null
-  evidence: {
-    orderId: string | null
-    orderStatus: string | null
-    collectedAt: string | null
-    orderUpdatedAt: string | null
-    marketplaceOrderId: string | null
-    items: Array<{ name: string; option: string | null; quantity: number }>
-    masterProducts: Array<{ sku: string; name: string; description: string | null; updatedAt: string }>
-    delivery: Array<{ carrier: string; tracking: string; shippedAt: string | null; updatedAt: string }>
-    history: Array<{ question: string; answeredAt: string; marketplaceId: string }>
-  }
-}
+type Data = InquiryDraftDetails
 
-export function InquiryDraft({ id, onDirtyChange }: { id: string; onDirtyChange: (dirty: boolean) => void }) {
-  const [data, setData] = useState<Data | null>(null)
-  const [text, setText] = useState('')
-  const [error, setError] = useState('')
+export function InquiryDraft({
+  id,
+  initialData,
+  initialInquiryId,
+  onDirtyChange,
+}: {
+  id: string
+  initialData?: InquiryDraftDetails | null
+  initialInquiryId?: string
+  onDirtyChange: (dirty: boolean) => void
+}) {
+  const matchedInitialData =
+    initialData && (initialInquiryId === undefined || initialInquiryId === id) ? initialData : null
+
+  const [loaded, setLoaded] = useState<{ forId: string; value: Data } | null>(() =>
+    matchedInitialData ? { forId: id, value: matchedInitialData } : null,
+  )
+  const [textState, setTextState] = useState<{ forId: string; value: string }>(() => ({
+    forId: id,
+    value: matchedInitialData?.draft?.text ?? '',
+  }))
+  const [errorState, setErrorState] = useState<{ forId: string; value: string } | null>(null)
   const [busy, setBusy] = useState(false)
+  const skipInitialFetchForIdRef = useRef<string | null>(matchedInitialData ? id : null)
+
+  const data = loaded?.forId === id ? loaded.value : null
+  const text = textState.forId === id ? textState.value : ''
+  const error = errorState?.forId === id ? errorState.value : ''
 
   useEffect(() => {
+    if (skipInitialFetchForIdRef.current === id) {
+      onDirtyChange(false)
+      return
+    }
+
+    skipInitialFetchForIdRef.current = null
     const controller = new AbortController()
     fetch(`/api/cs/inquiries/${id}`, { signal: controller.signal })
       .then(async (res) => {
@@ -34,12 +49,13 @@ export function InquiryDraft({ id, onDirtyChange }: { id: string; onDirtyChange:
         return res.json() as Promise<Data>
       })
       .then((value) => {
-        setData(value)
-        setText(value.draft?.text ?? '')
+        setLoaded({ forId: id, value })
+        setTextState({ forId: id, value: value.draft?.text ?? '' })
+        setErrorState(null)
         onDirtyChange(false)
       })
       .catch((e) => {
-        if (e.name !== 'AbortError') setError(e.message)
+        if (e.name !== 'AbortError') setErrorState({ forId: id, value: e.message })
       })
     return () => controller.abort()
   }, [id, onDirtyChange])
@@ -57,7 +73,7 @@ export function InquiryDraft({ id, onDirtyChange }: { id: string; onDirtyChange:
   async function submit(action: 'save' | 'approve') {
     if (action === 'approve' && !window.confirm('저장된 초안을 승인하시겠습니까? 몰에는 게시되지 않습니다.')) return
     setBusy(true)
-    setError('')
+    setErrorState(null)
     try {
       const response = await fetch(`/api/cs/inquiries/${id}`, {
         method: 'POST',
@@ -66,11 +82,18 @@ export function InquiryDraft({ id, onDirtyChange }: { id: string; onDirtyChange:
       })
       const result = await response.json()
       if (!response.ok) throw new Error(result.error ?? '저장하지 못했습니다.')
-      setData((current) => (current ? { ...current, draft: result.draft } : current))
-      setText(result.draft.text)
+      setLoaded((current) =>
+        current && current.forId === id
+          ? { forId: id, value: { ...current.value, draft: result.draft } }
+          : current,
+      )
+      setTextState({ forId: id, value: result.draft.text })
       onDirtyChange(false)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '저장하지 못했습니다.')
+      setErrorState({
+        forId: id,
+        value: e instanceof Error ? e.message : '저장하지 못했습니다.',
+      })
     } finally {
       setBusy(false)
     }
@@ -132,7 +155,7 @@ export function InquiryDraft({ id, onDirtyChange }: { id: string; onDirtyChange:
           if (text && !window.confirm('현재 편집 내용을 확인 필요 항목이 포함된 초안으로 교체하시겠습니까?')) return
           const product = data.evidence.items[0]?.name
           const generated = `안녕하세요. 문의해 주셔서 감사합니다.\n${product ? `문의하신 ${product} 관련 내용을 확인하고 있습니다.\n` : ''}[확인 필요: 문의에 대한 답변을 작성해 주세요]\n감사합니다.`
-          setText(generated)
+          setTextState({ forId: id, value: generated })
           onDirtyChange(generated.trim() !== (data.draft?.text ?? ''))
         }}
       >
@@ -142,7 +165,7 @@ export function InquiryDraft({ id, onDirtyChange }: { id: string; onDirtyChange:
         aria-label="문의 답변 초안"
         value={text}
         onChange={(e) => {
-          setText(e.target.value)
+          setTextState({ forId: id, value: e.target.value })
           onDirtyChange(e.target.value.trim() !== (data.draft?.text ?? ''))
         }}
         rows={7}

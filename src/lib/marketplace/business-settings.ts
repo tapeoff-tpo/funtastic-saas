@@ -8,24 +8,7 @@ export interface MarketplaceBusinessSetting {
   salesFeePercent: string
 }
 
-export async function ensureMarketplaceBusinessSettingsTable(): Promise<void> {
-  await db.execute(sql`
-    CREATE TABLE IF NOT EXISTS marketplace_business_settings (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id uuid NOT NULL,
-      marketplace_id varchar(100) NOT NULL,
-      system_marketplace_name varchar(100) NOT NULL DEFAULT '',
-      sales_export_marketplace_id varchar(100) NOT NULL DEFAULT '',
-      sales_fee_percent numeric(7, 4),
-      created_at timestamptz NOT NULL DEFAULT now(),
-      updated_at timestamptz NOT NULL DEFAULT now(),
-      UNIQUE (user_id, marketplace_id)
-    )
-  `)
-}
-
 export async function listMarketplaceBusinessSettings(userId: string): Promise<MarketplaceBusinessSetting[]> {
-  await ensureMarketplaceBusinessSettingsTable()
   const result = await db.execute<{
     marketplaceId: string
     systemMarketplaceName: string
@@ -40,8 +23,7 @@ export async function listMarketplaceBusinessSettings(userId: string): Promise<M
     FROM marketplace_business_settings
     WHERE user_id = ${userId}
   `)
-  const rows = Array.isArray(result) ? result : result.rows ?? []
-  return rows.map((row) => ({
+  return result.map((row) => ({
     marketplaceId: row.marketplaceId,
     systemMarketplaceName: row.systemMarketplaceName,
     salesExportMarketplaceId: row.salesExportMarketplaceId,
@@ -56,7 +38,6 @@ export async function saveMarketplaceBusinessSetting(input: {
   salesExportMarketplaceId: string
   salesFeePercent: number | null
 }): Promise<void> {
-  await ensureMarketplaceBusinessSettingsTable()
   await db.execute(sql`
     INSERT INTO marketplace_business_settings (
       user_id,

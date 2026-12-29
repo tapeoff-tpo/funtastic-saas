@@ -138,6 +138,10 @@ const itemId = '00000000-0000-4000-8000-000000000004'
     expect((await classifyCjReviewOrders(owner, [a])).excluded).toHaveLength(1)
     await client`INSERT INTO gift_rules (id,user_id,condition_type,trigger_sku,conditions,gift_sku,gift_quantity,is_active) VALUES ('00000000-0000-4000-8000-000000000005',${owner},'sku','A','[]','GIFT',1,true)`
     expect((await classifyCjReviewOrders(owner, [a, b])).excluded).toHaveLength(2)
+    await client`INSERT INTO order_items (id,order_id,product_name,marketplace_item_id,quantity,unit_price,sku,sku_multiplier,fulfillment_code) VALUES (gen_random_uuid(),${a},'synthetic gift','gift:00000000-0000-4000-8000-000000000005',1,0,'GIFT',1,'gift')`
+    const withGift = await classifyCjReviewOrders(owner, [a, b])
+    expect(withGift.snapshot.orders).toHaveLength(2)
+    expect(withGift.snapshot.orders.flatMap((entry) => entry.components.map((row) => row.internalSku))).toContain('GIFT')
     await client`DELETE FROM gift_rules`
     await client`UPDATE order_items SET locked_components=null WHERE order_id=${b}`
     const incomplete = await classifyCjReviewOrders(owner, [a,b])

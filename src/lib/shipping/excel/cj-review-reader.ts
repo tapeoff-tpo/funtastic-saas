@@ -39,7 +39,7 @@ export async function classifyCjReviewOrders(workspaceUserId: string, requestedI
           const sibling = selected.find((candidate) => candidate.id === id)
           const meta = sibling && getPreMappingSetSplitComponentMeta(sibling.rawData)
           return sibling?.status === 'new' && !sibling.isHeld && meta?.sourceOrderId === component.sourceOrderId
-        }) && rules.length === 0)
+        }))
       if (order.status !== 'new' || order.isHeld || (hasAnySetSplit(order.rawData) && !completeSplit)) {
         excluded.push({ orderId: order.id, reason: '보류 또는 세트 분리 주문은 아직 검토 파일을 생성할 수 없습니다.' })
         continue

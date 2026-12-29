@@ -50,6 +50,7 @@ export function OutboundReflectionActions({
   readyRows,
   appliedRows,
   applyInventory,
+  defaultInventory = true,
 }: {
   marketplaces: Option[]
   templates: Option[]
@@ -57,6 +58,7 @@ export function OutboundReflectionActions({
   readyRows: number
   appliedRows: number
   applyInventory: boolean
+  defaultInventory?: boolean
 }) {
   const router = useRouter()
   const uploadInFlightRef = useRef(false)
@@ -247,7 +249,7 @@ export function OutboundReflectionActions({
         <label className="space-y-1">
           <span className="text-xs font-medium text-muted-foreground">재고 반영</span>
           <span className="flex h-9 items-center gap-2 rounded-md border bg-background px-3 text-sm">
-            <input name="applyInventory" value="true" type="checkbox" defaultChecked disabled={uploading || applying} className="size-4 rounded border-input accent-primary" />
+            <input name="applyInventory" value="true" type="checkbox" defaultChecked={defaultInventory} disabled={uploading || applying} className="size-4 rounded border-input accent-primary" />
             재고 수량도 반영
           </span>
         </label>

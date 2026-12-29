@@ -1,67 +1,38 @@
 import type { Metadata } from 'next'
-import Link from 'next/link'
-import { BarChart3, CircleDollarSign, PackageCheck, RotateCcw, Sparkles, Truck } from 'lucide-react'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { getAnalyticsPeriod, getAvailableAnalyticsMonths, getLatestAnalyticsDate, getSalesAnalytics } from '@/lib/analytics/queries'
-import { AnalyticsPeriodSelector } from '@/components/analytics/analytics-period-selector'
-import { Card, CardContent } from '@/components/ui/card'
+import { analyticsMonthKey, getCachedSalesDashboardData } from '@/lib/analytics/sales-dashboard'
+import { SalesTable } from './sales-table'
 
-export const metadata: Metadata = { title: '대시보드' }
+export const metadata: Metadata = { title: '매출 대시보드' }
+const money = (value: number) => `${Math.round(value).toLocaleString('ko-KR')}원`
+const rate = (value: number | null) => value == null ? '-' : `${value.toFixed(1)}%`
 
-type PageProps = { searchParams: Promise<{ month?: string; range?: string; date?: string; start?: string; end?: string }> }
-
-const currency = new Intl.NumberFormat('ko-KR', { style: 'currency', currency: 'KRW', maximumFractionDigits: 0 })
-const integer = new Intl.NumberFormat('ko-KR')
-const percent = new Intl.NumberFormat('ko-KR', { style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero' })
-const compactPercent = new Intl.NumberFormat('ko-KR', { style: 'percent', maximumFractionDigits: 0 })
-
-export default async function AnalyticsOverviewPage({ searchParams }: PageProps) {
-  const params = await searchParams
+export default async function AnalyticsOverviewPage({ searchParams }: { searchParams: Promise<{ month?: string }> }) {
   const user = await getCurrentUser()
   if (!user) return null
-
+  const params = await searchParams
+  const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(params.month ?? '') ? params.month! : analyticsMonthKey()
   const workspaceUserId = await getWorkspaceUserId(user.id)
-  const [availableMonths, latestDate] = await Promise.all([getAvailableAnalyticsMonths(workspaceUserId), getLatestAnalyticsDate(workspaceUserId)])
-  const period = getAnalyticsPeriod({
-    range: params.range,
-    date: params.date ?? (params.range === 'month' ? undefined : latestDate ?? undefined),
-    month: params.month ?? (params.range === 'month' ? availableMonths[0] : undefined),
-    start: params.start,
-    end: params.end,
-  })
-  const data = await getSalesAnalytics(workspaceUserId, period, 'overview')
-  const claimTotal = data.claims.reduce((sum, row) => sum + row.count, 0)
-  const salesChange = data.previous.grossSales > 0 ? (data.summary.grossSales - data.previous.grossSales) / data.previous.grossSales : null
-
-  return (
-    <div className="space-y-5">
-      <header><div className="flex items-center gap-2"><BarChart3 className="size-5 text-primary" /><h1 className="text-2xl font-bold">대시보드</h1></div><p className="mt-1 text-sm text-muted-foreground">기간별 핵심 지표와 바로 확인할 상품 변화를 봅니다.</p></header>
-
-      <AnalyticsPeriodSelector path="/analytics/overview" period={period} />
-
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <MetricCard href={viewHref('/analytics/channels', period)} icon={<CircleDollarSign className="size-5 text-emerald-600" />} label="일반 출고 매출" value={currency.format(data.summary.grossSales)} hint={salesChange == null ? '이전 기간 데이터 없음' : `직전 대비 ${percent.format(salesChange)}`} />
-        <MetricCard href={viewHref('/analytics/channels', period)} icon={<PackageCheck className="size-5 text-violet-600" />} label="출고 주문" value={`${integer.format(data.summary.orders)}건`} hint={data.previous.orders > 0 ? `직전 ${integer.format(data.previous.orders)}건` : '이전 기간 데이터 없음'} />
-        <MetricCard href="/settings/market-settings" icon={<Truck className="size-5 text-blue-600" />} label="배송비 값 보유" value={coverageText(data.summary.shippingValueCoverage)} hint={`유료 배송비 ${integer.format(data.summary.shippingNonzeroOrders)}건`} />
-        <MetricCard href={viewHref('/analytics/channels', period)} icon={<RotateCcw className="size-5 text-rose-600" />} label="클레임" value={`${integer.format(claimTotal)}건`} hint="반품·교환 합계" />
-      </section>
-
-      <section className="grid gap-3 xl:grid-cols-3">
-        <SummaryCard href={viewHref('/analytics/products', period)} icon={<Sparkles className="size-4 text-primary" />} title="채널·상품 하락">
-          {data.channelProductDrops.length > 0 ? <ul className="space-y-1">{data.channelProductDrops.slice(0, 8).map((row) => <li key={`${row.marketplace}-${row.sku}`}><strong>{row.marketplace}</strong> · {row.productName} <span className="text-rose-700">{currency.format(row.previousSales - row.currentSales)} 감소</span><span className="ml-1 text-xs text-muted-foreground">({row.sku})</span></li>)}</ul> : '비교 가능한 하락 상품이 없습니다.'}
-        </SummaryCard>
-        <SummaryCard href={viewHref('/analytics/products', period)} title="채널·상품 상승">
-          {data.channelProductRises.length > 0 ? <ul className="space-y-1">{data.channelProductRises.slice(0, 8).map((row) => <li key={`${row.marketplace}-${row.sku}`}><strong>{row.marketplace}</strong> · {row.productName} <span className="text-emerald-700">{currency.format(row.currentSales - row.previousSales)} 증가</span><span className="ml-1 text-xs text-muted-foreground">({row.sku})</span></li>)}</ul> : '비교 가능한 상승 상품이 없습니다.'}
-        </SummaryCard>
-        <SummaryCard href="/analytics/clearance" title="재고정리 운영">재고·입고·마진 기준으로 특가 후보와 실행안을 검토합니다.</SummaryCard>
-      </section>
-    </div>
-  )
+  const [year, monthNumber] = month.split('-').map(Number)
+  const previousMonthDate = new Date(Date.UTC(year, monthNumber - 2, 1))
+  const previousMonth = `${previousMonthDate.getUTCFullYear()}-${String(previousMonthDate.getUTCMonth() + 1).padStart(2, '0')}`
+  const currentMonthDays = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate()
+  const previousMonthDays = new Date(Date.UTC(year, monthNumber - 1, 0)).getUTCDate()
+  const [data, previous] = await Promise.all([getCachedSalesDashboardData(workspaceUserId, month), getCachedSalesDashboardData(workspaceUserId, previousMonth)])
+  const rows = [...data.rows].sort((a, b) => b.sales - a.sales)
+  return <div className="space-y-5 text-center">
+    <header className="flex flex-wrap items-end justify-between gap-3">
+      <h1 className="text-xl font-bold">매출 대시보드</h1>
+      <form className="flex items-end gap-2"><label className="grid gap-1 text-xs text-muted-foreground">조회 월<input type="month" name="month" defaultValue={month} className="h-9 rounded border bg-background px-2 text-sm text-foreground" /></label><button type="submit" className="h-9 rounded border px-4 text-sm">조회</button></form>
+    </header>
+    <p className="border-l-2 border-amber-500 px-3 py-2 text-sm text-muted-foreground">기존 매출분석 집계 기준입니다. 보고파일과의 부가세·쿠팡배송비 대조가 완료되기 전에는 이익금과 예상금액을 잠정 수치로 확인해 주세요.</p>
+    <section aria-label="매출 요약" className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">{data.cards.map((card) => <div key={card.key} className="rounded-md border bg-card p-4"><div className="text-xs text-muted-foreground">{card.label}</div><div className="mt-2 text-xl font-semibold tabular-nums">{card.suffix === '%' ? `${card.value.toFixed(1)}%` : money(card.value)}</div><div className="mt-1 text-xs text-muted-foreground">{card.subLabel}</div></div>)}</div>
+      <div className="overflow-x-auto border"><table className="w-full min-w-[620px] text-center text-sm"><thead className="bg-muted/40 text-muted-foreground"><tr><th className="px-3 py-2">이전 월</th><th className="px-3 py-2">매출 총액</th><th className="px-3 py-2">동기간 매출</th><th className="px-3 py-2">선택 월 대비</th></tr></thead><tbody>{data.comparison.rows.map((row) => <tr key={row.monthLabel} className="border-t"><td className="px-3 py-2">{row.monthLabel}</td><Cell>{money(row.totalSales)}</Cell><Cell>{money(row.samePeriodSales)}</Cell><Cell>{rate(row.changeRate)}</Cell></tr>)}</tbody></table></div>
+    </section>
+    <SalesTable rows={rows} totals={data.totals} previousRows={previous.rows} completeMonth={month < analyticsMonthKey() && currentMonthDays >= previousMonthDays} />
+  </div>
 }
 
-function MetricCard({ href, icon, label, value, hint }: { href: string; icon: React.ReactNode; label: string; value: string; hint: string }) { return <Link href={href} className="rounded-xl outline-none transition hover:-translate-y-px focus-visible:ring-2 focus-visible:ring-primary"><Card><CardContent className="flex min-h-[118px] items-start justify-between pt-4"><div><p className="text-sm text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-bold tabular-nums">{value}</p><p className="mt-1 text-xs text-muted-foreground">{hint}</p></div>{icon}</CardContent></Card></Link> }
-function SummaryCard({ href, icon, title, children }: { href: string; icon?: React.ReactNode; title: string; children: React.ReactNode }) { return <Link href={href} className="rounded-xl outline-none transition hover:-translate-y-px focus-visible:ring-2 focus-visible:ring-primary"><Card><CardContent className="min-h-[148px] pt-4"><div className="flex items-center gap-2 text-sm font-semibold">{icon}{title}</div><div className="mt-2 text-sm leading-5 text-muted-foreground">{children}</div></CardContent></Card></Link> }
-function coverageText(value: number | null) { return value == null ? '–' : compactPercent.format(value) }
-function viewHref(path: string, period: ReturnType<typeof getAnalyticsPeriod>) { return period.granularity === 'custom' ? `${path}?range=custom&start=${period.startDate}&end=${previousDay(period.endDate)}` : `${path}?range=${period.granularity}&date=${period.key}` }
-function previousDay(endDate: string) { const date = new Date(`${endDate}T00:00:00Z`); date.setUTCDate(date.getUTCDate() - 1); return date.toISOString().slice(0, 10) }
+function Cell({ children }: { children: React.ReactNode }) { return <td className="whitespace-nowrap px-3 py-2 text-center tabular-nums">{children}</td> }

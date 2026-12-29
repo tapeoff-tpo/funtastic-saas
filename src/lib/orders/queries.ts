@@ -210,29 +210,6 @@ const DEFAULT_PAGE_SIZE = 50
 const INACTIVE_CLAIM_STATUSES = ['rejected', 'withdrawn'] as const
 const CLAIM_LIKE_MARKETPLACE_STATUS_PATTERN = '^(\uCDE8\uC18C|\uBC18\uD488|\uAD50\uD658)'
 const INACTIVE_MARKETPLACE_CLAIM_STATUS_PATTERN = '(\uAC70\uC808|\uAC70\uBD80|\uBC18\uB824|\uCCA0\uD68C)'
-const orderInvariantRepairAtByUser = new Map<string, number>()
-const ORDER_INVARIANT_REPAIR_INTERVAL_MS = 60_000
-
-async function repairUnmappedConfirmedOrders(userId: string | undefined): Promise<void> {
-  if (!userId) return
-  const now = Date.now()
-  const lastRepairAt = orderInvariantRepairAtByUser.get(userId) ?? 0
-  if (now - lastRepairAt < ORDER_INVARIANT_REPAIR_INTERVAL_MS) return
-  orderInvariantRepairAtByUser.set(userId, now)
-
-  await db
-    .update(orders)
-    .set({
-      status: 'new',
-      updatedAt: new Date(),
-    })
-    .where(and(
-      eq(orders.userId, userId),
-      eq(orders.status, 'confirmed'),
-      isNull(orders.mappedAt),
-    ))
-}
-
 function expandSkuSearchTerms(skus: string[]): string[] {
   const terms = new Set<string>()
   for (const rawSku of skus) {
@@ -864,9 +841,10 @@ function getOrderByExpressions(sort?: string, order?: 'asc' | 'desc') {
  * Get orders with filtering and pagination.
  * Returns orders with their items for the dashboard table.
  */
-export async function getOrders(filters: OrderFilters = {}) {
-  await repairUnmappedConfirmedOrders(filters.userId)
-
+export async function getOrders(
+  filters: OrderFilters = {},
+  connectionNames?: Promise<Array<{ id: string; systemMarketplaceName: string | null }>>,
+) {
   const page = filters.page ?? 1
   const pageSize = filters.pageSize ?? DEFAULT_PAGE_SIZE
   const offset = (page - 1) * pageSize
@@ -946,7 +924,9 @@ export async function getOrders(filters: OrderFilters = {}) {
   const connectionIds = Array.from(new Set(
     orderRows.map((order) => order.connectionId).filter((id): id is string => Boolean(id)),
   ))
-  const connectionNameRows = connectionIds.length > 0
+  const connectionNameRows = connectionNames
+    ? await connectionNames
+    : connectionIds.length > 0
     ? await db
         .select({
           id: marketplaceConnections.id,
@@ -988,8 +968,6 @@ export async function getOrders(filters: OrderFilters = {}) {
             productInternalName: products.name,
             shippingCost: products.shippingCost,
             orderMarketplaceId: orders.marketplaceId,
-            orderUserId: orders.userId,
-            orderRawData: orders.rawData,
           })
           .from(orderItems)
           .innerJoin(orders, eq(orders.id, orderItems.orderId))
@@ -1046,7 +1024,6 @@ export async function getOrders(filters: OrderFilters = {}) {
           productInternalName: string | null
           shippingCost: string | null
           orderMarketplaceId: string
-          orderUserId: string
         }>,
         [] as (typeof claims.$inferSelect)[],
         [] as (typeof shipments.$inferSelect)[],
@@ -1059,6 +1036,12 @@ export async function getOrders(filters: OrderFilters = {}) {
           scannedAt: Date
         }>,
       ]
+
+  const rawDataByOrderId = new Map(orderRows.map((order) => [order.id, order.rawData]))
+  const itemsWithRawData = itemRows.map((item) => ({
+    ...item,
+    orderRawData: rawDataByOrderId.get(item.orderId) ?? null,
+  }))
 
   const pageSkus = Array.from(new Set(
     itemRows
@@ -1082,7 +1065,7 @@ export async function getOrders(filters: OrderFilters = {}) {
 
   // Phase 8 — base orderItems shape. displayName is enriched below after mapping sources are checked.
   const mappingCandidates = includeMappingDetails
-    ? itemRows.reduce(
+    ? itemsWithRawData.reduce(
         (acc, item) => {
           if (item.sku) {
             acc.skus.add(item.sku)
@@ -1139,7 +1122,7 @@ export async function getOrders(filters: OrderFilters = {}) {
           }>,
         }
 
-  const baseItems = itemRows.map((r) => ({
+  const baseItems = itemsWithRawData.map((r) => ({
     id: r.id,
     orderId: r.orderId,
     marketplaceItemId: r.marketplaceItemId,

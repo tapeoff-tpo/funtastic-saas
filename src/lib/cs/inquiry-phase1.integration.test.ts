@@ -275,6 +275,19 @@ describe('Phase 1 inquiry recollection protection', () => {
 })
 
 describe('Phase 1 inquiry summary GROUP BY & filters (claim separation + backward compatibility)', () => {
+
+  it('preserves open-first and latest ordering and marketplace answer details', async () => {
+    await db.insert(inquiries).values([
+      { userId: WORKSPACE_MAIN, marketplaceId: 'ohouse', marketplaceInquiryId: 'old-open', inquiryType: 'product', question: 'open', requestedAt: new Date('2026-12-01T00:00:00Z') },
+      { userId: WORKSPACE_MAIN, marketplaceId: 'ohouse', marketplaceInquiryId: 'new-done', inquiryType: 'product', question: 'done', requestedAt: new Date('2026-12-02T00:00:00Z'), answeredAt: new Date('2026-12-03T00:00:00Z'), rawData: { answer: 'marketplace reply' } },
+    ])
+    const openFirst = await getInquiryWorkbenchData(WORKSPACE_MAIN)
+    expect(openFirst.tickets.map((ticket) => ticket.marketplaceReferenceId)).toEqual(['old-open', 'new-done'])
+    expect(openFirst.tickets[1]).toMatchObject({ answerText: 'marketplace reply', answeredAt: new Date('2026-12-03T00:00:00Z') })
+    const latest = await getInquiryWorkbenchData(WORKSPACE_MAIN, { sort: 'latest' })
+    expect(latest.tickets.map((ticket) => ticket.marketplaceReferenceId)).toEqual(['new-done', 'old-open'])
+  })
+
   it('separates inquiry summary/stats from claims, scopes to canonical workspace, and supports marketplace + replyStatus + legacy filters', async () => {
     const orderId = '00000000-0000-4000-8000-000000000501'
     await db.insert(orders).values({

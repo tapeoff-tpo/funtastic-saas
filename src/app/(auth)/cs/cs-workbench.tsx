@@ -35,6 +35,8 @@ export interface SerializableCsTicket {
   workstream: CsWorkstream
   title: string
   description: string | null
+  answerText: string | null
+  answeredAt: string | null
   status: string
   statusLabel: string
   type: string
@@ -75,6 +77,7 @@ interface CsWorkbenchProps {
     marketplace: string
     status: string
     search: string
+    sort?: string
   }
 }
 
@@ -126,10 +129,17 @@ const WORKSTREAM_OPTIONS = [
 
 const STATUS_OPTIONS = [
   { value: '', label: '전체 상태' },
+  { value: 'open', label: '미처리 전체' },
   { value: 'requested', label: '신규/미답변' },
   { value: 'processing', label: '처리중' },
   { value: 'completed', label: '완료' },
   { value: 'rejected', label: '반려' },
+  { value: 'withdrawn', label: '철회' },
+]
+
+const SORT_OPTIONS = [
+  { value: 'open_first', label: '미처리 우선' },
+  { value: 'latest', label: '최신순' },
 ]
 
 const INSPECTION_OPTIONS = [
@@ -582,6 +592,9 @@ export function CsWorkbench({
               ))}
             </select>
           )}
+          <select name="sort" defaultValue={filters.sort || 'open_first'} className="h-8 rounded border px-2 text-sm">
+            {SORT_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
           <div className="relative">
             <Search className="pointer-events-none absolute left-2 top-2 h-4 w-4 text-gray-400" />
             <Input
@@ -612,6 +625,16 @@ export function CsWorkbench({
               {option.label}
             </Link>
           ))}
+          <Link
+            href={filterHref('status', filters.status === 'open' ? '' : 'open')}
+            className={`rounded px-2.5 py-1 text-xs font-medium ring-1 ${
+              filters.status === 'open'
+                ? 'bg-amber-600 text-white ring-amber-600'
+                : 'bg-amber-50 text-amber-800 ring-amber-200 hover:bg-amber-100'
+            }`}
+          >
+            미처리만 보기 ({stats.open.toLocaleString('ko-KR')})
+          </Link>
         </div>
 
         {showBarcodeLookup && (
@@ -919,6 +942,8 @@ export function CsWorkbench({
                         </dd>
                       </>
                     )}
+                    {activeSelected.answeredAt && (<> <dt className="text-gray-500">답변일시</dt><dd className="text-gray-900">{formatDateTime(activeSelected.answeredAt)}</dd> </>)}
+                    {activeSelected.answerText && (<> <dt className="text-gray-500">답변</dt><dd className="whitespace-pre-wrap rounded bg-emerald-50/60 p-2 text-xs text-gray-900">{activeSelected.answerText}</dd> </>)}
                   </dl>
                   {activeSelected.orderId && (
                     <Button

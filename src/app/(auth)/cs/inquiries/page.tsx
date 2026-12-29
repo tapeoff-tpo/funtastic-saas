@@ -3,6 +3,7 @@ import type { InquiryDetailData } from '@/components/cs/inquiry-draft'
 import type { NextRequest } from 'next/server'
 import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
+import { BotBatchIngestPanel } from '@/components/cs/bot-batch-ingest-panel'
 import { CsCollectPanel } from '@/components/cs/cs-collect-panel'
 import { ManualRegistration } from '@/components/cs/manual-registration'
 import { getCurrentUser } from '@/lib/auth/current-user'
@@ -27,6 +28,7 @@ function serializeTicket(ticket: CsTicket): SerializableCsTicket {
     ...ticket,
     requestedAt: ticket.requestedAt.toISOString(),
     updatedAt: ticket.updatedAt.toISOString(),
+    answeredAt: ticket.answeredAt ? ticket.answeredAt.toISOString() : null,
   }
 }
 
@@ -40,8 +42,8 @@ export default async function CsInquiriesPage({
 
   const workspaceUserId = await getWorkspaceUserId(user.id)
   const access = await getUserMenuAccess(user.id, user)
-  const showManualRegistration =
-    !isManualCsRegistrationPaused() && canEditMenu(access, '/cs/inquiries')
+  const canEditInquiries = canEditMenu(access, '/cs/inquiries')
+  const showManualRegistration = !isManualCsRegistrationPaused() && canEditInquiries
   const params = await searchParams
   const rawPage = Number(asString(params.page) ?? '1')
   const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1
@@ -55,6 +57,7 @@ export default async function CsInquiriesPage({
     replyStatus: asString(params.replyStatus),
     legacyStatus: asString(params.status),
     search,
+    sort: asString(params.sort) === 'latest' ? 'latest' : 'open_first',
     page,
     pageSize: 25,
   })
@@ -88,6 +91,12 @@ export default async function CsInquiriesPage({
         />
       </div>
       {showManualRegistration && <ManualRegistration source="inquiry" />}
+      {canEditInquiries && (
+        <BotBatchIngestPanel
+          defaultEntityType="inquiry"
+          title="문의 JSON / CSV 일괄 안전 등록"
+        />
+      )}
       <CsWorkbench
         tickets={result.tickets.map(serializeTicket)}
         stats={result.stats}
@@ -109,6 +118,7 @@ export default async function CsInquiriesPage({
           marketplace,
           status: result.normalizedReplyStatus,
           search,
+          sort: asString(params.sort) === 'latest' ? 'latest' : 'open_first',
         }}
       />
     </div>

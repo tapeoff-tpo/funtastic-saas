@@ -1,3 +1,4 @@
+import { lockAndFindMarketplaceOrder } from '@/lib/orders/collection-identity'
 import type { Job } from 'bullmq'
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import type { OrderCollectionJobData } from '../queues'
@@ -974,7 +975,7 @@ export async function findExistingOrderMatches(
     const orderKey = `${order.marketplaceId}:${order.marketplaceOrderId}`
 
     if (exact) {
-      if (isProtectedExcelCollectedOrder(exact) || isProtectedNaverSafeOrder(exact)) {
+      if (isProtectedExcelCollectedOrder(exact) || isProtectedIngestOrder(exact)) {
         skipKeys.add(orderKey)
         continue
       }
@@ -1010,13 +1011,17 @@ function rawText(rawData: unknown, key: string): string {
   return typeof value === 'string' ? value.trim().toLowerCase() : ''
 }
 
-function isProtectedNaverSafeOrder(order: { rawData: unknown }): boolean {
+function isProtectedIngestOrder(order: { rawData: unknown }): boolean {
   if (!order.rawData || typeof order.rawData !== 'object' || Array.isArray(order.rawData)) {
     return false
   }
   const record = order.rawData as Record<string, unknown>
+  const source = rawText(record, 'source')
   return (
-    rawText(record, 'source') === 'naver-safe-import'
+    source === 'bot-ingest'
+    || source === 'naver-safe-import'
+    || record.botIngestProtected === true
+    || rawText(record, 'botIngestProtected') === 'true'
     || record.naverSafeProtected === true
     || rawText(record, 'naverSafeProtected') === 'true'
   )
@@ -1071,11 +1076,11 @@ async function saveOrderWithSplitRows(params: {
     userId,
     marketplaceId,
   } = params
-  // Global key lock shared with non-destructive importers (matches orders_marketplace_unique scope).
-  const lockKey = ['orders', order.marketplaceId, order.marketplaceOrderId].join(':')
-
   return db.transaction(async (tx) => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`)
+    const existingRows = await lockAndFindMarketplaceOrder(tx, order.marketplaceId, order.marketplaceOrderId)
+    if (existingRows.length > 0 && existingRows.every((row) => row.isCopy)) {
+      return { upsertedOrder: null, splitCopyIds: [], skipped: true }
+    }
 
     const [upsertedOrder] = await upsertOrder(tx, orderForSave, connectionId, userId)
     if (!upsertedOrder) {
@@ -1155,7 +1160,8 @@ async function upsertOrder(
         updatedAt: new Date(),
       },
       setWhere: and(
-        sql`coalesce(${orders.rawData}->>'source', '') <> 'naver-safe-import'`,
+        sql`coalesce(${orders.rawData}->>'source', '') NOT IN ('bot-ingest', 'naver-safe-import')`,
+        sql`coalesce(${orders.rawData}->>'botIngestProtected', 'false') <> 'true'`,
         sql`coalesce(${orders.rawData}->>'naverSafeProtected', 'false') <> 'true'`,
       ),
     })
@@ -1848,7 +1854,8 @@ export async function upsertClaim(
       },
       setWhere: and(
         eq(claims.userId, userId),
-        sql`coalesce(${claims.rawData}->>'source', '') NOT IN ('manual-cs', 'naver-safe-import')`,
+        sql`coalesce(${claims.rawData}->>'source', '') NOT IN ('manual-cs', 'bot-ingest', 'naver-safe-import')`,
+        sql`coalesce(${claims.rawData}->>'botIngestProtected', 'false') <> 'true'`,
         sql`coalesce(${claims.rawData}->>'naverSafeProtected', 'false') <> 'true'`,
         sql`NOT (coalesce(${claims.rawData}, '{}'::jsonb) ? '_csWorkflow')`,
       ),

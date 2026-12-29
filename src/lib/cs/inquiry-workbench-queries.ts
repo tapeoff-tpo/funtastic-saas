@@ -49,6 +49,7 @@ export interface InquiryWorkbenchFilters {
   replyStatus?: string
   legacyStatus?: string
   search?: string
+  sort?: 'latest' | 'open_first'
   page?: number
   pageSize?: number
 }
@@ -282,6 +283,7 @@ async function runInquiryWorkbenchQuery(
       inquiryType: inquiries.inquiryType,
       question: inquiries.question,
       answeredAt: inquiries.answeredAt,
+      answerText: sql<string | null>`NULLIF(${inquiries.rawData}->>'answer', '')`,
       requestedAt: inquiries.requestedAt,
       updatedAt: inquiries.updatedAt,
       effectiveState: effectiveStateExpr,
@@ -307,7 +309,7 @@ async function runInquiryWorkbenchQuery(
             and(eq(orders.id, inquiries.orderId), eq(orders.userId, inquiries.userId)),
           )
           .where(listWhere)
-          .orderBy(desc(inquiries.requestedAt), desc(inquiries.id))
+          .orderBy(...(filters.sort === 'latest' ? [] : [sql`CASE WHEN ${effectiveStateExpr} = 'completed' THEN 1 ELSE 0 END`]), desc(inquiries.requestedAt), desc(inquiries.id))
           .limit(pageSize)
           .offset(offset)
       : tx
@@ -318,7 +320,7 @@ async function runInquiryWorkbenchQuery(
             and(eq(orders.id, inquiries.orderId), eq(orders.userId, inquiries.userId)),
           )
           .where(listWhere)
-          .orderBy(desc(inquiries.requestedAt), desc(inquiries.id))
+          .orderBy(...(filters.sort === 'latest' ? [] : [sql`CASE WHEN ${effectiveStateExpr} = 'completed' THEN 1 ELSE 0 END`]), desc(inquiries.requestedAt), desc(inquiries.id))
           .limit(pageSize)
           .offset(offset)
 
@@ -423,6 +425,8 @@ async function runInquiryWorkbenchQuery(
         workstream: 'cs',
         title: INQUIRY_TYPE_LABELS[row.inquiryType] ?? row.inquiryType,
         description: row.question,
+        answerText: row.answerText,
+        answeredAt: row.answeredAt,
         status: effectiveState,
         statusLabel: INQUIRY_REPLY_STATE_LABELS[effectiveState],
         type: row.inquiryType,

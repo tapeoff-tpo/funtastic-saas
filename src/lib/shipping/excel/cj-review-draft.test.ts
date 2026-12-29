@@ -25,3 +25,19 @@ describe('CJ 검토용 초안', () => {
     await expect(generateCjReviewDraft([{ ...row('A', '주소', '가'), internalSku: undefined }], new Map())).rejects.toThrow('매핑 SKU')
   })
 })
+
+it('combines synthetic expanded components, gift matching and stock-list parsing into a workbook', async () => {
+  const { previewGiftRules } = await import('./cj-review-gifts')
+  const { parseShortMeetingStockList } = await import('@/lib/analytics/short-meeting-stock-list')
+  // These rows represent the output of mapping and set expansion; the actual mapper is not exercised here.
+  const components = [row('SET-1', '가상주소', '구성품1'), row('SET-2', '가상주소', '구성품2')]
+  const rules = [{ id: 'r1', marketplaceId: null, conditionType: 'sku', minAmount: null, triggerSku: 'SET', conditions: [], giftSku: 'GIFT-1', giftQuantity: 1 }]
+  const gifts = previewGiftRules('mall', [{ marketplaceItemId: 'source', unitPrice: '100', quantity: 1, fulfillmentCode: 'normal' }], components.map((r) => r.internalSku!), rules)
+  const stock = parseShortMeetingStockList('품절날짜,상품,옵션,코드,상품코드2,입고일정\n2026-01-01,,,,SET-2,미정')
+  const workbook = new ExcelJS.Workbook()
+  await workbook.xlsx.load(await generateCjReviewDraft([...components, ...gifts.map((gift) => row(gift.giftSku, '가상주소', '사은품'))], stock) as unknown as ExcelJS.Buffer)
+  expect(workbook.getWorksheet('발주서')!.rowCount).toBe(4)
+  expect(workbook.getWorksheet('발주서')!.getCell('P4').value).toBe('SET-2')
+  expect(workbook.getWorksheet('품절')!.rowCount).toBe(2)
+  expect(workbook.getWorksheet('중복 주소지')!.rowCount).toBe(4)
+})

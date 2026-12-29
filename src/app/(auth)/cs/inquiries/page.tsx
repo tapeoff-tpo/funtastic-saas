@@ -69,8 +69,7 @@ export default async function CsInquiriesPage({
   return (
     <div className="space-y-2">
       <div className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
-        문의 수집 → 상품·주문·배송 및 과거 답변 확인 → 수기 답변 초안 작성·임시 저장 → 내부 승인(불변 스냅샷 고정) 또는 보류.
-        Phase 1에서는 수기 답변 작성·저장·승인/보류·상태별 몰 요약만 지원하며, 외부 판매처 자동 등록 및 답변봇 발송은 비활성입니다.
+        문의 수집 → 문의 및 상품·주문·배송 확인 → 답변 초안 작성 → 답변 검수(승인·보류) → 해당 몰 등록
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <CsCollectPanel

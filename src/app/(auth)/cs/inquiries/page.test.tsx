@@ -1,0 +1,191 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, render, screen } from '@testing-library/react'
+
+const mocks = vi.hoisted(() => ({
+  getCurrentUser: vi.fn(),
+  getWorkspaceUserId: vi.fn(),
+  getUserMenuAccess: vi.fn(),
+  getInquiryWorkbenchData: vi.fn(),
+  getInquiryDetail: vi.fn(),
+}))
+
+vi.mock('next/navigation', () => ({
+  redirect: vi.fn(),
+  useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
+}))
+vi.mock('@/lib/auth/current-user', () => ({
+  getCurrentUser: mocks.getCurrentUser,
+}))
+vi.mock('@/lib/admin-accounts/queries', () => ({
+  getWorkspaceUserId: mocks.getWorkspaceUserId,
+}))
+vi.mock('@/lib/auth/menu-access', () => ({
+  getUserMenuAccess: mocks.getUserMenuAccess,
+}))
+vi.mock('@/lib/cs/manual-registration-config', () => ({
+  isManualCsRegistrationPaused: () => false,
+}))
+vi.mock('@/lib/cs/inquiry-workbench-queries', () => ({
+  getInquiryWorkbenchData: mocks.getInquiryWorkbenchData,
+}))
+vi.mock('@/app/api/cs/inquiries/[id]/route', () => ({
+  GET: mocks.getInquiryDetail,
+}))
+vi.mock('@/components/cs/cs-collect-panel', () => ({
+  CsCollectPanel: ({ buttonLabel }: { buttonLabel: string }) => <div>{buttonLabel}</div>,
+}))
+vi.mock('@/components/cs/manual-registration', () => ({
+  ManualRegistration: () => <div>manual-registration-panel</div>,
+}))
+vi.mock('@/components/cs/bot-batch-ingest-panel', () => ({
+  BotBatchIngestPanel: ({ title }: { title: string }) => <div>{title}</div>,
+}))
+vi.mock('../cs-workbench', () => ({
+  CsWorkbench: ({
+    title,
+    replyStatus,
+    initialInquiryDraft,
+  }: {
+    title: string
+    replyStatus?: string
+    initialInquiryDraft?: { inquiryId: string } | null
+  }) => (
+    <div data-testid="cs-workbench">
+      {title}:{replyStatus ?? ''}:{initialInquiryDraft?.inquiryId ?? 'none'}
+    </div>
+  ),
+}))
+
+import CsInquiriesPage from './page'
+
+afterEach(() => {
+  cleanup()
+  vi.clearAllMocks()
+})
+
+describe('/cs/inquiries page top guidance banner & preserved integration', () => {
+  it('renders a concise single-line inquiry review flow banner without past-answer or unimplemented disclaimers while preserving PR 16 + main panels', async () => {
+    mocks.getCurrentUser.mockResolvedValue({
+      id: '00000000-0000-4000-8000-000000000010',
+      mustChangePassword: false,
+    })
+    mocks.getWorkspaceUserId.mockResolvedValue('00000000-0000-4000-8000-000000000001')
+    mocks.getUserMenuAccess.mockResolvedValue({
+      superAdmin: true,
+      allowedMenus: null,
+    })
+    mocks.getInquiryWorkbenchData.mockResolvedValue({
+      tickets: [
+        {
+          id: 'inq-1',
+          source: 'inquiry',
+          workstream: 'cs',
+          title: '상품문의',
+          description: '가명 문의',
+          answerText: null,
+          answeredAt: null,
+          status: 'pending',
+          statusLabel: '미답변',
+          type: 'product',
+          typeLabel: '상품문의',
+          marketplaceId: 'ohouse',
+          marketplaceName: '오늘의집',
+          marketplaceReferenceId: 'REF-1',
+          orderId: null,
+          internalNo: null,
+          marketplaceOrderId: null,
+          buyerName: null,
+          recipientName: null,
+          productName: null,
+          requestedAt: new Date('2026-12-29T01:00:00Z'),
+          updatedAt: new Date('2026-12-29T01:00:00Z'),
+          needsLogistics: false,
+          needsMarketplaceReply: true,
+        },
+      ],
+      stats: { total: 1, open: 1, logistics: 0, marketplaceReply: 1, completed: 0 },
+      summary: {
+        rows: [],
+        totals: {
+          pending: 1,
+          in_progress: 0,
+          drafted: 0,
+          approved: 0,
+          processing: 0,
+          completed: 0,
+          failed_held: 0,
+          failed: 0,
+          held: 0,
+          total: 1,
+        },
+      },
+      total: 1,
+      marketplaces: [{ value: 'ohouse', label: '오늘의집' }],
+      normalizedReplyStatus: 'pending',
+    })
+    mocks.getInquiryDetail.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          canEdit: true,
+          answeredAt: null,
+          draft: null,
+          reply: {
+            state: 'pending',
+            draftText: '',
+            draftVersion: 0,
+            authorType: 'manual',
+            authorId: null,
+            draftUpdatedAt: null,
+            approvedText: null,
+            approvedVersion: null,
+            approvedRevision: null,
+            approvedBy: null,
+            approvedAt: null,
+            holdReason: null,
+            completionSource: null,
+            completedAt: null,
+            claimed: false,
+            lastErrorCode: null,
+            lastErrorSummary: null,
+            botDispatchEnabled: false,
+          },
+          events: [],
+          evidence: {
+            orderId: null,
+            orderStatus: null,
+            collectedAt: null,
+            orderUpdatedAt: null,
+            marketplaceOrderId: null,
+            items: [],
+            masterProducts: [],
+            delivery: [],
+            history: [],
+          },
+        }),
+        { status: 200 },
+      ),
+    )
+
+    const element = await CsInquiriesPage({
+      searchParams: Promise.resolve({ replyStatus: 'pending' }),
+    })
+    const { container } = render(element)
+
+    const expectedBanner =
+      '문의 수집 → 문의 및 상품·주문·배송 확인 → 답변 초안 작성 → 답변 검수(승인·보류) → 해당 몰 등록'
+    expect(screen.getByText(expectedBanner)).toBeInTheDocument()
+
+    const fullText = container.textContent ?? ''
+    expect(fullText).not.toContain('과거 답변')
+    expect(fullText).not.toContain('미구현')
+    expect(fullText).not.toContain('비활성')
+    expect(fullText).not.toContain('Phase 1')
+
+    // Preserved main + PR 16 panels
+    expect(screen.getByText('API 문의 수집')).toBeInTheDocument()
+    expect(screen.getByText('RPA 문의 수집')).toBeInTheDocument()
+    expect(screen.getByText('manual-registration-panel')).toBeInTheDocument()
+    expect(screen.getByText('문의 JSON / CSV 일괄 안전 등록')).toBeInTheDocument()
+    expect(screen.getByTestId('cs-workbench')).toHaveTextContent('문의:pending:inq-1')
+  })
+})

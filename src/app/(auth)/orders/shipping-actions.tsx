@@ -848,6 +848,23 @@ export function ShippingActions({
         })))
   }, [ordersForMapping])
 
+  const handleCjReview = async () => {
+    if (!selectedOrderIds.length) { toast.error('검토할 주문을 선택하세요.'); return }
+    setClassifying(true)
+    try {
+      const response = await fetch('/api/shipping/cj/review', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ orderIds: selectedOrderIds }) })
+      const data = await response.json()
+      if (!response.ok) { toast.error(data.error); return }
+      const excluded = data.excluded as Array<{ orderId: string; reason: string }>
+      const details = excluded.map((entry) => `${selectedOrderMap.get(entry.orderId)?.marketplaceOrderId ?? entry.orderId}: ${entry.reason}`).join('\n')
+      if (!data.included.length) { window.alert(`다운로드 가능한 주문이 없습니다.\n${details}`); return }
+      if (!window.confirm(`검토 가능 ${data.included.length}건, 제외 ${excluded.length}건\n${details}\n담당자 검토용 파일을 다운로드하시겠습니까?`)) return
+      const result = await downloadExcel('/api/shipping/cj/review', 'CJ검토용.xlsx', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ orderIds: selectedOrderIds, fingerprint: data.fingerprint }) })
+      if (!result.success) toast.error(result.error)
+      else toast.success('CJ 검토용 파일을 다운로드했습니다. 담당자 확인 후 등록하세요.')
+    } catch { toast.error('검토 요청에 실패했습니다.') } finally { setClassifying(false) }
+  }
+
   // 선택된 양식으로 주문 일괄 다운로드 — 단일 Excel 파일
   const handleExport = async (template: UserTemplate) => {
     const selectedScope = selectedOrderIds.length > 0 ? selectedOrderIds : []
@@ -1369,6 +1386,7 @@ export function ShippingActions({
 
         {showInvoice && (
           <>
+            <button type="button" onClick={() => void handleCjReview()} disabled={classifying || !hasSelection} className="rounded-md border px-3 py-1.5 text-sm disabled:opacity-50">CJ 검토용 다운로드</button>
             {/* 엑셀 다운로드 — 선택된 양식 하나로 단일 파일 출력. 우측 ▼ 으로 양식 변경. */}
             <div ref={exportMenuRef} className="relative inline-flex">
               <button

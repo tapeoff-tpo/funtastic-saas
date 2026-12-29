@@ -232,6 +232,7 @@ export async function expandOrderItemsForDeduction(
   const rawItems = await tx
     .select({
       marketplaceItemId: orderItems.marketplaceItemId,
+      fulfillmentCode: orderItems.fulfillmentCode,
       sku: orderItems.sku,
       optionText: orderItems.optionText,
       quantity: orderItems.quantity,
@@ -261,7 +262,25 @@ export async function expandOrderItemsForDeduction(
   }
   // Mixed legacy and snapshot rows need independent resolution; do not silently
   // fall back to mutable mappings for any snapshotted item.
-  if (snapshots.some(Boolean)) throw new Error('스냅샷과 기존 잠금이 혼합된 주문은 재고 처리 전 확인이 필요합니다.')
+  if (snapshots.some(Boolean)) {
+    // A gift added after confirmation is a separate direct-SKU item, not a mapping.
+    // Other legacy rows remain ambiguous and must still fail closed.
+    const totals = new Map<string, number>()
+    for (let i = 0; i < rawItems.length; i++) {
+      const snapshot = snapshots[i]
+      if (snapshot) {
+        for (const component of snapshot.components) totals.set(component.sku, (totals.get(component.sku) ?? 0) + component.quantity)
+        continue
+      }
+      const item = rawItems[i]
+      const quantity = item.quantity * (item.skuMultiplier ?? 1)
+      if (item.fulfillmentCode !== 'gift' || item.lockedAt || !item.sku?.trim() || !Number.isSafeInteger(quantity) || quantity <= 0) {
+        throw new Error('스냅샷과 기존 잠금이 혼합된 주문은 재고 처리 전 확인이 필요합니다.')
+      }
+      totals.set(item.sku, (totals.get(item.sku) ?? 0) + quantity)
+    }
+    return Array.from(totals, ([sku, quantity]) => ({ sku, quantity }))
+  }
 
   // A direct-SKU snapshot is the exact item that was approved at mapping time.
   // Reusing it avoids rebuilding the entire mapping index for every shipment

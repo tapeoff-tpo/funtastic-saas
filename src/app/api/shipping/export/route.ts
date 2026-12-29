@@ -134,6 +134,7 @@ function buildFilteredExportFilters(searchParams: URLSearchParams, userId: strin
   const scanResultParam = searchParams.get('scanResult')
   const cancelTab = parseBooleanParam(searchParams.get('cancel'))
   const held = parseBooleanParam(searchParams.get('held'))
+  const hasGift = parseBooleanParam(searchParams.get('hasGift'))
   const isScanFilterTab = selectedStatuses.length > 0 && selectedStatuses.every((status) => SCAN_FILTER_STATUSES.has(status))
 
   return {
@@ -164,6 +165,7 @@ function buildFilteredExportFilters(searchParams: URLSearchParams, userId: strin
     isHeld: held || undefined,
     excludeHeld: !held && Boolean(searchParams.get('status') || claimType || cancelTab),
     cancelTab: cancelTab || undefined,
+    hasGift: hasGift || undefined,
     excludeClaimLikeOrders: Boolean(searchParams.get('status')) && !claimType && !cancelTab && !held,
   }
 }
@@ -221,6 +223,7 @@ function orderIdsFromBody(value: unknown): string[] {
 }
 
 function canUseFastShippedExportPath(searchParams: URLSearchParams): boolean {
+  if (parseBooleanParam(searchParams.get('hasGift'))) return false
   if (searchParams.get('dateField') !== 'shippedAt') return false
   if (!searchParams.get('dateFrom') && !searchParams.get('dateTo')) return false
 

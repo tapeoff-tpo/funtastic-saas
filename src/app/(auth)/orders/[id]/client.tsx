@@ -319,4 +319,49 @@ function MemoPanel({ orderId, initialMemos }: MemoPanelProps) {
   )
 }
 
-export { ClaimList, MemoPanel }
+function DeleteGiftItemButton({
+  orderId,
+  itemId,
+}: {
+  orderId: string
+  itemId: string
+}) {
+  const router = useRouter()
+  const [removing, setRemoving] = useState(false)
+
+  async function handleRemove() {
+    if (removing) return
+    if (!window.confirm('이 사은품을 주문에서 삭제하시겠습니까?')) return
+
+    setRemoving(true)
+    try {
+      const res = await fetch(`/api/orders/${orderId}/items/${itemId}`, {
+        method: 'DELETE',
+      })
+      const data = await res.json().catch(() => ({})) as { error?: string }
+      if (!res.ok) {
+        toast.error(data.error ?? '사은품 삭제에 실패했습니다.')
+        return
+      }
+      toast.success('사은품을 삭제했습니다.')
+      router.refresh()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '사은품 삭제에 실패했습니다.')
+    } finally {
+      setRemoving(false)
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => void handleRemove()}
+      disabled={removing}
+      className="rounded border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      {removing ? '삭제 중...' : '사은품 삭제'}
+    </button>
+  )
+}
+
+export { ClaimList, MemoPanel, DeleteGiftItemButton }

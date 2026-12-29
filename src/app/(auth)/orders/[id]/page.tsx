@@ -6,8 +6,9 @@ import { createClient } from '@/lib/auth/server'
 import { getOrderById, getStockDeductionPreview } from '@/lib/orders/queries'
 import { ORDER_STATUS_LABELS, type OrderStatus } from '@/lib/orders/types'
 import { getUserDisplayNames } from '@/lib/auth/admin'
-import { ClaimList } from './client'
+import { ClaimList, DeleteGiftItemButton } from './client'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
+import { canRemoveGiftInOrderStatus, isGiftOrderItem, isRawGiftMarker } from '@/lib/orders/gift-item'
 import { usesSkuMappingKey } from '@/lib/orders/mapping-key-marketplaces'
 import { formatShippingAddress } from '@/lib/orders/shipping-address'
 
@@ -66,8 +67,9 @@ function getSabangnetRawData(rawData: unknown): SabangnetRawData | null {
 
 function displayCollectedProductCode(
   marketplaceId: string,
-  item: { sku?: string | null; marketplaceItemId?: string | null },
+  item: { sku?: string | null; marketplaceItemId?: string | null; fulfillmentCode?: string | null },
 ): string | null {
+  if (isGiftOrderItem(item) || isRawGiftMarker(item.marketplaceItemId)) return null
   return usesSkuMappingKey(marketplaceId) && item.sku
     ? item.sku
     : item.marketplaceItemId ?? null
@@ -221,30 +223,56 @@ export default async function OrderDetailPage({
             </h2>
             <ul className="divide-y">
               {order.items.map((item) => {
+                const isGift = isGiftOrderItem(item)
+                const canRemoveGift = isGift && canRemoveGiftInOrderStatus(order.status)
+                const giftRuleName = (item as { giftRuleName?: string | null }).giftRuleName ?? null
                 const collectedProductCode = displayCollectedProductCode(order.marketplaceId, item)
                 return (
-                <li key={item.id} className="flex justify-between gap-4 py-3 text-sm">
+                <li
+                  key={item.id}
+                  className={
+                    isGift
+                      ? 'my-1.5 flex justify-between gap-4 rounded-md border border-rose-200 bg-rose-50/60 px-3.5 py-3 text-sm'
+                      : 'flex justify-between gap-4 py-3 text-sm'
+                  }
+                >
                   <div className="flex-1 space-y-1">
-                    {/* 수집상품명 */}
-                    <div className="flex gap-2">
-                      <span className="shrink-0 rounded bg-gray-100 px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                        수집상품명
-                      </span>
-                      <span data-no-translate>{item.productName}</span>
-                    </div>
+                    {isGift ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex shrink-0 items-center rounded border border-rose-300 bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-800">
+                          사은품
+                        </span>
+                        <span className="text-xs font-medium text-rose-800">
+                          {giftRuleName ? `적용 규칙: ${giftRuleName}` : '적용 구분: 사은품'}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex gap-2">
+                        <span className="shrink-0 rounded bg-gray-100 px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                          수집상품명
+                        </span>
+                        <span data-no-translate>{item.productName}</span>
+                      </div>
+                    )}
                     {/* 확정상품명 + 옵션 — 같은 라인에 정렬 */}
                     <div className="flex flex-wrap items-baseline gap-2">
-                      <span className="shrink-0 rounded bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
-                        확정상품명
+                      <span
+                        className={
+                          isGift
+                            ? 'shrink-0 rounded bg-rose-100/80 px-2 py-0.5 text-xs font-medium text-rose-800'
+                            : 'shrink-0 rounded bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700'
+                        }
+                      >
+                        {isGift ? '사은품명' : '확정상품명'}
                       </span>
-                      {item.displayName ? (
-                        <span data-no-translate className="font-medium">{item.displayName}</span>
+                      {(item.displayName || isGift) ? (
+                        <span data-no-translate className="font-medium">{item.displayName ?? item.productName}</span>
                       ) : (
                         <span className="italic text-muted-foreground">미매핑</span>
                       )}
-                      {item.optionText && (
+                      {(item.displayOptionName ?? item.optionText) && (
                         <span className="text-xs text-muted-foreground">
-                          · 옵션: <span data-no-translate>{item.optionText}</span>
+                          · 옵션: <span data-no-translate>{item.displayOptionName ?? item.optionText}</span>
                         </span>
                       )}
                     </div>
@@ -259,10 +287,13 @@ export default async function OrderDetailPage({
                       </p>
                     )}
                   </div>
-                  <div className="text-right">
+                  <div className="flex flex-col items-end justify-between gap-2 text-right">
                     <p>
                       {Number(item.unitPrice).toLocaleString('ko-KR')}원 × {item.quantity}
                     </p>
+                    {canRemoveGift && (
+                      <DeleteGiftItemButton orderId={order.id} itemId={item.id} />
+                    )}
                   </div>
                 </li>
               )})}

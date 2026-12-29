@@ -9,7 +9,7 @@ const url = process.env.CJ_REVIEW_TEST_DATABASE_URL
 const safe = (() => { try { const u = new URL(url ?? ''); return u.hostname === '127.0.0.1' && u.port === '55437' && u.pathname === '/cj_review_test' } catch { return false } })()
 const state = vi.hoisted(() => ({ db: null as unknown }))
 vi.mock('@/lib/db', () => ({ get db() { return state.db } }))
-import { readCjReviewSnapshot } from './cj-review-reader'
+import { classifyCjReviewOrders, readCjReviewSnapshot } from './cj-review-reader'
 import { expandOrderItemsForDeduction } from '@/lib/inventory/actions'
 const owner = '00000000-0000-4000-8000-000000000001'
 const other = '00000000-0000-4000-8000-000000000002'
@@ -73,6 +73,14 @@ const itemId = '00000000-0000-4000-8000-000000000004'
       await client`UPDATE orders SET raw_data = ${JSON.stringify({ setSplit: { role } })}::jsonb WHERE id = ${orderId}`
       await expect(readCjReviewSnapshot(owner, [orderId])).rejects.toThrow('세트 분리')
     }
+  })
+  it('returns safe orders and explains individual split exclusions without crossing workspace boundaries', async () => {
+    const split = '00000000-0000-4000-8000-000000000007'
+    await client`INSERT INTO orders (id,user_id,marketplace_id,marketplace_order_id,status,is_held,raw_data,is_copy) VALUES (${split},${owner},'fictional','split','new',false,'{"setSplit":{"role":"component"}}',true)`
+    const result = await classifyCjReviewOrders(owner, [orderId, split])
+    expect(result.snapshot.orders).toHaveLength(1)
+    expect(result.excluded).toEqual([{ orderId: split, reason: expect.stringContaining('세트 분리') }])
+    await expect(classifyCjReviewOrders(other, [orderId, split])).rejects.toThrow('찾을 수 없습니다')
   })
   it('blocks unpersisted qualifying gifts', async () => {
     await client`INSERT INTO gift_rules (id,user_id,condition_type,trigger_sku,conditions,gift_sku,gift_quantity,is_active) VALUES ('00000000-0000-4000-8000-000000000005',${owner},'sku','SYN-A','[]','GIFT',1,true)`

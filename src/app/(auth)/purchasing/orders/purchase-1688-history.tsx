@@ -33,35 +33,28 @@ export function Purchase1688History({ entries, unavailable = false }: {
   entries: readonly Purchase1688HistoryEntry[]
   unavailable?: boolean
 }) {
-  const latest = entries[0]
-  if (!latest) {
+  if (entries.length === 0) {
     return <span className="text-xs text-muted-foreground">
       {unavailable ? '구매 이력 조회 실패' : '등록된 1688 구매 이력 없음'}
     </span>
   }
 
   return (
-    <div className="space-y-1 text-left">
-      <CopyOrderNumber key={latest.orderNumber} number={latest.orderNumber} />
-      <div className="text-xs text-muted-foreground">
-        {latest.date ?? '일자 미기재'}{latest.quantity === null ? '' : ' · ' + latest.quantity.toLocaleString('ko-KR') + '개'}
-      </div>
-      <details className="text-xs">
-        <summary className="w-fit cursor-pointer rounded-sm py-1 font-medium text-primary">구매 이력 {entries.length}건 보기</summary>
-        <div className="mt-1 max-h-56 space-y-1.5 overflow-y-auto rounded-md border border-border bg-muted/25 p-2">
-          {entries.map((entry) => (
-            <div key={entry.orderNumber} className="space-y-1 rounded border border-border bg-background p-2">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground">
-                <span>{entry.date ?? '일자 미기재'}</span>
-                {entry.optionName && <span>{entry.optionName}</span>}
-                <span>{entry.quantity === null ? '수량 확인 필요' : entry.quantity.toLocaleString('ko-KR') + '개'}</span>
-                {entry.unitPriceCny !== null && <span>¥{entry.unitPriceCny.toLocaleString('ko-KR', { maximumFractionDigits: 2 })}/개</span>}
-              </div>
-              <CopyOrderNumber number={entry.orderNumber} />
+    <details className="text-left text-xs">
+      <summary className="w-fit cursor-pointer rounded-sm py-1 font-medium text-primary">구매 이력 {entries.length}건 보기</summary>
+      <div className="mt-1 max-h-56 space-y-1.5 overflow-y-auto rounded-md border border-border bg-muted/25 p-2">
+        {entries.map((entry) => (
+          <div key={entry.orderNumber} className="space-y-1 rounded border border-border bg-background p-2">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground">
+              <span>{entry.date ?? '일자 미기재'}</span>
+              {entry.optionName && <span>{entry.optionName}</span>}
+              <span>{entry.quantity === null ? '수량 확인 필요' : entry.quantity.toLocaleString('ko-KR') + '개'}</span>
+              {entry.unitPriceCny !== null && <span>¥{entry.unitPriceCny.toLocaleString('ko-KR', { maximumFractionDigits: 2 })}/개</span>}
             </div>
-          ))}
-        </div>
-      </details>
-    </div>
+            <CopyOrderNumber number={entry.orderNumber} />
+          </div>
+        ))}
+      </div>
+    </details>
   )
 }

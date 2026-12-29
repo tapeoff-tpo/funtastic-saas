@@ -41,6 +41,14 @@ describe('menu authorization policy', () => {
     }
     expect(canAccessApi({ superAdmin: false, allowedMenus: ['/orders'] }, '/api/cs/manual', 'POST')).toBe(false)
   })
+  it('allows bot ingest API only for editable import/CS/claims menus', () => {
+    for (const menu of ['/orders/import', '/orders/claims', '/cs/inquiries', '/cs']) {
+      expect(canAccessApi({ superAdmin: false, allowedMenus: [menu] }, '/api/bot/ingest', 'POST')).toBe(true)
+      expect(canAccessApi({ superAdmin: false, allowedMenus: [menu], readOnlyMenus: [menu] }, '/api/bot/ingest', 'POST')).toBe(false)
+      expect(canAccessApi({ superAdmin: false, allowedMenus: [menu], readOnlyMenus: [menu] }, '/api/bot/ingest', 'GET')).toBe(true)
+    }
+    expect(canAccessApi({ superAdmin: false, allowedMenus: ['/purchasing/orders'] }, '/api/bot/ingest', 'POST')).toBe(false)
+  })
   it('restricts inquiry and claim workflow APIs to their editable menus', () => {
     for (const [path, menu] of [['/api/cs/inquiries/id', '/cs/inquiries'], ['/api/cs/claims/id/workflow', '/orders/claims']]) {
       expect(canAccessApi({ superAdmin: false, allowedMenus: [menu] }, path, 'POST')).toBe(true)

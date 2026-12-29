@@ -1,5 +1,16 @@
 import { redirect } from 'next/navigation'
 
-export default function CsReturnPage() {
-  redirect('/orders/claims?claimType=return')
+export default async function CsReturnPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>
+}) {
+  const params = await searchParams
+  const sp = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    const str = Array.isArray(value) ? value[0] : value
+    if (str) sp.set(key, str)
+  }
+  sp.set('claimType', 'return')
+  redirect(`/orders/claims?${sp.toString()}`)
 }

@@ -7,7 +7,7 @@
 
 import { unstable_cache } from 'next/cache'
 import { db } from '@/lib/db'
-import { orders, orderItems, claims, shipments, orderMemos, products, productVariants, inventory, shipmentGroups, shipmentGroupOrders, scanLogs, mappingCodes, mappingSources, mappingComponents, marketplaceConnections } from '@/lib/db/schema'
+import { orders, orderItems, claims, shipments, orderMemos, products, productVariants, inventory, shipmentGroups, shipmentGroupOrders, scanLogs, mappingCodes, mappingSources, mappingComponents, marketplaceConnections, giftRules } from '@/lib/db/schema'
 import { eq, and, or, ilike, gte, lte, desc, asc, sql, count, countDistinct, inArray, notInArray, isNotNull, isNull, exists } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import type { OrderFilters, MappingStatus, OrderStage, OrderStats } from './types'
@@ -16,6 +16,7 @@ export type { OrderStats }
 import { listInquiriesByOrderIds } from './inquiry-queries'
 import { EXACT_OPTION_ID, getRawMappingCandidateIdsForItem, isMappingSourceSnapshotCompatible, lookupCompatibleMappingRef, type MappingSource } from './mapping-match'
 import { getOrderChangeLogs } from './change-log'
+import { extractGiftRuleId, isGiftOrderItem } from './gift-item'
 import { resolveMarketplaceDisplayName } from '@/lib/marketplace/collect-options'
 import {
   COUPANG_MARKETPLACE_ID,
@@ -813,6 +814,22 @@ export function buildOrderWhereClause(filters: OrderFilters): SQL[] {
     )
   }
 
+  if (filters.hasGift) {
+    conditions.push(
+      exists(
+        db
+          .select({ x: sql`1` })
+          .from(orderItems)
+          .where(
+            and(
+              eq(orderItems.orderId, orders.id),
+              eq(orderItems.fulfillmentCode, 'gift'),
+            ),
+          ),
+      ),
+    )
+  }
+
   return conditions
 }
 
@@ -914,6 +931,7 @@ export async function getOrders(filters: OrderFilters = {}) {
     && !filters.cancelTab
     && !filters.claimType
     && !filters.statuses?.length
+    && !filters.hasGift
 
   // userId-scoped mapping 인벤토리 (mappingStatus/displayName 계산용)
   // orderRows + total count — claimType 분기 안에서도 두 쿼리는 같은 IDs 를 공유하므로
@@ -1047,6 +1065,7 @@ export async function getOrders(filters: OrderFilters = {}) {
           shippingCost: string | null
           orderMarketplaceId: string
           orderUserId: string
+          orderRawData: Record<string, unknown> | null
         }>,
         [] as (typeof claims.$inferSelect)[],
         [] as (typeof shipments.$inferSelect)[],
@@ -1069,6 +1088,7 @@ export async function getOrders(filters: OrderFilters = {}) {
     ? await db
         .select({
           sku: inventory.sku,
+          productName: sql<string | null>`MAX(${inventory.productName})`,
           optionName: sql<string | null>`MAX(${inventory.optionName})`,
           availableStock: includeStock
             ? sql<number | null>`COALESCE(SUM(${inventory.availableStock}), 0)::int`
@@ -1372,7 +1392,26 @@ export async function getOrders(filters: OrderFilters = {}) {
   }
 
   const items = baseItems.map((item) => {
-    const directInternalSku = item.sku && skuSet.has(item.sku.trim()) ? item.sku : null
+    const giftItem = isGiftOrderItem(item)
+    const directInternalSku = giftItem
+      ? (item.sku?.trim() || null)
+      : (item.sku && skuSet.has(item.sku.trim()) ? item.sku : null)
+    const inventoryProductName = item.sku ? pageInventoryBySku.get(item.sku)?.productName ?? null : null
+    if (giftItem) {
+      return {
+        ...item,
+        displayName: (item.lockedAt ? item.lockedProductName : null)
+          ?? item.displayName
+          ?? inventoryProductName
+          ?? item.productName,
+        displayOptionName: (item.lockedAt ? item.lockedOptionName : null)
+          ?? item.displayOptionName
+          ?? item.optionText,
+        quantity: item.lockedAt ? (item.lockedQuantity ?? item.quantity) : item.quantity,
+        sku: item.lockedAt ? (item.lockedSku ?? directInternalSku) : directInternalSku,
+        resolvedMappingCodeId: item.lockedAt ? item.lockedMappingCodeId : null,
+      }
+    }
     if (item.lockedAt) {
       return {
         ...item,
@@ -1621,9 +1660,58 @@ export async function getOrderById(id: string, userId?: string) {
   for (const productSku of detailLookups.productSkus) detailSkuSet.add(productSku.sku)
   for (const variantSku of detailLookups.variantSkus) detailSkuSet.add(variantSku.sku)
 
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  const giftRuleIds = Array.from(new Set(
+    orderItemRows
+      .map((row) => extractGiftRuleId(row.marketplaceItemId))
+      .filter((ruleId): ruleId is string => Boolean(ruleId && uuidPattern.test(ruleId))),
+  ))
+  const giftRuleRows = giftRuleIds.length > 0
+    ? await db
+        .select({ id: giftRules.id, name: giftRules.name })
+        .from(giftRules)
+        .where(and(eq(giftRules.userId, order.userId), inArray(giftRules.id, giftRuleIds)))
+        .catch(() => [] as Array<{ id: string; name: string }>)
+    : []
+  const giftRuleNameById = new Map<string, string>(giftRuleRows.map((rule) => [rule.id, rule.name]))
+  for (const log of changeLogRows) {
+    if (log.action !== 'gift.applied') continue
+    const metaRuleId = typeof log.metadata?.ruleId === 'string'
+      ? log.metadata.ruleId
+      : (typeof log.after?.ruleId === 'string' ? log.after.ruleId : null)
+    const metaRuleName = typeof log.metadata?.ruleName === 'string'
+      ? log.metadata.ruleName
+      : (typeof log.after?.ruleName === 'string' ? log.after.ruleName : null)
+    if (metaRuleId && metaRuleName && !giftRuleNameById.has(metaRuleId)) {
+      giftRuleNameById.set(metaRuleId, metaRuleName)
+    }
+  }
+
   // 확정상품명 fallback chain
   const items = orderItemRows.map((r) => {
     const locked = !!r.lockedAt
+    const giftItem = isGiftOrderItem(r)
+    const giftRuleId = extractGiftRuleId(r.marketplaceItemId)
+    const giftRuleName = giftRuleId ? (giftRuleNameById.get(giftRuleId) ?? null) : null
+    if (giftItem) {
+      const giftSku = r.sku?.trim() || null
+      return {
+        id: r.id,
+        orderId: r.orderId,
+        marketplaceItemId: r.marketplaceItemId,
+        productName: r.productName,
+        optionText: r.optionText,
+        quantity: locked ? r.lockedQuantity ?? r.quantity : r.quantity,
+        unitPrice: r.unitPrice,
+        sku: locked ? r.lockedSku ?? giftSku : giftSku,
+        skuMultiplier: r.skuMultiplier,
+        fulfillmentCode: r.fulfillmentCode,
+        giftRuleName,
+        displayName: (locked ? r.lockedProductName : null) ?? r.productInternalName ?? r.productName,
+        displayOptionName: (locked ? r.lockedOptionName : null) ?? r.productInternalOptionName ?? r.optionText ?? null,
+        lockedAt: r.lockedAt,
+      }
+    }
     const candidateIds = Array.from(new Set(
       [r.marketplaceItemId, r.sku, ...getRawMappingCandidateIdsForItem(r.orderRawData, r.marketplaceItemId)]
         .map((id) => id?.trim())
@@ -1666,6 +1754,7 @@ export async function getOrderById(id: string, userId?: string) {
       sku: locked ? r.lockedSku ?? directInternalSku : mappedSku ?? directInternalSku,
       skuMultiplier: r.skuMultiplier,
       fulfillmentCode: r.fulfillmentCode,
+      giftRuleName,
       displayName: locked ? r.lockedProductName ?? r.productInternalName ?? null : mappedDisplayName ?? r.productInternalName ?? null,
       displayOptionName: locked ? r.lockedOptionName ?? r.productInternalOptionName ?? null : mappedOptionName ?? r.productInternalOptionName ?? null,
       lockedAt: r.lockedAt,

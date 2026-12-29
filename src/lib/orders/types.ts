@@ -144,6 +144,10 @@ export interface OrderFilters {
    */
   excludeClaimLikeOrders?: boolean
   /**
+   * 사은품(order_items.fulfillment_code = 'gift')이 1건 이상 포함된 주문만 조회.
+   */
+  hasGift?: boolean
+  /**
    * Expensive enrichment for inline mapping display. Keep false for fast tab switches.
    */
   includeMappingDetails?: boolean
@@ -241,6 +245,8 @@ export interface OrderListItem {
     optionText: string | null
     quantity: number
     sku: string | null
+    fulfillmentCode?: string | null
+    giftRuleName?: string | null
     /** Phase 8 — products.shipping_cost (SaaS 등록 원가, NULL 가능) */
     shippingCost: string | null
   }>

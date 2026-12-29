@@ -1,6 +1,6 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
-import { giftRules, inventory } from '@/lib/db/schema'
+import { giftRules, inventory, orderChangeLogs, orderItems, orders } from '@/lib/db/schema'
 
 export type GiftConditionType = 'amount' | 'sku' | 'marketplaceProductCode'
 export interface GiftRuleCondition {
@@ -18,6 +18,30 @@ export interface GiftRuleInput {
   giftSku: string
   giftQuantity: number
   isActive?: boolean
+}
+
+export interface GiftRulePatchInput {
+  name?: string
+  isActive?: boolean
+  giftQuantity?: number
+}
+
+export interface GiftRulesSummary {
+  totalGiftOrders: number
+  preShipmentGiftOrders: number
+  shippedGiftOrders: number
+  byRuleId: Record<string, { orderCount: number; totalGiftQuantity: number }>
+  recentLogs: Array<{
+    id: string
+    orderId: string
+    internalNo: string
+    marketplaceId: string
+    marketplaceOrderId: string
+    action: string
+    title: string
+    description: string | null
+    createdAt: Date | string
+  }>
 }
 
 export async function ensureGiftRulesTable() {
@@ -77,6 +101,83 @@ export async function listGiftRules(userId: string) {
     .orderBy(sql`${giftRules.updatedAt} DESC`)
 }
 
+export async function getGiftRulesSummary(userId: string): Promise<GiftRulesSummary> {
+  const [statusRows, ruleRows, logRows] = await Promise.all([
+    db
+      .select({
+        totalGiftOrders: sql<number>`COUNT(DISTINCT ${orders.id})::int`,
+        preShipmentGiftOrders: sql<number>`COUNT(DISTINCT CASE WHEN ${orders.status} IN ('new', 'confirmed', 'preparing', 'ready') THEN ${orders.id} END)::int`,
+        shippedGiftOrders: sql<number>`COUNT(DISTINCT CASE WHEN ${orders.status} IN ('shipped', 'delivering', 'delivered') THEN ${orders.id} END)::int`,
+      })
+      .from(orderItems)
+      .innerJoin(orders, eq(orders.id, orderItems.orderId))
+      .where(
+        and(
+          eq(orders.userId, userId),
+          eq(orderItems.fulfillmentCode, 'gift'),
+          ne(orders.status, 'cancelled'),
+        ),
+      ),
+    db
+      .select({
+        marketplaceItemId: orderItems.marketplaceItemId,
+        orderCount: sql<number>`COUNT(DISTINCT ${orders.id})::int`,
+        totalGiftQuantity: sql<number>`COALESCE(SUM(${orderItems.quantity}), 0)::int`,
+      })
+      .from(orderItems)
+      .innerJoin(orders, eq(orders.id, orderItems.orderId))
+      .where(
+        and(
+          eq(orders.userId, userId),
+          eq(orderItems.fulfillmentCode, 'gift'),
+          ne(orders.status, 'cancelled'),
+        ),
+      )
+      .groupBy(orderItems.marketplaceItemId),
+    db
+      .select({
+        id: orderChangeLogs.id,
+        orderId: orderChangeLogs.orderId,
+        internalNo: orders.internalNo,
+        marketplaceId: orders.marketplaceId,
+        marketplaceOrderId: orders.marketplaceOrderId,
+        action: orderChangeLogs.action,
+        title: orderChangeLogs.title,
+        description: orderChangeLogs.description,
+        createdAt: orderChangeLogs.createdAt,
+      })
+      .from(orderChangeLogs)
+      .innerJoin(orders, eq(orders.id, orderChangeLogs.orderId))
+      .where(
+        and(
+          eq(orderChangeLogs.userId, userId),
+          inArray(orderChangeLogs.action, ['gift.applied', 'gift.removed']),
+        ),
+      )
+      .orderBy(desc(orderChangeLogs.createdAt))
+      .limit(20),
+  ])
+
+  const byRuleId: GiftRulesSummary['byRuleId'] = {}
+  for (const row of ruleRows) {
+    if (!row.marketplaceItemId?.startsWith('gift:')) continue
+    const ruleId = row.marketplaceItemId.slice('gift:'.length).trim()
+    if (!ruleId) continue
+    byRuleId[ruleId] = {
+      orderCount: row.orderCount ?? 0,
+      totalGiftQuantity: row.totalGiftQuantity ?? 0,
+    }
+  }
+
+  return {
+    totalGiftOrders: statusRows[0]?.totalGiftOrders ?? 0,
+    preShipmentGiftOrders: statusRows[0]?.preShipmentGiftOrders ?? 0,
+    shippedGiftOrders: statusRows[0]?.shippedGiftOrders ?? 0,
+    byRuleId,
+    recentLogs: logRows,
+  }
+}
+
 export async function createGiftRule(userId: string, input: GiftRuleInput) {
   await ensureGiftRulesTable()
   const [created] = await db
@@ -95,6 +196,33 @@ export async function createGiftRule(userId: string, input: GiftRuleInput) {
     })
     .returning({ id: giftRules.id })
   return created
+}
+
+export async function updateGiftRule(userId: string, id: string, patch: GiftRulePatchInput) {
+  await ensureGiftRulesTable()
+  const updates: Partial<typeof giftRules.$inferInsert> = {
+    updatedAt: new Date(),
+  }
+  if (typeof patch.name === 'string' && patch.name.trim()) {
+    updates.name = patch.name.trim()
+  }
+  if (typeof patch.isActive === 'boolean') {
+    updates.isActive = patch.isActive
+  }
+  if (typeof patch.giftQuantity === 'number' && Number.isInteger(patch.giftQuantity) && patch.giftQuantity >= 1) {
+    updates.giftQuantity = patch.giftQuantity
+  }
+  const [updated] = await db
+    .update(giftRules)
+    .set(updates)
+    .where(and(eq(giftRules.userId, userId), eq(giftRules.id, id)))
+    .returning({
+      id: giftRules.id,
+      name: giftRules.name,
+      isActive: giftRules.isActive,
+      giftQuantity: giftRules.giftQuantity,
+    })
+  return updated ?? null
 }
 
 export async function deleteGiftRule(userId: string, id: string) {

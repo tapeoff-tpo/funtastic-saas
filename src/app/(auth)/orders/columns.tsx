@@ -5,6 +5,7 @@ import { format } from 'date-fns'
 import { Cloud, Copy, ExternalLink, FileSpreadsheet, MessageSquare, RotateCcw } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { ORDER_STATUS_LABELS, type OrderStatus, type ClaimType, type ClaimStatus } from '@/lib/orders/types'
+import { isGiftOrderItem } from '@/lib/orders/gift-item'
 import { MARKETPLACE_COLLECTION_STATUS_LABELS, type MarketplaceCollectionStatus } from '@/lib/marketplace/collection-status'
 import { ClaimStatusActions } from './claim-status-actions'
 import { useState, useTransition } from 'react'
@@ -343,6 +344,8 @@ export interface OrderRow {
     optionText: string | null
     quantity: number
     sku?: string | null
+    fulfillmentCode?: string | null
+    giftRuleName?: string | null
     /** Phase 8 — products.shipping_cost (SaaS 등록 원가) */
     shippingCost?: string | null
     /** 잔여 재고 — inventory.available_stock (SKU 매칭 안되면 null) */
@@ -374,6 +377,32 @@ function ProductNameCell({ order }: { order: OrderRow }) {
         const displayOption = item.displayOptionName ?? item.optionText
         const primaryName = stripTrailingOptionName(item.displayName ?? item.productName, displayOption)
         const line = primaryName
+        const isGift = isGiftOrderItem(item)
+        if (isGift) {
+          return (
+            <div
+              key={item.id}
+              data-gift-item="true"
+              className={`min-w-0 rounded border border-rose-200 bg-rose-50/70 px-1.5 py-0.5 ${index > 0 ? 'mt-0.5' : ''}`}
+            >
+              <div className="flex min-w-0 items-center gap-1">
+                <span className="inline-flex shrink-0 items-center rounded border border-rose-300 bg-rose-100 px-1 py-0 text-[10px] font-semibold text-rose-800">
+                  사은품
+                </span>
+                <span data-no-translate className="min-w-0 truncate font-mono text-[10px] text-rose-700" title={item.sku ?? ''}>
+                  {item.sku ?? '-'}
+                </span>
+              </div>
+              <span
+                data-no-translate
+                className="mt-0.5 block min-w-0 overflow-hidden font-medium leading-tight text-rose-950 [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2]"
+                title={line}
+              >
+                {line}
+              </span>
+            </div>
+          )
+        }
         return (
           <div
             key={item.id}
@@ -429,6 +458,26 @@ function OptionInfoCell({ order }: { order: OrderRow }) {
       {items.map((item, index) => {
         const collectedOption = normalizeOptionLabel(item.optionText)
         const confirmedOption = normalizeOptionLabel(item.displayOptionName ?? item.optionText)
+        const isGift = isGiftOrderItem(item)
+        if (isGift) {
+          return (
+            <div
+              key={item.id}
+              className={`flex min-w-0 flex-col gap-0.5 rounded border border-rose-200 bg-rose-50/70 px-1.5 py-0.5 ${index > 0 ? 'mt-0.5' : ''}`}
+            >
+              <span className="inline-flex w-fit items-center rounded border border-rose-300 bg-rose-100 px-1 py-0 text-[9px] font-semibold text-rose-800">
+                사은품
+              </span>
+              {confirmedOption ? (
+                <span data-no-translate className="block truncate font-medium text-rose-950" title={confirmedOption}>
+                  {confirmedOption}
+                </span>
+              ) : (
+                <span className="text-rose-700/70">-</span>
+              )}
+            </div>
+          )
+        }
         return (
           <div
             key={item.id}

@@ -1,3 +1,4 @@
+import { catalogCandidateFilter } from '@/lib/orders/catalog-candidate-filter'
 import { NextResponse } from 'next/server'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
@@ -30,8 +31,8 @@ export async function POST(request: Request) {
   const targetNameKey = normalizeCatalogMatchKey(item.name)
   const targetOptionKey = normalizeCatalogMatchKey(item.option)
   const [stock, variants] = await Promise.all([
-    db.select({ sku: inventory.sku, name: inventory.productName, option: inventory.optionName }).from(inventory).where(eq(inventory.userId, workspaceId)),
-    db.select({ sku: productVariants.sku, name: products.name, option: productVariants.optionName }).from(productVariants).innerJoin(products, eq(products.id, productVariants.productId)).where(eq(products.userId, workspaceId)),
+    db.select({ sku: inventory.sku, name: inventory.productName, option: inventory.optionName }).from(inventory).where(and(eq(inventory.userId, workspaceId), catalogCandidateFilter(inventory.productName, targetNameKey), catalogCandidateFilter(inventory.optionName, targetOptionKey))),
+    db.select({ sku: productVariants.sku, name: products.name, option: productVariants.optionName }).from(productVariants).innerJoin(products, eq(products.id, productVariants.productId)).where(and(eq(products.userId, workspaceId), catalogCandidateFilter(products.name, targetNameKey), catalogCandidateFilter(productVariants.optionName, targetOptionKey))),
   ])
   const skus = [...new Set([...stock, ...variants]
     .filter(row => targetNameKey && targetOptionKey && normalizeCatalogMatchKey(row.name) === targetNameKey && normalizeCatalogMatchKey(row.option) === targetOptionKey)

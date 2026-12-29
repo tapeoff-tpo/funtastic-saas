@@ -1,4 +1,5 @@
 import { groupPurchase1688History, PURCHASE_1688_HISTORY_STATUSES, type Purchase1688HistoryEntry } from './purchase-1688-history'
+import { listPurchase1688Archive, mergePurchase1688Archive, savePurchase1688History } from './purchase-1688-archive'
 import { recordSsjBulkPayments } from './ssj-fund'
 import { and, asc, count, desc, eq, getTableColumns, gt, ilike, inArray, ne, or, sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
@@ -1853,7 +1854,7 @@ export async function getPurchase1688HistoryBySku(userId: string, skus: readonly
     inArray(purchaseRequestItems.status, [...PURCHASE_1688_HISTORY_STATUSES]),
     sql`NULLIF(BTRIM(${purchaseRequestItems.supplierOrderNumber}), '') IS NOT NULL`,
   ))
-  return groupPurchase1688History(rows)
+  return mergePurchase1688Archive(groupPurchase1688History(rows), await listPurchase1688Archive(userId, uniqueSkus))
 }
 
 export async function getPurchaseReviewHistoryBySku(
@@ -2346,6 +2347,20 @@ export async function savePurchaseInspection(input: { userId: string; actorId: s
   })
 }
 
+async function saveCompletedRequestPurchaseHistory(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  item: typeof purchaseRequestItems.$inferSelect,
+  purchaseDate?: string,
+) {
+  const history = groupPurchase1688History([{
+    sku: item.sku, status: item.status, reference: item.supplierOrderNumber, purchaseMethod: item.purchaseMethod,
+    optionName: item.optionName, purchaseDate: item.rawData.purchaseDate ?? purchaseDate,
+    requestDate: item.requestDate, outboundDate: item.outboundExpectedDate,
+    actualQuantity: item.actualPurchaseQuantity, requestedQuantity: item.requestedQuantity, unitPriceCny: item.unitPriceCny,
+  }]).get(item.sku)
+  if (history?.length) await savePurchase1688History(tx, item.userId, history.map((entry) => ({ sku: item.sku, ...entry })))
+}
+
 export async function updatePurchaseRequestStatus(input: {
   userId: string
   id: string
@@ -2448,6 +2463,9 @@ export async function updatePurchaseRequestStatus(input: {
       .where(and(eq(purchaseRequestItems.userId, input.userId), eq(purchaseRequestItems.id, input.id)))
       .returning({ id: purchaseRequestItems.id })
 
+    if (row && input.status === 'purchase_completed') {
+      await saveCompletedRequestPurchaseHistory(tx, { ...current, status: input.status }, todayKstDate())
+    }
     if (row && current.status === 'purchased' && input.status === 'purchase_completed') {
       await recordPurchaseCompletionInTransaction(tx, {
         userId: input.userId, itemId: current.id, occurredOn: todayKstDate(),
@@ -2689,6 +2707,15 @@ export async function updatePurchaseRequestPlanFields(input: {
       .returning({ id: purchaseRequestItems.id })
 
     if (!row) return null
+
+    if (input.supplierOrderNumber !== undefined || actualPurchaseQuantity !== undefined) {
+      await saveCompletedRequestPurchaseHistory(tx, {
+        ...current,
+        supplierOrderNumber: input.supplierOrderNumber === undefined ? current.supplierOrderNumber : emptyToNull(input.supplierOrderNumber),
+        actualPurchaseQuantity: actualPurchaseQuantity ?? current.actualPurchaseQuantity,
+        purchaseMethod: input.purchaseMethod === undefined ? current.purchaseMethod : emptyToNull(input.purchaseMethod),
+      })
+    }
 
     if (current.bulkPaymentPending && current.paymentStatus !== 'paid' && input.paymentStatus === 'paid') {
       await recordSsjBulkPayments(tx, input.userId, [row.id])

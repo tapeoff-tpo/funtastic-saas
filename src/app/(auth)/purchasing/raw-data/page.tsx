@@ -8,6 +8,7 @@ import { getStoredEcountRawFileState } from '@/lib/purchasing/ecount-raw-files'
 import { getPurchasingDataFreshness } from '@/lib/purchasing/data-freshness'
 import { getStoredDiscontinuedProductRawFile } from '@/lib/purchasing/discontinued-products'
 import { PurchasingRawDataUpload } from './raw-data-upload'
+import { Purchase1688ArchiveUpload } from './purchase-1688-archive-upload'
 
 export const metadata: Metadata = { title: '발주 로우데이터' }
 
@@ -41,6 +42,7 @@ export default async function PurchasingRawDataPage() {
         }}
         dataFreshness={dataFreshness}
       />
+      <Purchase1688ArchiveUpload />
     </div>
   )
 }

@@ -11,6 +11,7 @@ import {
   numeric,
   customType,
   uniqueIndex,
+  primaryKey,
   index,
   date,
   check,
@@ -836,6 +837,21 @@ export const purchaseRequestItems = pgTable(
       table.sku,
     ),
   ],
+)
+
+export const purchase1688History = pgTable(
+  'purchase_1688_history',
+  {
+    userId: uuid('user_id').notNull(),
+    sku: varchar('sku', { length: 100 }).notNull(),
+    orderNumber: varchar('order_number', { length: 40 }).notNull(),
+    purchaseDate: date('purchase_date'),
+    optionName: varchar('option_name', { length: 200 }),
+    quantity: integer('quantity'),
+    unitPriceCny: numeric('unit_price_cny', { precision: 12, scale: 2 }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.sku, table.orderNumber] })],
 )
 
 export const purchaseFundEntries = pgTable(

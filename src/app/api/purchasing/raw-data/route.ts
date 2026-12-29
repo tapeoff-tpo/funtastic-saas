@@ -17,6 +17,7 @@ import {
   getPurchaseHistoryBridgeKeysAfterChinaInventorySnapshot,
   getEcountPurchasingSyncState,
   parseEcountPurchasingSnapshot,
+  parseEcountPurchase1688Archive,
   readEcountPurchasingRawFileRows,
   summarizeEcountPurchasingSnapshot,
   syncEcountPurchasingSnapshot,
@@ -168,7 +169,12 @@ async function processPurchasingRawDataRequest(input: {
     latestSuccessfulRefreshAt,
   })
   let snapshot
+  let purchaseArchiveEntries: Awaited<ReturnType<typeof parseEcountPurchase1688Archive>>['entries'] | undefined
   try {
+    const purchaseHistoryFile = classified.find((file) => file.kind === 'purchaseHistory')
+    if (purchaseHistoryFile && mode === 'apply') {
+      purchaseArchiveEntries = (await parseEcountPurchase1688Archive(purchaseHistoryFile, { allowMissingOrderColumn: true })).entries
+    }
     snapshot = await parseEcountPurchasingSnapshot({
       files: [...combined.values()],
       asOfDate: fields.asOfDate,
@@ -199,6 +205,7 @@ async function processPurchasingRawDataRequest(input: {
     requestedByUserId: input.requestedByUserId,
     snapshot,
     reportKinds,
+    purchaseArchiveEntries,
   })
   if (!reconcileStored) {
     await saveStoredEcountRawFiles(input.workspaceUserId, accumulated)

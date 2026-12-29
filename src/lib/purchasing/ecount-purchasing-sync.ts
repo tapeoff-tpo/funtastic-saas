@@ -31,6 +31,8 @@ import {
 import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { readPurchasePriceComparison, type StoredPurchasePriceComparison } from './purchase-price-comparison'
 import { inspectionSummary } from './purchase-inspection'
+import { groupPurchase1688History, purchase1688OrderNumbers, type Purchase1688HistoryRow } from './purchase-1688-history'
+import { savePurchase1688History, type Purchase1688ArchiveEntry } from './purchase-1688-archive'
 
 export const ECOUNT_PURCHASING_LEGACY_SOURCE = 'ecount_purchasing_replacement'
 export const ECOUNT_PENDING_REQUEST_SOURCE = 'ecount_purchasing_snapshot_request'
@@ -861,6 +863,51 @@ export async function readEcountPurchasingRawFileRows(
     ])))
 
   return { kind: report.kind, headers, rows }
+}
+
+export async function parseEcountPurchase1688Archive(input: EcountPurchasingUpload, options?: { allowMissingOrderColumn?: boolean }) {
+  const report = await loadEcountReport(input)
+  if (report.kind !== 'purchaseHistory') throw new Error('Ecount 구매현황 파일을 선택해주세요.')
+
+  const orderColumn = ['주문서번호 (C)', '주문서번호(C)', '주문서번호'].map((header) => report.columns.get(header)).find(Boolean)
+  if (!orderColumn) {
+    if (options?.allowMissingOrderColumn) return { entries: [], skipped: 0, duplicates: 0 }
+    throw new Error('구매현황 파일에 주문서번호(C) 열이 없습니다.')
+  }
+
+  const rows: Purchase1688HistoryRow[] = []
+  let skipped = 0
+  let references = 0
+  for (const source of readRows(report)) {
+    const sku = valueAt(source, report, '품목코드')
+    if (!isPurchaseItemSku(sku)) continue
+    const rawValue = source.row.getCell(orderColumn).value
+    const rawOrder = rawValue && typeof rawValue === 'object' && 'result' in rawValue ? rawValue.result : rawValue
+    // Excel numeric cells have at most 15 reliable digits, regardless of how they are formatted.
+    const reference = typeof rawOrder === 'number' && (!Number.isSafeInteger(rawOrder) || rawOrder >= 1e15)
+      ? null
+      : cellText(rawOrder)
+    const purchaseMethod = valueAt(source, report, '창고명')
+    const numbers = purchase1688OrderNumbers(reference, purchaseMethod)
+    if (valueAt(source, report, '진행상태') !== '확인' || sku.length > 100 || !numbers.length) {
+      skipped++
+      continue
+    }
+    references += numbers.length
+    const currency = valueAt(source, report, '통화').toUpperCase()
+    const unit = ['변경 단가(C)', '구매단가(CNY)', '구매단가(위안화)', '구매단가(위안)']
+      .map((header) => valueAt(source, report, header)).find(Boolean)
+      || (['CNY', 'RMB', '위안', '위안화'].includes(currency) ? valueAt(source, report, '단가') : '')
+    rows.push({
+      sku, status: 'purchase_completed', reference, purchaseMethod,
+      optionName: valueAt(source, report, '규격').slice(0, 200) || null,
+      purchaseDate: parseDate(valueAt(source, report, '일자-No.') || valueAt(source, report, '일자')),
+      requestDate: null, outboundDate: null, requestedQuantity: positiveInteger(valueAt(source, report, '구매수량(EA)')),
+      actualQuantity: null, unitPriceCny: unit ? unit.replaceAll(',', '') : null,
+    })
+  }
+  const entries = [...groupPurchase1688History(rows)].flatMap(([sku, orders]) => orders.map((order) => ({ sku, ...order })))
+  return { entries, skipped, duplicates: references - entries.length }
 }
 
 export function getEcountReportLabel(kind: EcountReportKind) {
@@ -1736,6 +1783,7 @@ export async function syncEcountPurchasingSnapshot(input: {
   requestedByUserId: string
   snapshot: EcountPurchasingSnapshot
   reportKinds?: EcountReportKind[]
+  purchaseArchiveEntries?: readonly Purchase1688ArchiveEntry[]
 }) {
   const [
     reflectedOutboundMatchKeys,
@@ -2261,6 +2309,10 @@ export async function syncEcountPurchasingSnapshot(input: {
       fallbackExchangeRateKrw: exchangeRateReference.rate,
       existingEntryMode: 'preserve',
     })
+
+    if (input.purchaseArchiveEntries?.length) {
+      await savePurchase1688History(tx, input.userId, input.purchaseArchiveEntries)
+    }
 
     // Keep replacement and retention atomic so stale order rows never become
     // visible again between a raw-data refresh and its cleanup.

@@ -147,6 +147,7 @@ export interface PreMappingSetSplitPreviewResult {
     | 'already_mapped'
     | 'invalid_status'
     | 'invalid_components'
+    | 'multiple_source_items'
     | null
   blockingReason: string | null
   order: {
@@ -663,6 +664,13 @@ export async function previewPreMappingSetSplit(
       optionText: orderItems.optionText,
       quantity: orderItems.quantity,
       lockedAt: orderItems.lockedAt,
+      lockedSku: orderItems.lockedSku,
+      lockedMappingCodeId: orderItems.lockedMappingCodeId,
+      lockedMappingCode: orderItems.lockedMappingCode,
+      lockedByUserId: orderItems.lockedByUserId,
+      lockedQuantity: orderItems.lockedQuantity,
+      lockedProductName: orderItems.lockedProductName,
+      lockedOptionName: orderItems.lockedOptionName,
     })
     .from(orderItems)
     .where(eq(orderItems.orderId, order.id))
@@ -698,9 +706,12 @@ export async function previewPreMappingSetSplit(
   } else if (order.status !== 'new') {
     blockingCode = 'invalid_status'
     blockingReason = `신규(new) 상태 주문만 매핑 전 세트 분리가 가능합니다. (현재 상태: ${order.status})`
-  } else if (order.mappedAt || targetItem.lockedAt) {
+  } else if (order.mappedAt || items.some((item) => item.lockedAt || item.lockedSku || item.lockedMappingCodeId || item.lockedMappingCode || item.lockedByUserId || item.lockedQuantity != null || item.lockedProductName || item.lockedOptionName)) {
     blockingCode = 'already_mapped'
     blockingReason = '이미 매핑 완료(잠금)된 주문은 매핑 전 세트 분리 대상이 아닙니다.'
+  } else if (items.length !== 1) {
+    blockingCode = 'multiple_source_items'
+    blockingReason = '여러 원본 품목이 있는 주문은 안전하게 세트 분리할 수 없습니다.'
   }
 
   const existingSetTemplates = await findExistingSetTemplates(
@@ -894,10 +905,18 @@ export async function commitPreMappingSetSplit(
       )
     }
 
+    // Serialize with mapping/confirmation updates to the collected items. The
+    // order row is locked first by both this path and apply-mappings.
+    await tx.execute(sql`SELECT id FROM order_items WHERE order_id = ${sourceOrder.id}::uuid FOR UPDATE`)
+
     const sourceOrderItems = await tx
       .select()
       .from(orderItems)
       .where(eq(orderItems.orderId, sourceOrder.id))
+
+    if (sourceOrderItems.length !== 1) {
+      throw new PreMappingSetSplitError(409, 'multiple_source_items', '여러 원본 품목이 있는 주문은 안전하게 세트 분리할 수 없습니다.')
+    }
 
     const sourceItem = input.orderItemId
       ? sourceOrderItems.find((item) => item.id === input.orderItemId)
@@ -907,7 +926,7 @@ export async function commitPreMappingSetSplit(
       throw new PreMappingSetSplitError(404, 'order_item_not_found', '대상 주문 품목을 찾을 수 없습니다.')
     }
 
-    if (sourceItem.lockedAt) {
+    if (sourceItem.lockedAt || sourceItem.lockedSku || sourceItem.lockedMappingCodeId || sourceItem.lockedMappingCode || sourceItem.lockedByUserId || sourceItem.lockedQuantity != null || sourceItem.lockedProductName || sourceItem.lockedOptionName) {
       throw new PreMappingSetSplitError(
         409,
         'already_mapped',
@@ -1112,7 +1131,7 @@ export async function commitPreMappingSetSplit(
       })
       .where(eq(orders.id, sourceOrder.id))
 
-    return {
+    const committed = {
       sourceOrderId: sourceOrder.id,
       sourceOrderItemId: sourceItem.id,
       sourceMarketplaceOrderId: sourceOrder.marketplaceOrderId,
@@ -1122,41 +1141,42 @@ export async function commitPreMappingSetSplit(
       shipmentGroupId: shipmentGroup.id,
       children: createdChildren,
     }
-  })
 
-  await logOrderChanges([
-    {
-      orderId: committed.sourceOrderId,
-      userId,
-      actorId: actorUserId,
-      action: 'set.pre_mapping_split',
-      title: '매핑 전 세트 분리 (원본 보존)',
-      description: `${committed.sourceProductName} (${committed.sourceSetQuantity}세트) -> ${committed.children.map((c) => `${c.componentName} ${c.expandedQuantity}개`).join(', ')}`,
-      after: {
-        sourceSetQuantity: committed.sourceSetQuantity,
-        childOrderIds: committed.children.map((c) => c.orderId),
-        components: committed.children.map((c) => ({
-          componentName: c.componentName,
-          unitQuantity: c.unitQuantity,
-          expandedQuantity: c.expandedQuantity,
-        })),
+    await logOrderChanges([
+      {
+        orderId: committed.sourceOrderId,
+        userId,
+        actorId: actorUserId,
+        action: 'set.pre_mapping_split',
+        title: '매핑 전 세트 분리 (원본 보존)',
+        description: `${committed.sourceProductName} (${committed.sourceSetQuantity}세트) -> ${committed.children.map((c) => `${c.componentName} ${c.expandedQuantity}개`).join(', ')}`,
+        after: {
+          sourceSetQuantity: committed.sourceSetQuantity,
+          childOrderIds: committed.children.map((c) => c.orderId),
+          components: committed.children.map((c) => ({
+            componentName: c.componentName,
+            unitQuantity: c.unitQuantity,
+            expandedQuantity: c.expandedQuantity,
+          })),
+        },
       },
-    },
-    ...committed.children.map((child) => ({
-      orderId: child.orderId,
-      userId,
-      actorId: actorUserId,
-      action: 'set.pre_mapping_split_component',
-      title: '매핑 전 세트 분리 구성품 생성',
-      description: `원본 ${committed.sourceMarketplaceOrderId} (${committed.sourceProductName} ${committed.sourceSetQuantity}세트) -> ${child.componentName} ${child.unitQuantity}×${committed.sourceSetQuantity}=${child.expandedQuantity}개`,
-      after: {
-        sourceOrderId: committed.sourceOrderId,
-        partIndex: child.partIndex,
-        unitQuantity: child.unitQuantity,
-        expandedQuantity: child.expandedQuantity,
-      },
-    })),
-  ])
+      ...committed.children.map((child) => ({
+        orderId: child.orderId,
+        userId,
+        actorId: actorUserId,
+        action: 'set.pre_mapping_split_component',
+        title: '매핑 전 세트 분리 구성품 생성',
+        description: `원본 ${committed.sourceMarketplaceOrderId} (${committed.sourceProductName} ${committed.sourceSetQuantity}세트) -> ${child.componentName} ${child.unitQuantity}×${committed.sourceSetQuantity}=${child.expandedQuantity}개`,
+        after: {
+          sourceOrderId: committed.sourceOrderId,
+          partIndex: child.partIndex,
+          unitQuantity: child.unitQuantity,
+          expandedQuantity: child.expandedQuantity,
+        },
+      })),
+    ], tx)
+    return committed
+  })
 
   return {
     ok: true,

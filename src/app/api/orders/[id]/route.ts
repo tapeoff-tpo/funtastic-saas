@@ -10,6 +10,7 @@ import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { db } from '@/lib/db'
 import { inventory, orderItems, orders, products } from '@/lib/db/schema'
 import { logOrderChange } from '@/lib/orders/change-log'
+import { isPreMappingSetSourceParent } from '@/lib/orders/pre-mapping-set-split-meta'
 import { and, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm'
 
 const EDITABLE_CONFIRMED_ITEM_STATUSES = new Set(['new', 'confirmed', 'preparing', 'ready'])
@@ -217,6 +218,11 @@ export async function PATCH(
 
   try {
     await db.transaction(async (tx) => {
+      const [current] = await tx.select({ status: orders.status, rawData: orders.rawData }).from(orders)
+        .where(and(eq(orders.id, id), eq(orders.userId, workspaceUserId))).for('update')
+      if (!current || !EDITABLE_CONFIRMED_ITEM_STATUSES.has(current.status) || isPreMappingSetSourceParent(current.rawData)) {
+        throw new Error('주문 상태가 변경되었거나 세트 분리 원본입니다.')
+      }
       for (const item of resolved) {
         await tx
           .update(orderItems)
@@ -225,6 +231,9 @@ export async function PATCH(
             lockedOptionName: item.optionName,
             lockedQuantity: item.quantity,
             lockedSku: item.sku,
+            lockedMappingCodeId: null,
+            lockedMappingCode: null,
+            lockedComponents: item.sku ? { version: 1, components: [{ sku: item.sku, quantity: item.quantity, productName: item.productName, optionName: item.optionName }] } : null,
             lockedAt: new Date(),
             lockedByUserId: user.id,
           })

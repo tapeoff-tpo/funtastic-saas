@@ -207,6 +207,7 @@ export const orderItems = pgTable(
     lockedQuantity: integer('locked_quantity'),
     lockedMappingCodeId: uuid('locked_mapping_code_id'),
     lockedMappingCode: varchar('locked_mapping_code', { length: 100 }),
+    lockedComponents: jsonb('locked_components').$type<import('@/lib/orders/locked-components').LockedComponentsSnapshot>(),
     lockedAt: timestamp('locked_at', { withTimezone: true }),
     lockedByUserId: uuid('locked_by_user_id'),
   },

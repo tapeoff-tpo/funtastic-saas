@@ -1,11 +1,11 @@
-/** Mapped sets have no immutable per-component snapshot and cannot be split safely. */
+/** Split mapped sets only from a frozen per-item component snapshot. */
 import { NextRequest, NextResponse } from 'next/server'
 import { and, eq, inArray } from 'drizzle-orm'
 import { createClient } from '@/lib/auth/server'
 import { db } from '@/lib/db'
 import { orders } from '@/lib/db/schema'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { hasAnySetSplit } from '@/lib/orders/pre-mapping-set-split-meta'
+import { splitMappedOrder, MappedSetSplitError } from '@/lib/orders/mapped-set-split'
 
 export async function POST(req: NextRequest) {
   const supabase = await createClient()
@@ -24,16 +24,24 @@ export async function POST(req: NextRequest) {
     : []
   if (!orderIds.length) return NextResponse.json({ error: 'orderIds must be a non-empty array' }, { status: 400 })
 
-  const targets = await db.select({ rawData: orders.rawData, mappedAt: orders.mappedAt })
-    .from(orders)
+  const targets = await db.select({ id: orders.id }).from(orders)
     .where(and(eq(orders.userId, workspaceUserId), inArray(orders.id, orderIds)))
   if (!targets.length) return NextResponse.json({ error: '주문을 찾을 수 없습니다.' }, { status: 404 })
-
-  if (targets.some((order) => order.mappedAt && !hasAnySetSplit(order.rawData))) {
-    return NextResponse.json({
-      code: 'mapped_component_snapshot_unavailable',
-      error: '매핑 완료 시점의 구성품별 확정 기록이 없어 원본과 확정값을 보존하며 분리할 수 없습니다. 세트 분리를 차단했습니다.',
-    }, { status: 409 })
+  let splitOrders = 0
+  let createdCopies = 0
+  let skipped = 0
+  const failures: Array<{ orderId: string; code: string; reason: string }> = []
+  for (const target of targets) {
+    try {
+      const result = await splitMappedOrder(workspaceUserId, user.id, target.id)
+      if (result.split) { splitOrders++; createdCopies += result.copies } else skipped++
+    } catch (error) {
+      if (!(error instanceof MappedSetSplitError)) throw error
+      failures.push({ orderId: target.id, code: error.code, reason: error.message })
+    }
   }
-  return NextResponse.json({ splitOrders: 0, createdCopies: 0, skipped: targets.length })
+  if (failures.length && !splitOrders && !skipped) {
+    return NextResponse.json({ error: failures[0].reason, code: failures[0].code, failures }, { status: 409 })
+  }
+  return NextResponse.json({ splitOrders, createdCopies, skipped, failures })
 }

@@ -10,7 +10,8 @@
  */
 
 import { db } from '@/lib/db'
-import { mappingCodes, mappingSources, mappingComponents, inventory } from '@/lib/db/schema'
+import { parseLockedComponents } from './locked-components'
+import { mappingCodes, mappingSources, mappingComponents, inventory, orderItems } from '@/lib/db/schema'
 import { eq, and, inArray, sql } from 'drizzle-orm'
 import {
   buildMappingIndex,
@@ -96,6 +97,11 @@ export async function expandOrderItemsWithMapping(
   if (items.length === 0) return []
 
   const orderById = new Map(orders.map((o) => [o.id, o]))
+  // Fetch snapshots even when callers use a partial order-item projection.
+  const lockedIds = items.filter((item) => item.lockedAt).map((item) => item.id)
+  const snapshots = lockedIds.length ? await db.select({ id: orderItems.id, value: orderItems.lockedComponents })
+    .from(orderItems).where(inArray(orderItems.id, lockedIds)) : []
+  const snapshotById = new Map(snapshots.map((row) => [row.id, row.value]))
 
   // mapping_sources + components join (userId 스코프) — 사방넷 품번/단품 둘 다.
   const mappingRows = await db
@@ -227,6 +233,20 @@ export async function expandOrderItemsWithMapping(
 
   for (const it of items) {
     if (it.lockedAt) {
+      const rawSnapshot = snapshotById.get(it.id)
+      const snapshot = parseLockedComponents(rawSnapshot)
+      if (rawSnapshot != null && !snapshot) throw new Error('확정 구성품 기록이 손상되어 주문을 전개할 수 없습니다.')
+      if (snapshot) {
+        for (const component of snapshot.components) result.push({
+          orderItemId: it.id, orderId: it.orderId, sku: component.sku,
+          quantity: component.quantity, productName: component.productName,
+          optionText: component.optionName ?? '', fromMapping: true,
+          source: { productName: it.productName, optionText: it.optionText, sku: it.sku,
+            quantity: it.quantity, marketplaceItemId: it.marketplaceItemId,
+            skuMultiplier: it.skuMultiplier, unitPrice: it.unitPrice },
+        })
+        continue
+      }
       const lockedComponents = it.lockedMappingCodeId ? componentsByCode.get(it.lockedMappingCodeId) : null
       if (lockedComponents && lockedComponents.length > 0) {
         const orderQty = it.quantity * (it.skuMultiplier ?? 1)

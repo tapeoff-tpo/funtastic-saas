@@ -10,6 +10,7 @@
  */
 
 import { db } from '@/lib/db'
+import { parseLockedComponents } from '@/lib/orders/locked-components'
 import { claims, inventory, inventoryHistory, orderItems, orders, mappingCodes, mappingSources, mappingComponents } from '@/lib/db/schema'
 import { eq, and, asc, desc, sql, inArray } from 'drizzle-orm'
 import type { AdjustmentReason } from './types'
@@ -238,6 +239,7 @@ export async function expandOrderItemsForDeduction(
       lockedSku: orderItems.lockedSku,
       lockedQuantity: orderItems.lockedQuantity,
       lockedAt: orderItems.lockedAt,
+      lockedComponents: orderItems.lockedComponents,
       orderMarketplaceId: orders.marketplaceId,
     })
     .from(orderItems)
@@ -245,6 +247,21 @@ export async function expandOrderItemsForDeduction(
     .where(eq(orderItems.orderId, orderId))
 
   if (rawItems.length === 0) return []
+
+  const snapshots = rawItems.map((item) => item.lockedAt ? parseLockedComponents(item.lockedComponents) : null)
+  if (rawItems.some((item, index) => item.lockedComponents != null && !snapshots[index])) {
+    throw new Error('확정 구성품 기록이 손상되어 재고 처리할 수 없습니다.')
+  }
+  if (snapshots.every(Boolean)) {
+    const totals = new Map<string, number>()
+    for (const snapshot of snapshots) for (const component of snapshot!.components) {
+      totals.set(component.sku, (totals.get(component.sku) ?? 0) + component.quantity)
+    }
+    return Array.from(totals, ([sku, quantity]) => ({ sku, quantity }))
+  }
+  // Mixed legacy and snapshot rows need independent resolution; do not silently
+  // fall back to mutable mappings for any snapshotted item.
+  if (snapshots.some(Boolean)) throw new Error('스냅샷과 기존 잠금이 혼합된 주문은 재고 처리 전 확인이 필요합니다.')
 
   // A direct-SKU snapshot is the exact item that was approved at mapping time.
   // Reusing it avoids rebuilding the entire mapping index for every shipment

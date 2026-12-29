@@ -11,6 +11,11 @@ const state = vi.hoisted(() => ({ db: null as unknown }))
 vi.mock('@/lib/db', () => ({ get db() { return state.db } }))
 import { classifyCjReviewOrders, readCjReviewSnapshot } from './cj-review-reader'
 import { deductForOrder, expandOrderItemsForDeduction } from '@/lib/inventory/actions'
+import { NextRequest } from 'next/server'
+vi.mock('@/lib/auth/server', () => ({ createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'synthetic' } } }) } }) }))
+vi.mock('@/lib/auth/menu-access', () => ({ assertMenuAccess: async () => {} }))
+vi.mock('@/lib/admin-accounts/queries', () => ({ getWorkspaceUserId: async () => '00000000-0000-4000-8000-000000000001' }))
+import { POST as reviewPost } from '@/app/api/shipping/cj/review/route'
 const owner = '00000000-0000-4000-8000-000000000001'
 const other = '00000000-0000-4000-8000-000000000002'
 const orderId = '00000000-0000-4000-8000-000000000003'
@@ -38,6 +43,17 @@ const itemId = '00000000-0000-4000-8000-000000000004'
     const snapshot = await readCjReviewSnapshot(owner, [orderId])
     const deduction = await (state.db as typeof import('@/lib/db').db).transaction((tx) => expandOrderItemsForDeduction(tx, owner, orderId))
     expect(snapshot.orders[0].components.map((r) => ({ sku: r.internalSku, quantity: r.quantity }))).toEqual(deduction)
+  })
+  it('rejects an actual download request when an order changes during stock lookup', async () => {
+    const req = (body: unknown) => new NextRequest('http://localhost/api/shipping/cj/review', { method: 'POST', body: JSON.stringify(body) })
+    const preview = await (await reviewPost(req({ orderIds: [orderId] }))).json()
+    const oldFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async () => {
+      await client`UPDATE orders SET recipient_name = 'changed synthetic' WHERE id = ${orderId}`
+      return new Response('품절날짜,상품,옵션,코드,상품코드2,입고일정\n', { status: 200 })
+    }) as typeof fetch
+    try { expect((await reviewPost(req({ orderIds: [orderId], fingerprint: preview.fingerprint }))).status).toBe(409) }
+    finally { globalThis.fetch = oldFetch }
   })
   it('handles concurrent review requests without changing the order', async () => {
     const outputs = await Promise.all(Array.from({ length: 6 }, () => readCjReviewSnapshot(owner, [orderId])))

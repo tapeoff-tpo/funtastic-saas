@@ -467,4 +467,43 @@ describe('/api/cs/inquiries/[id] Phase 1 reply workflow & CAS safety', () => {
     expect(lockedCompleted.status).toBe(409)
     expect((await lockedCompleted.json()).code).toBe('LOCKED_STATE')
   })
+
+  it('supports manual complete action from /cs/inquiries and immediately locks the inquiry as completed', async () => {
+    const completeRes = await POST(
+      postReq({
+        action: 'complete',
+        text: '판매처에서 직접 답변 완료했습니다.',
+        reason: '에이블리 수동 답변 확인',
+        draftVersion: 0,
+      }),
+      { params },
+    )
+    expect(completeRes.status).toBe(200)
+    const completeJson = await completeRes.json()
+    expect(completeJson.reply).toMatchObject({
+      state: 'completed',
+      completionSource: 'external',
+      draftVersion: 1,
+    })
+    expect(completeJson.answeredAt).toBeTruthy()
+
+    const [inqAfter] = await db.select().from(inquiries).where(eq(inquiries.id, INQUIRY_ID))
+    expect(inqAfter.answeredAt).not.toBeNull()
+    expect(inqAfter.rawData.answer).toBe('판매처에서 직접 답변 완료했습니다.')
+
+    const [jobAfter] = await db
+      .select()
+      .from(inquiryReplyJobs)
+      .where(eq(inquiryReplyJobs.inquiryId, INQUIRY_ID))
+    expect(jobAfter.state).toBe('completed')
+    expect(jobAfter.completionSource).toBe('external')
+
+    // Further edits are locked
+    const editAfterComplete = await POST(
+      postReq({ action: 'approve', text: '완료 후 재승인 시도', draftVersion: 1 }),
+      { params },
+    )
+    expect(editAfterComplete.status).toBe(409)
+    expect((await editAfterComplete.json()).code).toBe('LOCKED_STATE')
+  })
 })

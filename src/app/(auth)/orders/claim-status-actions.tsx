@@ -5,6 +5,10 @@ import { useRouter } from 'next/navigation'
 import { format } from 'date-fns'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
+import {
+  CLAIM_STATUS_LABELS,
+  CLAIM_STATUS_STYLES,
+} from '@/lib/orders/claim-status'
 import type { ClaimType, ClaimStatus } from '@/lib/orders/types'
 
 interface Props {
@@ -29,24 +33,12 @@ const TYPE_STYLES: Record<ClaimType, string> = {
   exchange: 'border-blue-300 bg-blue-50 text-blue-700',
 }
 
-const STATUS_LABELS: Record<ClaimStatus, string> = {
-  requested: '접수',
-  processing: '처리중',
-  completed: '완료',
-  rejected: '거절',
-  withdrawn: '철회',
-}
+const STATUS_LABELS: Record<ClaimStatus, string> = CLAIM_STATUS_LABELS
 
-const STATUS_STYLES: Record<ClaimStatus, string> = {
-  requested: 'bg-yellow-100 text-yellow-800',
-  processing: 'bg-blue-100 text-blue-800',
-  completed: 'bg-green-100 text-green-800',
-  rejected: 'bg-gray-200 text-gray-600',
-  withdrawn: 'bg-purple-100 text-purple-800',
-}
+const STATUS_STYLES: Record<ClaimStatus, string> = CLAIM_STATUS_STYLES
 
 const NEXT_STATES: Record<ClaimStatus, ClaimStatus[]> = {
-  requested: ['processing', 'rejected'],
+  requested: ['processing', 'completed', 'rejected'],
   processing: ['completed', 'rejected'],
   completed: [],
   rejected: [],

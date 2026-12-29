@@ -101,7 +101,7 @@ export async function handleBotIngestPost(
       allowedMarketplaces: auth.context.allowedMarketplaces,
     })
 
-    if (!dryRun && report.summary.inserted > 0) {
+    if (!dryRun && (report.summary.inserted > 0 || report.summary.updated > 0)) {
       if (report.summary.byEntity.order.inserted > 0) {
         revalidatePath('/orders')
         revalidateTag('orders', 'max')
@@ -110,7 +110,10 @@ export async function handleBotIngestPost(
         revalidatePath('/orders/claims')
         revalidatePath('/cs')
       }
-      if (report.summary.byEntity.inquiry.inserted > 0) {
+      if (
+        report.summary.byEntity.inquiry.inserted > 0
+        || report.summary.byEntity.inquiry.updated > 0
+      ) {
         revalidatePath('/cs/inquiries')
         revalidatePath('/cs')
       }

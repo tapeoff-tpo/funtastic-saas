@@ -405,6 +405,103 @@ describe('InquiryDraft & CsWorkbench 3-stage UI', () => {
     })
   })
 
+  it('supports manual 완료 처리 button on /cs/inquiries and locks editor to 등록완료', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const onStateSynced = vi.fn()
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (!init?.method || init.method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            canEdit: true,
+            answeredAt: null,
+            draft: null,
+            reply: {
+              state: 'drafted',
+              draftText: '미리 작성된 답변 초안',
+              draftVersion: 1,
+              authorType: 'bot',
+              authorId: null,
+              needsHumanReview: false,
+              reviewReason: null,
+              draftUpdatedAt: '2026-12-28T01:00:00.000Z',
+              approvedText: null,
+              approvedVersion: null,
+              approvedRevision: null,
+              approvedBy: null,
+              approvedAt: null,
+              holdReason: null,
+              completionSource: null,
+              completedAt: null,
+              claimed: false,
+              lastErrorCode: null,
+              lastErrorSummary: null,
+            },
+            events: [],
+            evidence: {
+              orderId: null,
+              orderStatus: null,
+              collectedAt: null,
+              orderUpdatedAt: null,
+              marketplaceOrderId: null,
+              order: null,
+              items: [],
+              masterProducts: [],
+              delivery: [],
+              inventory: [],
+            },
+          }),
+          { status: 200 },
+        )
+      }
+
+      const body = JSON.parse(String(init.body))
+      expect(body.action).toBe('complete')
+      return new Response(
+        JSON.stringify({
+          answeredAt: '2026-12-29T05:00:00.000Z',
+          reply: {
+            state: 'completed',
+            draftText: body.text,
+            draftVersion: 2,
+            authorType: 'manual',
+            authorId: 'staff-1',
+            needsHumanReview: false,
+            reviewReason: null,
+            draftUpdatedAt: '2026-12-29T05:00:00.000Z',
+            approvedText: null,
+            approvedVersion: null,
+            approvedRevision: null,
+            approvedBy: null,
+            approvedAt: null,
+            holdReason: null,
+            completionSource: 'external',
+            completedAt: '2026-12-29T05:00:00.000Z',
+            externalAnsweredAt: '2026-12-29T05:00:00.000Z',
+            claimed: false,
+            lastErrorCode: null,
+            lastErrorSummary: null,
+          },
+          events: [],
+        }),
+        { status: 200 },
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<InquiryDraft id="inq-complete" onDirtyChange={vi.fn()} onStateSynced={onStateSynced} />)
+
+    const completeBtn = await screen.findByRole('button', { name: '완료 처리' })
+    fireEvent.click(completeBtn)
+
+    await waitFor(() => {
+      const textarea = screen.getByLabelText('문의 답변 초안') as HTMLTextAreaElement
+      expect(textarea.readOnly).toBe(true)
+      expect(screen.getByText('답변 완료 처리되었습니다.')).toBeInTheDocument()
+      expect(onStateSynced).toHaveBeenCalledWith('completed', '등록완료')
+      expect(screen.queryByRole('button', { name: '완료 처리' })).toBeNull()
+    })
+  })
+
   it('keeps processing inquiries read-only, displays 확인 필요 badge in list, and warns on dirty row switch in CsWorkbench', async () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     vi.stubGlobal(

@@ -13,7 +13,7 @@ interface IngestItemResult {
   marketplaceId: string | null
   externalId: string | null
   marketplaceOrderId: string | null
-  status: 'inserted' | 'would_insert' | 'skipped_duplicate' | 'conflict' | 'error'
+  status: 'inserted' | 'would_insert' | 'updated' | 'would_update' | 'skipped_duplicate' | 'conflict' | 'error'
   recordId: string | null
   linkedOrderId: string | null
   reasonCode: string
@@ -27,6 +27,8 @@ interface IngestReport {
     received: number
     inserted: number
     wouldInsert: number
+    updated?: number
+    wouldUpdate?: number
     skippedDuplicate: number
     conflict: number
     error: number
@@ -147,7 +149,7 @@ export function BotBatchIngestPanel({
         return
       }
       setReport(data as IngestReport)
-      if (!dryRun && (data as IngestReport).summary?.inserted > 0) {
+      if (!dryRun && ((data as IngestReport).summary?.inserted > 0 || ((data as IngestReport).summary?.updated ?? 0) > 0)) {
         router.refresh()
       }
     } catch (err) {
@@ -263,9 +265,19 @@ export function BotBatchIngestPanel({
                 </span>
                 <span>수신 {report.summary.received}건</span>
                 {report.dryRun ? (
-                  <span className="text-blue-700">등록 예정 {report.summary.wouldInsert}건</span>
+                  <>
+                    <span className="text-blue-700">등록 예정 {report.summary.wouldInsert}건</span>
+                    {(report.summary.wouldUpdate ?? 0) > 0 && (
+                      <span className="text-indigo-700">완료 갱신 예정 {report.summary.wouldUpdate}건</span>
+                    )}
+                  </>
                 ) : (
-                  <span className="text-emerald-700">신규 등록 {report.summary.inserted}건</span>
+                  <>
+                    <span className="text-emerald-700">신규 등록 {report.summary.inserted}건</span>
+                    {(report.summary.updated ?? 0) > 0 && (
+                      <span className="text-indigo-700">답변완료 갱신 {report.summary.updated}건</span>
+                    )}
+                  </>
                 )}
                 <span className="text-gray-600">중복 스킵 {report.summary.skippedDuplicate}건</span>
                 <span className="text-amber-700">충돌 {report.summary.conflict}건</span>

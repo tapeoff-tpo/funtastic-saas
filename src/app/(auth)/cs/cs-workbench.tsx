@@ -133,8 +133,8 @@ const WORKSTREAM_OPTIONS = [
 const STATUS_OPTIONS = [
   { value: '', label: '전체 상태' },
   { value: 'open', label: '미처리 전체' },
-  { value: 'requested', label: '신규/미답변' },
-  { value: 'processing', label: '처리중' },
+  { value: 'requested', label: '접수/미답변' },
+  { value: 'processing', label: '진행중' },
   { value: 'completed', label: '완료' },
   { value: 'rejected', label: '반려' },
   { value: 'withdrawn', label: '철회' },

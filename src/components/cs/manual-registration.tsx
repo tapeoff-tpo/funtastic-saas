@@ -47,7 +47,7 @@ export function ManualRegistration({
     : [['product', '상품문의'], ['callcenter', '고객문의'], ['online', '온라인문의']]
 
   const statusOptions = source === 'claim'
-    ? [['requested', '접수'], ['processing', '처리중'], ['completed', '완료'], ['rejected', '반려'], ['withdrawn', '철회']]
+    ? [['requested', '접수'], ['processing', '진행중'], ['completed', '완료'], ['rejected', '반려'], ['withdrawn', '철회']]
     : [['requested', '미답변'], ['completed', '답변완료']]
 
   return (

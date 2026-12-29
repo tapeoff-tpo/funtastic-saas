@@ -119,7 +119,7 @@ export type InquiryDetailData = {
   }
 }
 
-type PostAction = 'save' | 'approve' | 'cancel_approval' | 'return_to_draft' | 'hold'
+type PostAction = 'save' | 'approve' | 'cancel_approval' | 'return_to_draft' | 'hold' | 'complete'
 
 const EVENT_TYPE_LABELS: Record<string, string> = {
   draft_saved: '임시 저장',
@@ -301,6 +301,14 @@ export function InquiryDraft({
     ) {
       return
     }
+    if (
+      action === 'complete'
+      && !window.confirm(
+        '쇼핑몰에서 이미 답변이 완료된 문의인가요? 완료 처리하면 읽기 전용으로 잠기며 등록완료로 반영됩니다.',
+      )
+    ) {
+      return
+    }
 
     setBusy(true)
     setError('')
@@ -358,6 +366,9 @@ export function InquiryDraft({
               reply: nextReply,
               draft: (result.draft as LegacyDraft | null | undefined) ?? current.draft,
               events: (result.events as ReplyEvent[] | undefined) ?? current.events,
+              answeredAt:
+                (result.answeredAt as string | null | undefined)
+                ?? (nextReply.state === 'completed' ? nextReply.completedAt : current.answeredAt),
             }
           : current,
       )
@@ -371,6 +382,8 @@ export function InquiryDraft({
         setNotice('승인되었습니다. 담당봇이 쇼핑몰에 답변을 등록합니다.')
       } else if (action === 'hold') {
         setNotice('보류 처리되었습니다.')
+      } else if (action === 'complete') {
+        setNotice('답변 완료 처리되었습니다.')
       } else if (action === 'save') {
         setNotice('초안이 임시 저장되었습니다.')
       } else if (action === 'cancel_approval') {
@@ -702,6 +715,15 @@ export function InquiryDraft({
             )}
             <button
               type="button"
+              className="rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+              disabled={busy}
+              title="쇼핑몰에서 직접 답변을 완료한 문의일 때 완료 처리합니다."
+              onClick={() => submit('complete')}
+            >
+              완료 처리
+            </button>
+            <button
+              type="button"
               className="ml-auto rounded border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50"
               disabled={busy || !text.trim() || (!dirty && reply.state === 'drafted')}
               onClick={() => submit('save')}
@@ -728,6 +750,15 @@ export function InquiryDraft({
               onClick={() => submit('hold')}
             >
               보류
+            </button>
+            <button
+              type="button"
+              className="ml-auto rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+              disabled={busy}
+              title="쇼핑몰에서 이미 답변이 완료된 문의일 때 완료 처리합니다."
+              onClick={() => submit('complete')}
+            >
+              완료 처리
             </button>
           </>
         )}

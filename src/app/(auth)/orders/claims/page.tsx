@@ -7,11 +7,16 @@ import { CsCollectPanel } from '@/components/cs/cs-collect-panel'
 import { ManualRegistration } from '@/components/cs/manual-registration'
 import { redirect } from 'next/navigation'
 import Link from 'next/link'
+import { ArrowRight } from 'lucide-react'
 import { getClaims, type ClaimSortMode } from '@/lib/orders/claims-queries'
+import {
+  CLAIM_EXCEPTION_STATUS_STEPS,
+  CLAIM_MAIN_STATUS_STEPS,
+} from '@/lib/orders/claim-status'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { ClaimsTable } from './claims-table'
 import type { Metadata } from 'next'
-import type { ClaimType, ClaimStatus } from '@/lib/orders/types'
+import type { ClaimType } from '@/lib/orders/types'
 
 export const metadata: Metadata = {
   title: '클레임 관리',
@@ -19,19 +24,9 @@ export const metadata: Metadata = {
 
 const CLAIM_TYPE_TABS: { label: string; value: ClaimType | '' }[] = [
   { label: '전체', value: '' },
-  { label: '취소', value: 'cancel' },
   { label: '반품', value: 'return' },
   { label: '교환', value: 'exchange' },
-]
-
-const CLAIM_STATUS_TABS: { label: string; value: ClaimStatus | 'open' | '' }[] = [
-  { label: '전체', value: '' },
-  { label: '미처리 전체', value: 'open' },
-  { label: '접수', value: 'requested' },
-  { label: '처리중', value: 'processing' },
-  { label: '완료', value: 'completed' },
-  { label: '반려', value: 'rejected' },
-  { label: '철회', value: 'withdrawn' },
+  { label: '취소', value: 'cancel' },
 ]
 
 function asString(value: string | string[] | undefined): string {
@@ -55,7 +50,7 @@ export default async function ClaimsPage({
     getUserMenuAccess(user.id, user),
   ])
   const claimType = (asString(params.claimType) as ClaimType | '') || undefined
-  const claimStatus = (asString(params.claimStatus) as ClaimStatus | 'open' | '') || undefined
+  const rawClaimStatus = asString(params.claimStatus) || undefined
   const marketplace = asString(params.marketplace).trim() || undefined
   const search = asString(params.search).trim() || undefined
   const sort: ClaimSortMode = asString(params.sort) === 'latest' ? 'latest' : 'open_first'
@@ -65,20 +60,23 @@ export default async function ClaimsPage({
   const canEditClaims = canEditMenu(access, '/orders/claims')
   const showManualRegistration = !isManualCsRegistrationPaused() && canEditClaims
 
-  const { claims, total, marketplaces } = await getClaims(workspaceUserId, {
-    claimType,
-    claimStatus,
-    marketplace,
-    search,
-    sort,
-    page,
-    pageSize: 50,
-  })
+  const { claims, total, marketplaces, statusCounts, normalizedClaimStatus } = await getClaims(
+    workspaceUserId,
+    {
+      claimType,
+      claimStatus: rawClaimStatus,
+      marketplace,
+      search,
+      sort,
+      page,
+      pageSize: 50,
+    },
+  )
 
   function filterUrl(key: string, value: string) {
     const sp = new URLSearchParams()
     if (key !== 'claimType' && claimType) sp.set('claimType', claimType)
-    if (key !== 'claimStatus' && claimStatus) sp.set('claimStatus', claimStatus)
+    if (key !== 'claimStatus' && normalizedClaimStatus) sp.set('claimStatus', normalizedClaimStatus)
     if (key !== 'marketplace' && marketplace) sp.set('marketplace', marketplace)
     if (key !== 'search' && search) sp.set('search', search)
     if (key !== 'sort' && sort !== 'open_first') sp.set('sort', sort)
@@ -88,18 +86,123 @@ export default async function ClaimsPage({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div>
         <h1 className="text-2xl font-bold">클레임 관리</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          전체 {total.toLocaleString('ko-KR')}건의 클레임
+          조회 {total.toLocaleString('ko-KR')}건 (전체 {statusCounts.total.toLocaleString('ko-KR')}건)
         </p>
       </div>
 
-      <div className="rounded border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950">
-        판매처 수집 또는 수기 접수 → 물류 확인 → 담당자 처리 → 해당 몰 처리 → 몰 결과 확인.
-        아래 상태는 사스 내부 상태이며 몰 처리 결과는 확인되지 않았습니다. 몰 처리 및 결과 자동 확인은 미구현입니다.
+      {/* Claim type tabs */}
+      <div className="flex gap-2 border-b">
+        {CLAIM_TYPE_TABS.map((tab) => {
+          const isActive = (claimType ?? '') === tab.value
+          return (
+            <Link
+              key={tab.value || 'all-type'}
+              href={filterUrl('claimType', tab.value)}
+              className={`border-b-2 px-4 py-2 text-sm font-medium transition-colors ${
+                isActive
+                  ? 'border-blue-600 text-blue-600'
+                  : 'border-transparent text-gray-500 hover:text-gray-700'
+              }`}
+            >
+              {tab.label}
+            </Link>
+          )
+        })}
       </div>
+
+      {/* Main 3-step progression: 접수 → 진행중 → 완료 + separate exception states (반려 · 철회) */}
+      <section aria-label="반품·교환 진행 단계별 현황" className="space-y-3 rounded-lg border bg-white p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <Link
+              href={filterUrl('claimStatus', '')}
+              aria-current={normalizedClaimStatus === '' ? 'true' : undefined}
+              className={`rounded-full px-3 py-1 font-medium transition-colors ${
+                normalizedClaimStatus === ''
+                  ? 'bg-gray-900 text-white'
+                  : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+              }`}
+            >
+              전체 {statusCounts.total.toLocaleString('ko-KR')}건
+            </Link>
+            <Link
+              href={filterUrl('claimStatus', 'open')}
+              aria-current={normalizedClaimStatus === 'open' ? 'true' : undefined}
+              className={`rounded-full px-3 py-1 font-medium transition-colors ${
+                normalizedClaimStatus === 'open'
+                  ? 'bg-amber-600 text-white'
+                  : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+              }`}
+            >
+              진행 필요(접수+진행중) {statusCounts.open.toLocaleString('ko-KR')}건
+            </Link>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-xs" aria-label="예외·종결 상태">
+            <span className="text-[11px] font-medium text-gray-500">예외·종결:</span>
+            {CLAIM_EXCEPTION_STATUS_STEPS.map((step) => {
+              const isActive = normalizedClaimStatus === step.value
+              const stepCount = statusCounts[step.value]
+              return (
+                <Link
+                  key={step.value}
+                  href={filterUrl('claimStatus', step.value)}
+                  aria-current={isActive ? 'true' : undefined}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-medium transition-colors ${
+                    isActive ? step.activeClass : step.cardClass
+                  }`}
+                >
+                  <span>{step.label}</span>
+                  <span>{stepCount.toLocaleString('ko-KR')}</span>
+                </Link>
+              )
+            })}
+          </div>
+        </div>
+
+        {/* Ordered 3-step main flow */}
+        <div
+          aria-label="클레임 기본 진행 순서"
+          className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[1fr_auto_1fr_auto_1fr]"
+        >
+          {CLAIM_MAIN_STATUS_STEPS.map((step, index) => {
+            const isActive = normalizedClaimStatus === step.value
+            const stepCount = statusCounts[step.value]
+            return (
+              <div key={step.value} className="contents">
+                <Link
+                  href={filterUrl('claimStatus', step.value)}
+                  aria-current={isActive ? 'true' : undefined}
+                  className={`flex items-center justify-between rounded-md border px-3.5 py-2.5 transition-colors ${
+                    isActive ? step.activeClass : step.cardClass
+                  }`}
+                >
+                  <div>
+                    <div className="text-sm font-semibold">{step.label}</div>
+                    <div className={`text-[11px] ${isActive ? 'opacity-90' : 'text-gray-600'}`}>
+                      {step.description}
+                    </div>
+                  </div>
+                  <div className="text-lg font-bold tabular-nums">
+                    {stepCount.toLocaleString('ko-KR')}
+                    <span className="ml-0.5 text-xs font-medium">건</span>
+                  </div>
+                </Link>
+                {index < CLAIM_MAIN_STATUS_STEPS.length - 1 && (
+                  <ArrowRight
+                    aria-hidden="true"
+                    className="hidden h-4 w-4 text-gray-400 sm:block"
+                  />
+                )}
+              </div>
+            )
+          })}
+        </div>
+      </section>
 
       {canEditClaims && (
         <div className="flex flex-wrap items-center gap-2">
@@ -130,50 +233,12 @@ export default async function ClaimsPage({
         />
       )}
 
-      {/* Claim type filter */}
-      <div className="flex gap-2 border-b">
-        {CLAIM_TYPE_TABS.map((tab) => {
-          const isActive = (claimType ?? '') === tab.value
-          return (
-            <Link
-              key={tab.value || 'all-type'}
-              href={filterUrl('claimType', tab.value)}
-              className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
-                isActive
-                  ? 'border-blue-600 text-blue-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700'
-              }`}
-            >
-              {tab.label}
-            </Link>
-          )
-        })}
-      </div>
-
-      {/* Claim status filter */}
-      <div className="flex gap-2 flex-wrap">
-        {CLAIM_STATUS_TABS.map((tab) => {
-          const isActive = (claimStatus ?? '') === tab.value
-          return (
-            <Link
-              key={tab.value || 'all-status'}
-              href={filterUrl('claimStatus', tab.value)}
-              className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                isActive
-                  ? 'bg-blue-600 text-white'
-                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-              }`}
-            >
-              {tab.label}
-            </Link>
-          )
-        })}
-      </div>
-
       {/* Marketplace, sort, and search bar */}
       <form action="/orders/claims" className="grid gap-2 sm:grid-cols-[180px_150px_1fr_auto]">
         {claimType && <input type="hidden" name="claimType" value={claimType} />}
-        {claimStatus && <input type="hidden" name="claimStatus" value={claimStatus} />}
+        {normalizedClaimStatus && (
+          <input type="hidden" name="claimStatus" value={normalizedClaimStatus} />
+        )}
         <select name="marketplace" defaultValue={marketplace ?? ''} className="h-9 rounded border bg-white px-2 text-sm">
           <option value="">전체 쇼핑몰</option>
           {marketplaces.map((m) => (
@@ -181,7 +246,7 @@ export default async function ClaimsPage({
           ))}
         </select>
         <select name="sort" defaultValue={sort} className="h-9 rounded border bg-white px-2 text-sm">
-          <option value="open_first">미처리 우선</option>
+          <option value="open_first">접수→진행중→완료 순</option>
           <option value="latest">최신순</option>
         </select>
         <input

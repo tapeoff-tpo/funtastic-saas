@@ -1,9 +1,14 @@
 import Link from 'next/link'
+import { ArrowRight } from 'lucide-react'
 import { CsCollectPanel } from '@/components/cs/cs-collect-panel'
 import { redirect } from 'next/navigation'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getClaims } from '@/lib/orders/claims-queries'
+import {
+  CLAIM_EXCEPTION_STATUS_STEPS,
+  CLAIM_MAIN_STATUS_STEPS,
+} from '@/lib/orders/claim-status'
 import { ClaimsTable } from '@/app/(auth)/orders/claims/claims-table'
 import type { ClaimType } from '@/lib/orders/types'
 
@@ -24,7 +29,7 @@ export async function CsClaimPage({
   if (!user) redirect('/login')
 
   const workspaceUserId = await getWorkspaceUserId(user.id)
-  const { claims, total } = await getClaims(workspaceUserId, {
+  const { claims, total, statusCounts } = await getClaims(workspaceUserId, {
     claimType,
     page,
     pageSize: 50,
@@ -48,10 +53,39 @@ export async function CsClaimPage({
         </div>
       </div>
 
-      <div className="rounded border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950">
-        판매처 수집 → 사스 접수 → 물류 및 담당자 확인 → 해당 몰에서 처리 → 몰 결과 확인.
-        표의 상태는 사스 내부 상태이며 몰의 처리 결과를 증명하지 않습니다. 몰 처리 및 결과 자동 확인은 미구현입니다.
-      </div>
+      <section aria-label={`${label} 진행 단계 현황`} className="space-y-2 rounded-lg border bg-white p-3">
+        <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[1fr_auto_1fr_auto_1fr]">
+          {CLAIM_MAIN_STATUS_STEPS.map((step, index) => (
+            <div key={step.value} className="contents">
+              <Link
+                href={`/orders/claims?claimType=${claimType}&claimStatus=${step.value}`}
+                className={`flex items-center justify-between rounded-md border px-3 py-2 transition-colors ${step.cardClass}`}
+              >
+                <span className="text-sm font-semibold">{step.label}</span>
+                <span className="text-base font-bold tabular-nums">
+                  {statusCounts[step.value].toLocaleString('ko-KR')}건
+                </span>
+              </Link>
+              {index < CLAIM_MAIN_STATUS_STEPS.length - 1 && (
+                <ArrowRight aria-hidden="true" className="hidden h-4 w-4 text-gray-400 sm:block" />
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-gray-500">예외·종결:</span>
+          {CLAIM_EXCEPTION_STATUS_STEPS.map((step) => (
+            <Link
+              key={step.value}
+              href={`/orders/claims?claimType=${claimType}&claimStatus=${step.value}`}
+              className={`rounded-full border px-2.5 py-0.5 font-medium ${step.cardClass}`}
+            >
+              {step.label} {statusCounts[step.value].toLocaleString('ko-KR')}건
+            </Link>
+          ))}
+        </div>
+      </section>
+
       <div className="flex flex-wrap gap-2">
         <CsCollectPanel buttonLabel="API 클레임 수집" runningLabel="API 수집 중..." scope="claims" method="api" lookbackDays={7} compact />
         <CsCollectPanel buttonLabel="RPA 클레임 수집" runningLabel="RPA 수집 중..." scope="claims" method="rpa" lookbackDays={7} compact />

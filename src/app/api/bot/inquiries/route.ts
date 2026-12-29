@@ -18,6 +18,7 @@ export async function GET(req: NextRequest) {
         dispatchQueue: 'GET /api/bot/inquiries/dispatch-queue',
         dispatchClaim: 'POST /api/bot/inquiries/dispatch/claim',
         reportResult: 'POST /api/bot/inquiries/:id/result',
+        completeExternal: 'POST /api/bot/inquiries/:id/complete',
       },
       auth: {
         botHeaders: [

@@ -1393,3 +1393,262 @@ export async function reportBotDispatchResult(params: {
     }
   })
 }
+
+/**
+ * Marks an inquiry as externally completed (e.g., already answered directly on the marketplace)
+ * without requiring a prior dispatch claimToken.
+ *
+ * Guarantees:
+ * - Idempotent (200, idempotent: true) if already completed; never overwrites or downgrades answered_at/answer.
+ * - Guards against stomping an active non-expired processing lease (409 ACTIVE_PROCESSING_CONFLICT).
+ * - Syncs both `inquiries.answered_at`/`raw_data` and `inquiry_reply_jobs`/`inquiry_reply_events`.
+ */
+export async function completeInquiryExternally(params: {
+  workspaceUserId: string
+  inquiryId: string
+  botId: string
+  answeredAt?: string | null
+  answer?: string | null
+  externalAnswerId?: string | null
+  note?: string | null
+  allowedMarketplaces?: string[] | null
+}): Promise<
+  BotServiceResult<{
+    ok: true
+    idempotent: boolean
+    inquiryId: string
+    jobId: string | null
+    state: 'completed'
+    completionSource: 'external' | 'bot'
+    answeredAt: string
+    externalAnswerId: string | null
+    workerId: string | null
+  }>
+> {
+  if (!isValidUuid(params.inquiryId)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_INQUIRY_ID',
+      error: '유효하지 않은 문의 ID입니다.',
+    }
+  }
+
+  let parsedAnsweredAt: Date | null = null
+  if (params.answeredAt) {
+    const parsed = new Date(params.answeredAt)
+    if (Number.isNaN(parsed.getTime())) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_ANSWERED_AT',
+        error: '유효하지 않은 answeredAt 날짜 형식입니다.',
+      }
+    }
+    parsedAnsweredAt = parsed
+  }
+
+  const trimmedAnswer = typeof params.answer === 'string' ? params.answer.trim().slice(0, 10000) : ''
+  const externalAnswerId = params.externalAnswerId?.trim().slice(0, 255) || null
+  const note = typeof params.note === 'string' ? params.note.trim().slice(0, 1000) : ''
+  const botId = params.botId.trim().slice(0, 120) || 'bot'
+
+  return db.transaction(async (tx) => {
+    const [inquiryRow] = await tx
+      .select({
+        id: inquiries.id,
+        marketplaceId: inquiries.marketplaceId,
+        answeredAt: inquiries.answeredAt,
+        rawData: inquiries.rawData,
+      })
+      .from(inquiries)
+      .where(and(eq(inquiries.id, params.inquiryId), eq(inquiries.userId, params.workspaceUserId)))
+      .for('update')
+      .limit(1)
+
+    if (!inquiryRow) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'INQUIRY_NOT_FOUND',
+        error: '문의를 찾을 수 없습니다.',
+      }
+    }
+
+    if (!isMarketplaceAllowedForBot(params.allowedMarketplaces ?? null, inquiryRow.marketplaceId)) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'MARKETPLACE_FORBIDDEN',
+        error: `해당 봇 토큰은 '${inquiryRow.marketplaceId}' 쇼핑몰 문의를 완료 처리할 수 없습니다.`,
+      }
+    }
+
+    const [currentJob] = await tx
+      .select()
+      .from(inquiryReplyJobs)
+      .where(
+        and(
+          eq(inquiryReplyJobs.inquiryId, inquiryRow.id),
+          eq(inquiryReplyJobs.workspaceId, params.workspaceUserId),
+        ),
+      )
+      .for('update')
+      .limit(1)
+
+    const now = new Date()
+
+    // 1. Guard active non-expired bot processing lease.
+    if (
+      currentJob
+      && currentJob.state === 'processing'
+      && Boolean(currentJob.claimId)
+      && (!currentJob.leaseExpiresAt || currentJob.leaseExpiresAt.getTime() > now.getTime())
+    ) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'ACTIVE_PROCESSING_CONFLICT',
+        error: '현재 다른 담당봇이 답변을 등록 처리 중입니다. 처리 완료 후 다시 확인해 주세요.',
+        details: {
+          currentState: currentJob.state,
+          workerId: currentJob.workerId,
+          leaseExpiresAt: currentJob.leaseExpiresAt?.toISOString() ?? null,
+        },
+      }
+    }
+
+    // 2. Idempotent return if already completed on both inquiry and job (never downgrade or overwrite).
+    if (inquiryRow.answeredAt !== null && (!currentJob || currentJob.state === 'completed')) {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          ok: true,
+          idempotent: true,
+          inquiryId: inquiryRow.id,
+          jobId: currentJob?.id ?? null,
+          state: 'completed',
+          completionSource: currentJob?.completionSource === 'bot' ? 'bot' : 'external',
+          answeredAt: inquiryRow.answeredAt.toISOString(),
+          externalAnswerId: currentJob?.marketplaceReceiptId ?? externalAnswerId,
+          workerId: currentJob?.workerId ?? null,
+        },
+      }
+    }
+
+    const effectiveAnsweredAt = inquiryRow.answeredAt ?? parsedAnsweredAt ?? now
+    const existingRawAnswer =
+      inquiryRow.rawData && typeof inquiryRow.rawData.answer === 'string' && inquiryRow.rawData.answer.trim().length > 0
+        ? inquiryRow.rawData.answer.trim()
+        : null
+
+    const rawPatch: Record<string, unknown> = {
+      answeredAt: effectiveAnsweredAt.toISOString(),
+      originalStatus: 'completed',
+      externalSyncedAt: now.toISOString(),
+      externalSyncedBy: botId,
+      ...(!existingRawAnswer && trimmedAnswer ? { answer: trimmedAnswer } : {}),
+    }
+
+    const [updatedInquiry] = await tx
+      .update(inquiries)
+      .set({
+        answeredAt: sql`COALESCE(${inquiries.answeredAt}, ${effectiveAnsweredAt.toISOString()}::timestamptz)`,
+        rawData: sql`COALESCE(${inquiries.rawData}, '{}'::jsonb) || ${JSON.stringify(rawPatch)}::jsonb`,
+        updatedAt: now,
+      })
+      .where(and(eq(inquiries.id, inquiryRow.id), eq(inquiries.userId, params.workspaceUserId)))
+      .returning({ answeredAt: inquiries.answeredAt })
+
+    const fromState: InquiryReplyState = (currentJob?.state as InquiryReplyState | undefined) ?? 'pending'
+    const nextVersion = (currentJob?.draftVersion ?? 0) + 1
+
+    let savedJob: typeof inquiryReplyJobs.$inferSelect | undefined
+    if (!currentJob) {
+      const inserted = await tx
+        .insert(inquiryReplyJobs)
+        .values({
+          inquiryId: inquiryRow.id,
+          workspaceId: params.workspaceUserId,
+          marketplaceId: inquiryRow.marketplaceId,
+          state: 'completed',
+          draftText: trimmedAnswer,
+          draftVersion: nextVersion,
+          authorType: 'external',
+          completionSource: 'external',
+          workerId: botId,
+          marketplaceReceiptId: externalAnswerId,
+          externalAnsweredAt: effectiveAnsweredAt,
+          completedAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoNothing({ target: [inquiryReplyJobs.inquiryId] })
+        .returning()
+      savedJob = inserted[0]
+    } else if (currentJob.state !== 'completed') {
+      const updated = await tx
+        .update(inquiryReplyJobs)
+        .set({
+          state: 'completed',
+          completionSource: 'external',
+          claimId: null,
+          leaseExpiresAt: null,
+          workerId: botId,
+          marketplaceReceiptId: externalAnswerId ?? currentJob.marketplaceReceiptId,
+          externalAnsweredAt: sql`COALESCE(${inquiryReplyJobs.externalAnsweredAt}, ${effectiveAnsweredAt.toISOString()}::timestamptz)`,
+          completedAt: sql`COALESCE(${inquiryReplyJobs.completedAt}, ${now.toISOString()}::timestamptz)`,
+          lastErrorCode: null,
+          lastErrorSummary: null,
+          draftVersion: nextVersion,
+          updatedAt: now,
+        })
+        .where(eq(inquiryReplyJobs.id, currentJob.id))
+        .returning()
+      savedJob = updated[0]
+    } else {
+      savedJob = currentJob
+    }
+
+    if (savedJob && (!currentJob || currentJob.state !== 'completed')) {
+      await tx.insert(inquiryReplyEvents).values({
+        jobId: savedJob.id,
+        inquiryId: inquiryRow.id,
+        workspaceId: params.workspaceUserId,
+        eventType: 'external_completed',
+        fromState,
+        toState: 'completed',
+        actorType: 'bot',
+        actorId: null,
+        draftVersion: savedJob.draftVersion,
+        snapshotRevision: savedJob.approvedRevision,
+        approvedBodySnapshot: savedJob.approvedText,
+        note: note || `${botId} 외부 몰 답변 완료 동기화`,
+        metadata: {
+          source: 'bot_external_complete',
+          botId,
+          externalAnswerId,
+          externalAnsweredAt: effectiveAnsweredAt.toISOString(),
+          hasAnswerText: Boolean(trimmedAnswer),
+        },
+        createdAt: now,
+      })
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      data: {
+        ok: true,
+        idempotent: false,
+        inquiryId: inquiryRow.id,
+        jobId: savedJob?.id ?? null,
+        state: 'completed',
+        completionSource: 'external',
+        answeredAt: (updatedInquiry?.answeredAt ?? effectiveAnsweredAt).toISOString(),
+        externalAnswerId: savedJob?.marketplaceReceiptId ?? externalAnswerId,
+        workerId: botId,
+      },
+    }
+  })
+}

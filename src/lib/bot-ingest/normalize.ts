@@ -1334,8 +1334,11 @@ function normalizeSingleInquiry(
     || lowerStatus === 'answered'
     || lowerStatus === '답변완료'
     || lowerStatus === '종료'
+    || Boolean(answer && answer.trim().length > 0)
   )) {
-    answeredAt = parseTimestampFromKeys(raw, ['updatedAt', 'updated_at', 'updated_latest_message_at']) ?? requestedAt
+    answeredAt =
+      parseTimestampFromKeys(raw, ['updatedAt', 'updated_at', 'updated_latest_message_at'])
+      ?? (answer && answer.trim().length > 0 ? new Date() : requestedAt)
   }
 
   const inquiryType = normalizeInquiryType(

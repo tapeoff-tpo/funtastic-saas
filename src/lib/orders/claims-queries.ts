@@ -10,6 +10,7 @@ import { claims, orders, orderItems } from '@/lib/db/schema'
 import { MARKETPLACE_DISPLAY_NAMES } from '@/lib/marketplace/collect-options'
 import { eq, and, desc, count, inArray, or, ilike, exists, sql } from 'drizzle-orm'
 import type { ClaimType, ClaimStatus } from './types'
+import { normalizeClaimStatusFilter, type ClaimStatusFilterValue } from './claim-status'
 import type { ClaimWorkflow } from '@/lib/cs/claim-workflow'
 
 const DEFAULT_PAGE_SIZE = 50
@@ -18,12 +19,23 @@ export type ClaimSortMode = 'open_first' | 'latest'
 
 export interface ClaimFilters {
   claimType?: ClaimType
-  claimStatus?: ClaimStatus | 'open'
+  claimStatus?: ClaimStatusFilterValue | string
   marketplace?: string
   search?: string
   sort?: ClaimSortMode
   page?: number
   pageSize?: number
+}
+
+export interface ClaimStatusSummary {
+  total: number
+  open: number
+  requested: number
+  processing: number
+  completed: number
+  rejected: number
+  withdrawn: number
+  exception: number
 }
 
 export interface ClaimWithOrder {
@@ -70,11 +82,15 @@ export async function getClaims(
   claims: ClaimWithOrder[]
   total: number
   marketplaces: Array<{ value: string; label: string }>
+  statusCounts: ClaimStatusSummary
+  normalizedClaimStatus: ClaimStatusFilterValue
 }> {
   const page = Math.max(filters.page ?? 1, 1)
   const pageSize = Math.min(Math.max(filters.pageSize ?? DEFAULT_PAGE_SIZE, 10), 100)
   const offset = (page - 1) * pageSize
   const sortMode: ClaimSortMode = filters.sort === 'latest' ? 'latest' : 'open_first'
+  const { filterValue: normalizedClaimStatus, statuses: statusFilterList } =
+    normalizeClaimStatusFilter(filters.claimStatus)
 
   // Build WHERE conditions
   const baseConditions = [eq(claims.userId, userId)]
@@ -82,15 +98,10 @@ export async function getClaims(
     baseConditions.push(eq(claims.claimType, filters.claimType))
   }
 
-  const conditions = [...baseConditions]
-  if (filters.claimStatus === 'open') {
-    conditions.push(inArray(claims.claimStatus, ['requested', 'processing']))
-  } else if (filters.claimStatus) {
-    conditions.push(eq(claims.claimStatus, filters.claimStatus))
-  }
-
+  // Summary scope keeps type + marketplace + search, without narrowing by claimStatus itself
+  const summaryConditions = [...baseConditions]
   if (filters.marketplace) {
-    conditions.push(eq(claims.marketplaceId, filters.marketplace))
+    summaryConditions.push(eq(claims.marketplaceId, filters.marketplace))
   }
 
   const search = filters.search?.trim()
@@ -123,18 +134,31 @@ export async function getClaims(
       searchPredicates.push(inArray(claims.marketplaceId, matchingMarketIds))
     }
     const combinedSearch = or(...searchPredicates)
-    if (combinedSearch) conditions.push(combinedSearch)
+    if (combinedSearch) summaryConditions.push(combinedSearch)
   }
 
+  const conditions = [...summaryConditions]
+  if (statusFilterList && statusFilterList.length > 0) {
+    conditions.push(inArray(claims.claimStatus, statusFilterList))
+  }
+
+  const summaryWhereClause = and(...summaryConditions)
   const whereClause = and(...conditions)
-  const openPriorityOrder = sql`CASE WHEN ${claims.claimStatus} IN ('requested', 'processing') THEN 0 ELSE 1 END ASC`
+  // Order: 접수(requested) → 진행중(processing) → 완료(completed) → 반려(rejected) → 철회(withdrawn)
+  const openPriorityOrder = sql`CASE
+    WHEN ${claims.claimStatus} = 'requested' THEN 0
+    WHEN ${claims.claimStatus} = 'processing' THEN 1
+    WHEN ${claims.claimStatus} = 'completed' THEN 2
+    WHEN ${claims.claimStatus} = 'rejected' THEN 3
+    ELSE 4
+  END ASC`
 
   const orderByClauses =
     sortMode === 'open_first'
       ? [openPriorityOrder, desc(claims.requestedAt), desc(claims.updatedAt)]
       : [desc(claims.requestedAt), desc(claims.updatedAt)]
 
-  const [claimRows, countRows, marketplaceRows] = await Promise.all([
+  const [claimRows, countRows, statusGroupRows, marketplaceRows] = await Promise.all([
     db
       .select({
         id: claims.id,
@@ -166,10 +190,40 @@ export async function getClaims(
       .leftJoin(orders, eq(claims.orderId, orders.id))
       .where(whereClause),
     db
+      .select({
+        status: claims.claimStatus,
+        value: count(claims.id),
+      })
+      .from(claims)
+      .leftJoin(orders, eq(claims.orderId, orders.id))
+      .where(summaryWhereClause)
+      .groupBy(claims.claimStatus),
+    db
       .selectDistinct({ marketplaceId: claims.marketplaceId })
       .from(claims)
       .where(and(...baseConditions)),
   ])
+
+  const statusCounts: ClaimStatusSummary = {
+    total: 0,
+    open: 0,
+    requested: 0,
+    processing: 0,
+    completed: 0,
+    rejected: 0,
+    withdrawn: 0,
+    exception: 0,
+  }
+  for (const row of statusGroupRows) {
+    const val = Number(row.value ?? 0)
+    const status = row.status as ClaimStatus
+    if (status in statusCounts) {
+      statusCounts[status] += val
+    }
+    statusCounts.total += val
+  }
+  statusCounts.open = statusCounts.requested + statusCounts.processing
+  statusCounts.exception = statusCounts.rejected + statusCounts.withdrawn
 
   // Fetch first item productName per order (one query, then map)
   const orderIds = claimRows.map((r) => r.orderId).filter((id): id is string => Boolean(id))
@@ -224,5 +278,7 @@ export async function getClaims(
     claims: result,
     total: countRows[0]?.value ?? 0,
     marketplaces,
+    statusCounts,
+    normalizedClaimStatus,
   }
 }

@@ -82,6 +82,7 @@ const VALID_POST_ACTIONS = [
   'cancel_approval',
   'return_to_draft',
   'hold',
+  'complete',
 ] as const
 type PostAction = (typeof VALID_POST_ACTIONS)[number]
 
@@ -677,6 +678,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     let nextLastClaimId: string | null = currentJob?.lastClaimId ?? null
     let nextLastErrorCode: string | null = currentJob?.lastErrorCode ?? null
     let nextLastErrorSummary: string | null = currentJob?.lastErrorSummary ?? null
+    let nextCompletionSource: InquiryCompletionSource | null =
+      isKnownCompletionSource(currentJob?.completionSource) ? currentJob.completionSource : null
+    let nextCompletedAt: Date | null = currentJob?.completedAt ?? null
+    let nextExternalAnsweredAt: Date | null = currentJob?.externalAnsweredAt ?? null
     let eventType = 'draft_saved'
     let eventNote: string | null = null
     let eventSnapshotRevision: string | null = null
@@ -773,6 +778,26 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       nextHoldReason = reason || null
       eventType = 'held'
       eventNote = reason || null
+    } else if (action === 'complete') {
+      toState = 'completed'
+      if (hasTextField && fromState !== 'approved' && text) {
+        nextDraftText = text
+        nextAuthorType = 'manual'
+        nextAuthorId = auth.user.id
+        nextDraftUpdatedAt = now
+      }
+      nextNeedsHumanReview = false
+      nextReviewReason = null
+      nextHoldReason = null
+      nextLastClaimId = null
+      nextLastErrorCode = null
+      nextLastErrorSummary = null
+      nextCompletionSource = 'external'
+      nextCompletedAt = now
+      nextExternalAnsweredAt = now
+      eventType = 'external_completed'
+      eventNote = reason || '담당자 직접 답변 완료 처리'
+      eventMetadata.manualCompletion = true
     }
 
     // 5. Persist via atomic SQL-level CAS (`ON CONFLICT DO NOTHING` or `WHERE draft_version = expectedVersion`).
@@ -798,6 +823,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           approvedBy: nextApprovedBy,
           approvedAt: nextApprovedAt,
           holdReason: nextHoldReason,
+          completionSource: nextCompletionSource,
+          completedAt: nextCompletedAt,
+          externalAnsweredAt: nextExternalAnsweredAt,
           lastClaimId: nextLastClaimId,
           lastErrorCode: nextLastErrorCode,
           lastErrorSummary: nextLastErrorSummary,
@@ -824,6 +852,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           approvedBy: nextApprovedBy,
           approvedAt: nextApprovedAt,
           holdReason: nextHoldReason,
+          completionSource: nextCompletionSource,
+          completedAt: nextCompletedAt,
+          externalAnsweredAt: nextExternalAnsweredAt,
           lastClaimId: nextLastClaimId,
           lastErrorCode: nextLastErrorCode,
           lastErrorSummary: nextLastErrorSummary,
@@ -888,7 +919,27 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const syncedInquiry = await tx
       .update(inquiries)
       .set({
-        rawData: sql`jsonb_set(COALESCE(${inquiries.rawData}, '{}'::jsonb), '{_csDraft}', ${JSON.stringify(compatPayload)}::jsonb, true)`,
+        ...(action === 'complete'
+          ? {
+              answeredAt: sql`COALESCE(${inquiries.answeredAt}, ${now.toISOString()}::timestamptz)`,
+              rawData: sql`jsonb_set(
+                COALESCE(${inquiries.rawData}, '{}'::jsonb) || ${JSON.stringify({
+                  answeredAt: now.toISOString(),
+                  originalStatus: 'completed',
+                  manualCompletedAt: now.toISOString(),
+                  manualCompletedBy: auth.user.id,
+                  ...(text && !(typeof inquiryRow.rawData?.answer === 'string' && inquiryRow.rawData.answer.trim())
+                    ? { answer: text }
+                    : {}),
+                })}::jsonb,
+                '{_csDraft}',
+                ${JSON.stringify(compatPayload)}::jsonb,
+                true
+              )`,
+            }
+          : {
+              rawData: sql`jsonb_set(COALESCE(${inquiries.rawData}, '{}'::jsonb), '{_csDraft}', ${JSON.stringify(compatPayload)}::jsonb, true)`,
+            }),
         updatedAt: now,
       })
       .where(
@@ -898,7 +949,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           isNull(inquiries.answeredAt),
         ),
       )
-      .returning({ id: inquiries.id })
+      .returning({ id: inquiries.id, answeredAt: inquiries.answeredAt })
 
     if (syncedInquiry.length === 0) {
       // An external answer arrived concurrently during the transaction!
@@ -923,7 +974,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       }
     }
 
-    const nextSnapshot = buildReplySnapshot(null, inquiryRow.rawData, savedJob)
+    const nextSnapshot = buildReplySnapshot(
+      syncedInquiry[0]?.answeredAt ?? null,
+      inquiryRow.rawData,
+      savedJob,
+    )
     const nextEvents = serializeEvents(await loadEvents())
 
     return {
@@ -932,6 +987,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         reply: nextSnapshot,
         events: nextEvents,
         draft: buildBackwardCompatibleDraft(nextSnapshot),
+        answeredAt: syncedInquiry[0]?.answeredAt ? syncedInquiry[0].answeredAt.toISOString() : null,
       },
     }
     })
@@ -939,7 +995,44 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (!isUndefinedInquiryReplyTableError(error)) {
       throw error
     }
-    // Pre-migration fallback: preserve PR #15 `_csDraft` save/approve behavior if 0072 DDL is not yet applied.
+    // Pre-migration fallback: preserve `_csDraft` save/approve + manual complete if 0072 DDL is not yet applied.
+    if (action === 'complete') {
+      const now = new Date()
+      const rows = await db
+        .update(inquiries)
+        .set({
+          answeredAt: sql`COALESCE(${inquiries.answeredAt}, ${now.toISOString()}::timestamptz)`,
+          rawData: sql`COALESCE(${inquiries.rawData}, '{}'::jsonb) || ${JSON.stringify({
+            answeredAt: now.toISOString(),
+            originalStatus: 'completed',
+            manualCompletedAt: now.toISOString(),
+            manualCompletedBy: auth.user.id,
+            ...(text ? { answer: text } : {}),
+          })}::jsonb`,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(inquiries.id, id),
+            eq(inquiries.userId, auth.workspace),
+            isNull(inquiries.answeredAt),
+          ),
+        )
+        .returning({ id: inquiries.id, answeredAt: inquiries.answeredAt })
+      if (!rows.length) {
+        return NextResponse.json(
+          { error: '이미 완료되었거나 찾을 수 없는 문의입니다.' },
+          { status: 409 },
+        )
+      }
+      const fallbackReply = buildReplySnapshot(rows[0].answeredAt, null, null)
+      return NextResponse.json({
+        draft: null,
+        reply: fallbackReply,
+        events: [],
+        answeredAt: rows[0].answeredAt?.toISOString() ?? now.toISOString(),
+      })
+    }
     if (action !== 'save' && action !== 'approve') {
       return NextResponse.json(
         { error: '답변 상태 전환 테이블 마이그레이션(0072) 적용 후 사용할 수 있습니다.' },

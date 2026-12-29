@@ -49,7 +49,12 @@ vi.mock('@/lib/admin-accounts/queries', () => ({
 import { POST } from '@/app/api/cs/inquiries/[id]/route'
 import { upsertInquiries } from '@/lib/orders/inquiry-queries'
 import { getInquiryWorkbenchData } from './inquiry-workbench-queries'
-import { claimBotDispatchJobs, reportBotDispatchResult } from './inquiry-bot-service'
+import {
+  claimBotDispatchJobs,
+  completeInquiryExternally,
+  reportBotDispatchResult,
+} from './inquiry-bot-service'
+import { runBotIngest } from '@/lib/bot-ingest/service'
 
 run('PostgreSQL 18.6 isolated non-destructive schema, RLS, CAS concurrency & FOR UPDATE SKIP LOCKED verification', () => {
   const sqlClient = postgres(pgUrl!, { max: 12 })
@@ -400,5 +405,97 @@ run('PostgreSQL 18.6 isolated non-destructive schema, RLS, CAS concurrency & FOR
     if (idempotentRetry.ok) {
       expect(idempotentRetry.data.idempotent).toBe(true)
     }
+  })
+
+  it('non-destructively updates unanswered -> answered via runBotIngest on PostgreSQL 18.6, prevents downgrades, and handles external completion idempotently', async () => {
+    const first = await runBotIngest({
+      userId: WORKSPACE,
+      dryRun: false,
+      botId: 'ably-bot',
+      entries: [
+        {
+          index: 0,
+          hintedEntityType: 'inquiry',
+          hintedMarketplaceId: 'ably',
+          raw: {
+            inquiryId: 'ably-room-98833420',
+            question: 'PG18 에이블리 배송 문의',
+            requestedAt: '2026-12-28T01:00:00.000Z',
+            status: '대기',
+          },
+        },
+      ],
+    })
+    expect(first.summary.inserted).toBe(1)
+    const inquiryId = first.results[0].recordId!
+
+    // Resend with answeredAt + answer -> updated!
+    const second = await runBotIngest({
+      userId: WORKSPACE,
+      dryRun: false,
+      botId: 'ably-bot',
+      entries: [
+        {
+          index: 0,
+          hintedEntityType: 'inquiry',
+          hintedMarketplaceId: 'ably',
+          raw: {
+            inquiryId: 'ably-room-98833420',
+            question: '변형 원문 무시',
+            requestedAt: '2026-12-28T01:00:00.000Z',
+            answeredAt: '2026-12-28T06:00:00.000Z',
+            answer: 'PG18 답변 완료 본문',
+          },
+        },
+      ],
+    })
+    expect(second.summary.updated).toBe(1)
+    expect(second.results[0]).toMatchObject({
+      status: 'updated',
+      reasonCode: 'UPDATED_ANSWERED',
+    })
+
+    // Downgrade attempt with answeredAt: null -> skipped_duplicate, data preserved!
+    const third = await runBotIngest({
+      userId: WORKSPACE,
+      dryRun: false,
+      botId: 'ably-bot',
+      entries: [
+        {
+          index: 0,
+          hintedEntityType: 'inquiry',
+          hintedMarketplaceId: 'ably',
+          raw: {
+            inquiryId: 'ably-room-98833420',
+            question: 'PG18 에이블리 배송 문의',
+            requestedAt: '2026-12-28T01:00:00.000Z',
+            answeredAt: null,
+            answer: '',
+            status: '대기',
+          },
+        },
+      ],
+    })
+    expect(third.summary.skippedDuplicate).toBe(1)
+    expect(third.summary.updated).toBe(0)
+
+    // External complete endpoint on already-completed inquiry -> idempotent 200 without overwrite
+    const extIdempotent = await completeInquiryExternally({
+      workspaceUserId: WORKSPACE,
+      inquiryId,
+      botId: 'saas-coordinator',
+      answeredAt: '2026-12-29T10:00:00.000Z',
+      answer: '덮어쓰면 안됨',
+    })
+    expect(extIdempotent.ok).toBe(true)
+    if (extIdempotent.ok) {
+      expect(extIdempotent.data.idempotent).toBe(true)
+      expect(extIdempotent.data.answeredAt).toBe('2026-12-28T06:00:00.000Z')
+    }
+
+    const row = await sqlClient`SELECT question, answered_at, raw_data->>'answer' AS answer FROM inquiries WHERE id = ${inquiryId}::uuid`
+    expect(row[0].question).toBe('PG18 에이블리 배송 문의')
+    expect(new Date(row[0].answered_at).toISOString()).toBe('2026-12-28T06:00:00.000Z')
+    expect(row[0].answer).toBe('PG18 답변 완료 본문')
   })
 })

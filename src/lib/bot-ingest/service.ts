@@ -1,12 +1,15 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import {
   claims,
   inquiries,
+  inquiryReplyEvents,
+  inquiryReplyJobs,
   marketplaceConnections,
   orderItems,
   orders,
 } from '@/lib/db/schema'
+import { isUndefinedInquiryReplyTableError } from '@/lib/cs/inquiry-reply'
 import { generateInternalNo } from '@/lib/orders/internal-no'
 import { lockAndFindMarketplaceOrder } from '@/lib/orders/collection-identity'
 import {
@@ -21,6 +24,8 @@ import {
 export type BotIngestItemStatus =
   | 'inserted'
   | 'would_insert'
+  | 'updated'
+  | 'would_update'
   | 'skipped_duplicate'
   | 'conflict'
   | 'error'
@@ -47,13 +52,15 @@ export interface BotIngestReport {
     received: number
     inserted: number
     wouldInsert: number
+    updated: number
+    wouldUpdate: number
     skippedDuplicate: number
     conflict: number
     error: number
     byEntity: {
-      order: { inserted: number; wouldInsert: number; skippedDuplicate: number; conflict: number }
-      claim: { inserted: number; wouldInsert: number; skippedDuplicate: number; conflict: number }
-      inquiry: { inserted: number; wouldInsert: number; skippedDuplicate: number; conflict: number }
+      order: { inserted: number; wouldInsert: number; updated: number; wouldUpdate: number; skippedDuplicate: number; conflict: number }
+      claim: { inserted: number; wouldInsert: number; updated: number; wouldUpdate: number; skippedDuplicate: number; conflict: number }
+      inquiry: { inserted: number; wouldInsert: number; updated: number; wouldUpdate: number; skippedDuplicate: number; conflict: number }
     }
   }
   results: BotIngestItemReport[]
@@ -549,6 +556,26 @@ async function insertClaimAtomically(
   })
 }
 
+function hasIncomingInquiryCompletion(inquiry: NormalizedBotInquiry): boolean {
+  return inquiry.answeredAt !== null || Boolean(inquiry.answer && inquiry.answer.trim().length > 0)
+}
+
+function readExistingAnswerText(rawData: Record<string, unknown> | null | undefined): string | null {
+  if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return null
+  const val = rawData.answer
+  return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null
+}
+
+function isActiveProcessingJob(
+  job: { state: string; claimId: string | null; leaseExpiresAt: Date | null } | null | undefined,
+  now: Date,
+): boolean {
+  if (!job || job.state !== 'processing') return false
+  if (!job.claimId) return false
+  if (!job.leaseExpiresAt) return true
+  return job.leaseExpiresAt.getTime() > now.getTime()
+}
+
 async function inspectInquiryCandidate(
   userId: string,
   inquiry: NormalizedBotInquiry,
@@ -558,6 +585,8 @@ async function inspectInquiryCandidate(
       id: inquiries.id,
       orderId: inquiries.orderId,
       marketplaceOrderId: inquiries.marketplaceOrderId,
+      answeredAt: inquiries.answeredAt,
+      rawData: inquiries.rawData,
     })
     .from(inquiries)
     .where(
@@ -588,6 +617,58 @@ async function inspectInquiryCandidate(
         message: '기존 문의와 동일한 원본 ID이지만 주문번호가 달라 보류했습니다.',
       }
     }
+
+    // Non-destructive completion update preview: unanswered -> answered only (never downgrade answered).
+    if (existing.answeredAt === null && hasIncomingInquiryCompletion(inquiry)) {
+      const now = new Date()
+      const existingJobRows = await db
+        .select({
+          state: inquiryReplyJobs.state,
+          claimId: inquiryReplyJobs.claimId,
+          leaseExpiresAt: inquiryReplyJobs.leaseExpiresAt,
+        })
+        .from(inquiryReplyJobs)
+        .where(
+          and(
+            eq(inquiryReplyJobs.inquiryId, existing.id),
+            eq(inquiryReplyJobs.workspaceId, userId),
+          ),
+        )
+        .limit(1)
+        .catch((error: unknown) => {
+          if (isUndefinedInquiryReplyTableError(error)) return []
+          throw error
+        })
+
+      if (isActiveProcessingJob(existingJobRows[0], now)) {
+        return {
+          index: inquiry.index,
+          entityType: 'inquiry',
+          marketplaceId: inquiry.marketplaceId,
+          externalId: inquiry.marketplaceInquiryId,
+          marketplaceOrderId: inquiry.marketplaceOrderId,
+          status: 'conflict',
+          recordId: existing.id,
+          linkedOrderId: existing.orderId,
+          reasonCode: 'ACTIVE_BOT_PROCESSING',
+          message: '현재 담당봇이 쇼핑몰 답변을 등록 처리 중이어서 완료 동기화를 보류했습니다.',
+        }
+      }
+
+      return {
+        index: inquiry.index,
+        entityType: 'inquiry',
+        marketplaceId: inquiry.marketplaceId,
+        externalId: inquiry.marketplaceInquiryId,
+        marketplaceOrderId: inquiry.marketplaceOrderId,
+        status: 'would_update',
+        recordId: existing.id,
+        linkedOrderId: existing.orderId,
+        reasonCode: 'WOULD_MARK_ANSWERED',
+        message: '기존 미답변 문의에 답변 완료(answeredAt/answer)를 비파괴 반영할 예정입니다.',
+      }
+    }
+
     return {
       index: inquiry.index,
       entityType: 'inquiry',
@@ -598,7 +679,10 @@ async function inspectInquiryCandidate(
       recordId: existing.id,
       linkedOrderId: existing.orderId,
       reasonCode: 'DUPLICATE_INQUIRY',
-      message: '이미 등록된 문의입니다.',
+      message:
+        existing.answeredAt !== null
+          ? '이미 답변 완료로 등록된 문의입니다. 기존 답변 시각과 내용은 유지합니다.'
+          : '이미 등록된 문의입니다.',
     }
   }
 
@@ -620,6 +704,7 @@ async function inspectInquiryCandidate(
 async function insertInquiryAtomically(
   userId: string,
   inquiry: NormalizedBotInquiry,
+  botId: string | null,
 ): Promise<BotIngestItemReport> {
   const lockKey = ['inquiries', userId, inquiry.marketplaceId, inquiry.marketplaceInquiryId].join(':')
 
@@ -631,6 +716,8 @@ async function insertInquiryAtomically(
         id: inquiries.id,
         orderId: inquiries.orderId,
         marketplaceOrderId: inquiries.marketplaceOrderId,
+        answeredAt: inquiries.answeredAt,
+        rawData: inquiries.rawData,
       })
       .from(inquiries)
       .where(
@@ -661,6 +748,186 @@ async function insertInquiryAtomically(
           message: '기존 문의와 동일한 원본 ID이지만 주문번호가 달라 보류했습니다.',
         }
       }
+
+      // Non-destructive completion update: unanswered (answered_at IS NULL) -> answered only.
+      // Never downgrades or overwrites an already-answered inquiry.
+      if (existing.answeredAt === null && hasIncomingInquiryCompletion(inquiry)) {
+        const now = new Date()
+        const effectiveAnsweredAt = inquiry.answeredAt ?? now
+        const trimmedAnswer = inquiry.answer?.trim() || null
+
+        let existingJob:
+          | {
+              id: string
+              state: string
+              draftVersion: number
+              claimId: string | null
+              leaseExpiresAt: Date | null
+            }
+          | undefined
+        let hasReplyJobsTable = true
+        try {
+          const jobRows = await tx
+            .select({
+              id: inquiryReplyJobs.id,
+              state: inquiryReplyJobs.state,
+              draftVersion: inquiryReplyJobs.draftVersion,
+              claimId: inquiryReplyJobs.claimId,
+              leaseExpiresAt: inquiryReplyJobs.leaseExpiresAt,
+            })
+            .from(inquiryReplyJobs)
+            .where(
+              and(
+                eq(inquiryReplyJobs.inquiryId, existing.id),
+                eq(inquiryReplyJobs.workspaceId, userId),
+              ),
+            )
+            .for('update')
+            .limit(1)
+          existingJob = jobRows[0]
+        } catch (error) {
+          if (isUndefinedInquiryReplyTableError(error)) {
+            hasReplyJobsTable = false
+          } else {
+            throw error
+          }
+        }
+
+        if (isActiveProcessingJob(existingJob, now)) {
+          return {
+            index: inquiry.index,
+            entityType: 'inquiry',
+            marketplaceId: inquiry.marketplaceId,
+            externalId: inquiry.marketplaceInquiryId,
+            marketplaceOrderId: inquiry.marketplaceOrderId,
+            status: 'conflict',
+            recordId: existing.id,
+            linkedOrderId: existing.orderId,
+            reasonCode: 'ACTIVE_BOT_PROCESSING',
+            message: '현재 담당봇이 쇼핑몰 답변을 등록 처리 중이어서 완료 동기화를 보류했습니다.',
+          }
+        }
+
+        let linkedOrderId = existing.orderId
+        if (!linkedOrderId && inquiry.marketplaceOrderId) {
+          const [match] = await tx
+            .select({ id: orders.id })
+            .from(orders)
+            .where(
+              and(
+                eq(orders.userId, userId),
+                eq(orders.marketplaceId, inquiry.marketplaceId),
+                eq(orders.marketplaceOrderId, inquiry.marketplaceOrderId),
+                eq(orders.isCopy, false),
+              ),
+            )
+            .limit(1)
+          linkedOrderId = match?.id ?? null
+        }
+
+        const existingAnswer = readExistingAnswerText(existing.rawData)
+        const rawPatch: Record<string, unknown> = {
+          answeredAt: effectiveAnsweredAt.toISOString(),
+          originalStatus: 'completed',
+          externalSyncedAt: now.toISOString(),
+          ...(botId ? { externalSyncedBy: botId } : {}),
+          ...(!existingAnswer && trimmedAnswer ? { answer: trimmedAnswer } : {}),
+        }
+
+        const updatedRows = await tx
+          .update(inquiries)
+          .set({
+            orderId: linkedOrderId
+              ? sql`COALESCE(${inquiries.orderId}, ${linkedOrderId}::uuid)`
+              : sql`${inquiries.orderId}`,
+            answeredAt: sql`COALESCE(${inquiries.answeredAt}, ${effectiveAnsweredAt.toISOString()}::timestamptz)`,
+            rawData: sql`COALESCE(${inquiries.rawData}, '{}'::jsonb) || ${JSON.stringify(rawPatch)}::jsonb`,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(inquiries.id, existing.id),
+              eq(inquiries.userId, userId),
+              isNull(inquiries.answeredAt),
+            ),
+          )
+          .returning({ id: inquiries.id, orderId: inquiries.orderId })
+
+        if (updatedRows.length === 0) {
+          return {
+            index: inquiry.index,
+            entityType: 'inquiry',
+            marketplaceId: inquiry.marketplaceId,
+            externalId: inquiry.marketplaceInquiryId,
+            marketplaceOrderId: inquiry.marketplaceOrderId,
+            status: 'skipped_duplicate',
+            recordId: existing.id,
+            linkedOrderId: existing.orderId,
+            reasonCode: 'DUPLICATE_INQUIRY',
+            message: '이미 답변 완료로 등록된 문의입니다. 기존 답변 시각과 내용은 유지합니다.',
+          }
+        }
+
+        if (hasReplyJobsTable && existingJob && existingJob.state !== 'completed') {
+          const nextVersion = existingJob.draftVersion + 1
+          const syncedJobs = await tx
+            .update(inquiryReplyJobs)
+            .set({
+              state: 'completed',
+              completionSource: 'external',
+              externalAnsweredAt: sql`COALESCE(${inquiryReplyJobs.externalAnsweredAt}, ${effectiveAnsweredAt.toISOString()}::timestamptz)`,
+              completedAt: sql`COALESCE(${inquiryReplyJobs.completedAt}, ${now.toISOString()}::timestamptz)`,
+              claimId: null,
+              leaseExpiresAt: null,
+              draftVersion: nextVersion,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(inquiryReplyJobs.id, existingJob.id),
+                eq(inquiryReplyJobs.draftVersion, existingJob.draftVersion),
+                notInArray(inquiryReplyJobs.state, ['completed']),
+              ),
+            )
+            .returning({ id: inquiryReplyJobs.id })
+
+          if (syncedJobs.length > 0) {
+            await tx.insert(inquiryReplyEvents).values({
+              jobId: existingJob.id,
+              inquiryId: existing.id,
+              workspaceId: userId,
+              eventType: 'external_completed',
+              fromState: existingJob.state,
+              toState: 'completed',
+              actorType: 'bot',
+              actorId: null,
+              draftVersion: nextVersion,
+              note: '봇 재수집에서 외부 답변 완료(answeredAt/answer)가 확인되어 완료 상태로 동기화됨',
+              metadata: {
+                source: 'bot_ingest_resync',
+                ...(botId ? { botId } : {}),
+                externalAnsweredAt: effectiveAnsweredAt.toISOString(),
+                hasAnswerText: Boolean(trimmedAnswer),
+              },
+              createdAt: now,
+            })
+          }
+        }
+
+        return {
+          index: inquiry.index,
+          entityType: 'inquiry',
+          marketplaceId: inquiry.marketplaceId,
+          externalId: inquiry.marketplaceInquiryId,
+          marketplaceOrderId: inquiry.marketplaceOrderId,
+          status: 'updated',
+          recordId: existing.id,
+          linkedOrderId: updatedRows[0].orderId,
+          reasonCode: 'UPDATED_ANSWERED',
+          message: '기존 미답변 문의에 답변 완료(answeredAt/answer)를 비파괴 반영했습니다.',
+        }
+      }
+
       return {
         index: inquiry.index,
         entityType: 'inquiry',
@@ -671,7 +938,10 @@ async function insertInquiryAtomically(
         recordId: existing.id,
         linkedOrderId: existing.orderId,
         reasonCode: 'DUPLICATE_INQUIRY',
-        message: '이미 등록된 문의입니다.',
+        message:
+          existing.answeredAt !== null
+            ? '이미 답변 완료로 등록된 문의입니다. 기존 답변 시각과 내용은 유지합니다.'
+            : '이미 등록된 문의입니다.',
       }
     }
 
@@ -892,20 +1162,22 @@ export async function runBotIngest(params: {
 
     const report = dryRun
       ? await inspectInquiryCandidate(userId, inquiry)
-      : await insertInquiryAtomically(userId, inquiry)
+      : await insertInquiryAtomically(userId, inquiry, botId)
     results.push(report)
   }
 
   results.sort((a, b) => a.index - b.index)
 
   const byEntity = {
-    order: { inserted: 0, wouldInsert: 0, skippedDuplicate: 0, conflict: 0 },
-    claim: { inserted: 0, wouldInsert: 0, skippedDuplicate: 0, conflict: 0 },
-    inquiry: { inserted: 0, wouldInsert: 0, skippedDuplicate: 0, conflict: 0 },
+    order: { inserted: 0, wouldInsert: 0, updated: 0, wouldUpdate: 0, skippedDuplicate: 0, conflict: 0 },
+    claim: { inserted: 0, wouldInsert: 0, updated: 0, wouldUpdate: 0, skippedDuplicate: 0, conflict: 0 },
+    inquiry: { inserted: 0, wouldInsert: 0, updated: 0, wouldUpdate: 0, skippedDuplicate: 0, conflict: 0 },
   }
 
   let inserted = 0
   let wouldInsert = 0
+  let updated = 0
+  let wouldUpdate = 0
   let skippedDuplicate = 0
   let conflict = 0
   let error = 0
@@ -913,6 +1185,8 @@ export async function runBotIngest(params: {
   for (const row of results) {
     if (row.status === 'inserted') inserted++
     else if (row.status === 'would_insert') wouldInsert++
+    else if (row.status === 'updated') updated++
+    else if (row.status === 'would_update') wouldUpdate++
     else if (row.status === 'skipped_duplicate') skippedDuplicate++
     else if (row.status === 'conflict') conflict++
     else if (row.status === 'error') error++
@@ -921,6 +1195,8 @@ export async function runBotIngest(params: {
       const bucket = byEntity[row.entityType]
       if (row.status === 'inserted') bucket.inserted++
       else if (row.status === 'would_insert') bucket.wouldInsert++
+      else if (row.status === 'updated') bucket.updated++
+      else if (row.status === 'would_update') bucket.wouldUpdate++
       else if (row.status === 'skipped_duplicate') bucket.skippedDuplicate++
       else if (row.status === 'conflict') bucket.conflict++
     }
@@ -934,6 +1210,8 @@ export async function runBotIngest(params: {
       received: entries.length,
       inserted,
       wouldInsert,
+      updated,
+      wouldUpdate,
       skippedDuplicate,
       conflict,
       error,

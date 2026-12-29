@@ -43,6 +43,8 @@ import { POST as postBotDraft } from '@/app/api/bot/inquiries/[id]/draft/route'
 import { GET as getDispatchQueue } from '@/app/api/bot/inquiries/dispatch-queue/route'
 import { POST as postDispatchClaim } from '@/app/api/bot/inquiries/dispatch/claim/route'
 import { POST as postDispatchResult } from '@/app/api/bot/inquiries/[id]/result/route'
+import { POST as postBotComplete } from '@/app/api/bot/inquiries/[id]/complete/route'
+import { POST as postBotIngest } from '@/app/api/bot/ingest/route'
 import { POST as postBotIngestInquiries } from '@/app/api/bot/ingest/inquiries/route'
 import { POST as postStaffInquiry } from '@/app/api/cs/inquiries/[id]/route'
 import { upsertInquiries } from '@/lib/orders/inquiry-queries'
@@ -639,5 +641,270 @@ describe('3-stage Bot Inquiry Workflow (Stage 1 ingest/draft + Stage 2 approve +
       'processing_started',
       'completed',
     ])
+  })
+
+  it('non-destructively updates unanswered -> answered on /api/bot/ingest re-submission, blocks downgrades, and supports bot external completion sync', async () => {
+    // 1. Ingest an unanswered Ably room inquiry (modeled after ably-room-98833420)
+    const initialIngest = await postBotIngest(
+      new NextRequest('http://localhost/api/bot/ingest', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'ably-bot'),
+        body: JSON.stringify({
+          marketplaceId: 'ably',
+          entityType: 'inquiry',
+          items: [
+            {
+              inquiryId: 'ably-room-98833420',
+              question: '배송 언제 출발하나요?',
+              requestedAt: '2026-12-28T01:00:00.000Z',
+              status: '대기',
+            },
+          ],
+        }),
+      }),
+    )
+    expect(initialIngest.status).toBe(200)
+    const initJson = await initialIngest.json()
+    expect(initJson.summary.inserted).toBe(1)
+    const ablyInquiryId = initJson.results[0].recordId as string
+
+    // Save a bot draft on this inquiry first (to prove resync preserves draft & transitions job to completed)
+    const draftRes = await postBotDraft(
+      new NextRequest(`http://localhost/api/bot/inquiries/${ablyInquiryId}/draft`, {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'reply-bot'),
+        body: JSON.stringify({ draftText: '봇이 미리 작성해둔 초안입니다.' }),
+      }),
+      { params: Promise.resolve({ id: ablyInquiryId }) },
+    )
+    expect(draftRes.status).toBe(200)
+
+    // 2. Dry-run re-submission with answeredAt & answer -> status 'would_update'
+    const dryRunRes = await postBotIngest(
+      new NextRequest('http://localhost/api/bot/ingest?dryRun=true', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'ably-bot'),
+        body: JSON.stringify({
+          marketplaceId: 'ably',
+          entityType: 'inquiry',
+          items: [
+            {
+              inquiryId: 'ably-room-98833420',
+              question: '변형된 원문 시도',
+              requestedAt: '2026-12-28T01:00:00.000Z',
+              answeredAt: '2026-12-28T05:30:00.000Z',
+              answer: '에이블리 톡방에서 직접 답변 완료했습니다.',
+            },
+          ],
+        }),
+      }),
+    )
+    expect(dryRunRes.status).toBe(200)
+    const dryRunJson = await dryRunRes.json()
+    expect(dryRunJson.summary.wouldUpdate).toBe(1)
+    expect(dryRunJson.results[0]).toMatchObject({
+      status: 'would_update',
+      reasonCode: 'WOULD_MARK_ANSWERED',
+    })
+
+    // 3. Live re-submission with answeredAt & answer -> non-destructively updates answered_at + answer + job!
+    const liveUpdateRes = await postBotIngest(
+      new NextRequest('http://localhost/api/bot/ingest', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'ably-bot'),
+        body: JSON.stringify({
+          marketplaceId: 'ably',
+          entityType: 'inquiry',
+          items: [
+            {
+              inquiryId: 'ably-room-98833420',
+              question: '변형된 원문 시도',
+              requestedAt: '2026-12-28T01:00:00.000Z',
+              answeredAt: '2026-12-28T05:30:00.000Z',
+              answer: '에이블리 톡방에서 직접 답변 완료했습니다.',
+            },
+          ],
+        }),
+      }),
+    )
+    expect(liveUpdateRes.status).toBe(200)
+    const liveUpdateJson = await liveUpdateRes.json()
+    expect(liveUpdateJson.summary.updated).toBe(1)
+    expect(liveUpdateJson.summary.byEntity.inquiry.updated).toBe(1)
+    expect(liveUpdateJson.results[0]).toMatchObject({
+      status: 'updated',
+      reasonCode: 'UPDATED_ANSWERED',
+      recordId: ablyInquiryId,
+    })
+
+    const [afterUpdateInq] = await db
+      .select()
+      .from(schema.inquiries)
+      .where(eq(schema.inquiries.id, ablyInquiryId))
+    expect(afterUpdateInq.question).toBe('배송 언제 출발하나요?')
+    expect(afterUpdateInq.answeredAt?.toISOString()).toBe('2026-12-28T05:30:00.000Z')
+    expect(afterUpdateInq.rawData.answer).toBe('에이블리 톡방에서 직접 답변 완료했습니다.')
+    expect(afterUpdateInq.rawData._botDraft).toBeTruthy()
+
+    const [afterUpdateJob] = await db
+      .select()
+      .from(schema.inquiryReplyJobs)
+      .where(eq(schema.inquiryReplyJobs.inquiryId, ablyInquiryId))
+    expect(afterUpdateJob).toMatchObject({
+      state: 'completed',
+      completionSource: 'external',
+      draftText: '봇이 미리 작성해둔 초안입니다.',
+    })
+
+    // 4. Downgrade protection: re-sending answeredAt: null / empty answer NEVER clears answered_at or answer!
+    const downgradeAttempt = await postBotIngest(
+      new NextRequest('http://localhost/api/bot/ingest', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'ably-bot'),
+        body: JSON.stringify({
+          marketplaceId: 'ably',
+          entityType: 'inquiry',
+          items: [
+            {
+              inquiryId: 'ably-room-98833420',
+              question: '배송 언제 출발하나요?',
+              requestedAt: '2026-12-28T01:00:00.000Z',
+              answeredAt: null,
+              answer: '',
+              status: '대기',
+            },
+          ],
+        }),
+      }),
+    )
+    expect(downgradeAttempt.status).toBe(200)
+    const downgradeJson = await downgradeAttempt.json()
+    expect(downgradeJson.summary.skippedDuplicate).toBe(1)
+    expect(downgradeJson.summary.updated).toBe(0)
+
+    const [stillAnswered] = await db
+      .select()
+      .from(schema.inquiries)
+      .where(eq(schema.inquiries.id, ablyInquiryId))
+    expect(stillAnswered.answeredAt?.toISOString()).toBe('2026-12-28T05:30:00.000Z')
+    expect(stillAnswered.rawData.answer).toBe('에이블리 톡방에서 직접 답변 완료했습니다.')
+
+    // 5. Dedicated bot external complete endpoint: POST /api/bot/inquiries/:id/complete (+ idempotency + active processing guard)
+    const [extInq] = await db
+      .insert(schema.inquiries)
+      .values({
+        userId: WORKSPACE,
+        marketplaceId: 'ably',
+        marketplaceInquiryId: 'ably-room-ext-2',
+        inquiryType: 'online',
+        question: '외부 완료 테스트 문의',
+        requestedAt: new Date('2026-12-29T01:00:00Z'),
+        rawData: {},
+      })
+      .returning()
+
+    const extComplete1 = await postBotComplete(
+      new NextRequest(`http://localhost/api/bot/inquiries/${extInq.id}/complete`, {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'saas-coordinator'),
+        body: JSON.stringify({
+          answeredAt: '2026-12-29T04:00:00.000Z',
+          answer: '쇼핑몰에서 이미 답변 완료 확인',
+          note: '외부 완료 수동 동기화',
+        }),
+      }),
+      { params: Promise.resolve({ id: extInq.id }) },
+    )
+    expect(extComplete1.status).toBe(200)
+    expect(await extComplete1.json()).toMatchObject({
+      ok: true,
+      idempotent: false,
+      state: 'completed',
+      completionSource: 'external',
+      answeredAt: '2026-12-29T04:00:00.000Z',
+    })
+
+    // Idempotent second call via /result mode=external_sync
+    const extComplete2 = await postDispatchResult(
+      new NextRequest(`http://localhost/api/bot/inquiries/${extInq.id}/result`, {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'saas-coordinator'),
+        body: JSON.stringify({
+          status: 'completed',
+          mode: 'external_sync',
+          answeredAt: '2026-12-29T09:00:00.000Z',
+          answer: '덮어쓰면 안되는 본문',
+        }),
+      }),
+      { params: Promise.resolve({ id: extInq.id }) },
+    )
+    expect(extComplete2.status).toBe(200)
+    expect(await extComplete2.json()).toMatchObject({
+      ok: true,
+      idempotent: true,
+      answeredAt: '2026-12-29T04:00:00.000Z',
+    })
+
+    // Active processing guard: cannot externally complete while another bot holds active lease
+    const [activeProcInq] = await db
+      .insert(schema.inquiries)
+      .values({
+        userId: WORKSPACE,
+        marketplaceId: 'ohouse',
+        marketplaceInquiryId: 'ohouse-active-proc-1',
+        inquiryType: 'product',
+        question: '처리중 충돌 테스트',
+        requestedAt: new Date('2026-12-29T01:00:00Z'),
+        rawData: {},
+      })
+      .returning()
+    await db.insert(schema.inquiryReplyJobs).values({
+      inquiryId: activeProcInq.id,
+      workspaceId: WORKSPACE,
+      marketplaceId: 'ohouse',
+      state: 'processing',
+      draftText: '등록 중',
+      approvedText: '등록 중',
+      draftVersion: 1,
+      claimId: 'live-claim-token',
+      workerId: 'ohouse-bot-1',
+      leaseExpiresAt: new Date(Date.now() + 300_000),
+    })
+
+    const conflictExt = await postBotComplete(
+      new NextRequest(`http://localhost/api/bot/inquiries/${activeProcInq.id}/complete`, {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'saas-coordinator'),
+        body: JSON.stringify({ answeredAt: '2026-12-29T05:00:00.000Z' }),
+      }),
+      { params: Promise.resolve({ id: activeProcInq.id }) },
+    )
+    expect(conflictExt.status).toBe(409)
+    expect((await conflictExt.json()).code).toBe('ACTIVE_PROCESSING_CONFLICT')
+
+    // Ingest re-submission while active processing also safely returns conflict
+    const ingestConflict = await postBotIngest(
+      new NextRequest('http://localhost/api/bot/ingest', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'ohouse-bot'),
+        body: JSON.stringify({
+          marketplaceId: 'ohouse',
+          entityType: 'inquiry',
+          items: [
+            {
+              inquiryId: 'ohouse-active-proc-1',
+              question: '처리중 충돌 테스트',
+              requestedAt: '2026-12-29T01:00:00Z',
+              answeredAt: '2026-12-29T05:00:00Z',
+              answer: '외부 답변',
+            },
+          ],
+        }),
+      }),
+    )
+    expect((await ingestConflict.json()).results[0]).toMatchObject({
+      status: 'conflict',
+      reasonCode: 'ACTIVE_BOT_PROCESSING',
+    })
   })
 })

@@ -4,6 +4,12 @@ import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { ClaimWorkflowEditor } from '@/components/cs/claim-workflow-editor'
 import { updateClaimStatus, updateClaimMemo } from '@/lib/orders/claims-actions'
+import {
+  CLAIM_MAIN_STATUS_STEPS,
+  CLAIM_STATUS_LABELS,
+  CLAIM_STATUS_STYLES,
+  getClaimRowTransitions,
+} from '@/lib/orders/claim-status'
 import type { ClaimWithOrder } from '@/lib/orders/claims-queries'
 import type { ClaimStatus } from '@/lib/orders/types'
 
@@ -26,27 +32,12 @@ const CLAIM_TYPE_STYLES: Record<string, string> = {
   exchange: 'bg-blue-100 text-blue-700',
 }
 
-const CLAIM_STATUS_LABELS: Record<string, string> = {
-  requested: '접수',
-  processing: '처리중',
-  completed: '완료',
-  rejected: '반려',
-  withdrawn: '철회',
-}
-
-const CLAIM_STATUS_STYLES: Record<string, string> = {
-  requested: 'bg-yellow-100 text-yellow-700',
-  processing: 'bg-blue-100 text-blue-700',
-  completed: 'bg-green-100 text-green-700',
-  rejected: 'bg-red-100 text-red-700',
-  withdrawn: 'bg-gray-100 text-gray-600',
-}
-
 function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
   const [memo, setMemo] = useState(claim.reason ?? '')
   const [isPending, startTransition] = useTransition()
   const router = useRouter()
   const isCancelClaim = claim.claimType === 'cancel'
+  const transitions = getClaimRowTransitions(claim.claimStatus)
 
   function handleStatusUpdate(status: ClaimStatus) {
     startTransition(async () => {
@@ -104,13 +95,33 @@ function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
 
       {/* 상태 */}
       <td className="px-3 py-3">
-        <span
-          className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${
-            CLAIM_STATUS_STYLES[claim.claimStatus] ?? 'bg-gray-100 text-gray-700'
-          }`}
-        >
-          {CLAIM_STATUS_LABELS[claim.claimStatus] ?? claim.claimStatus}
-        </span>
+        <div className="flex flex-col items-start gap-1">
+          <span
+            className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${
+              CLAIM_STATUS_STYLES[claim.claimStatus] ?? 'bg-gray-100 text-gray-700'
+            }`}
+          >
+            {CLAIM_STATUS_LABELS[claim.claimStatus] ?? claim.claimStatus}
+          </span>
+          {!isCancelClaim && (
+            <div className="flex items-center gap-1 text-[10px] text-gray-400">
+              {CLAIM_MAIN_STATUS_STEPS.map((step, idx) => (
+                <span key={step.value} className="inline-flex items-center gap-1">
+                  <span
+                    className={
+                      claim.claimStatus === step.value
+                        ? 'font-semibold text-gray-900'
+                        : ''
+                    }
+                  >
+                    {step.label}
+                  </span>
+                  {idx < CLAIM_MAIN_STATUS_STEPS.length - 1 && <span>→</span>}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
       </td>
 
       {/* 접수일 */}
@@ -133,40 +144,53 @@ function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
         <ClaimWorkflowEditor id={claim.id} workflow={claim.workflow} />
       </td>
 
-      {/* 액션 */}
+      {/* 액션 (접수 → 진행중 → 완료 순서 + 예외 상태 별도 구분) */}
       <td className="px-3 py-3">
-        <div className="flex flex-col gap-1">
-          {!isCancelClaim && claim.claimStatus !== 'processing' && (
-            <button
-              type="button"
-              onClick={() => handleStatusUpdate('processing')}
-              disabled={isPending}
-              className="rounded px-2 py-1 text-xs font-medium bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
-            >
-              처리중
-            </button>
-          )}
-          {!isCancelClaim && claim.claimStatus !== 'completed' && (
-            <button
-              type="button"
-              onClick={() => handleStatusUpdate('completed')}
-              disabled={isPending}
-              className="rounded px-2 py-1 text-xs font-medium bg-green-50 text-green-700 hover:bg-green-100 disabled:opacity-50 whitespace-nowrap"
-            >
-              완료
-            </button>
-          )}
-          {!isCancelClaim && claim.claimStatus !== 'rejected' && (
-            <button
-              type="button"
-              onClick={() => handleStatusUpdate('rejected')}
-              disabled={isPending}
-              className="rounded px-2 py-1 text-xs font-medium bg-red-50 text-red-700 hover:bg-red-100 disabled:opacity-50 whitespace-nowrap"
-            >
-              반려
-            </button>
-          )}
-        </div>
+        {!isCancelClaim && (
+          <div className="flex flex-col gap-1">
+            {transitions.mainSteps.map((nextStatus) => {
+              const isPrimaryNext = nextStatus === transitions.primaryNext
+              const buttonTone =
+                nextStatus === 'requested'
+                  ? 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+                  : nextStatus === 'processing'
+                    ? isPrimaryNext
+                      ? 'bg-blue-600 text-white hover:bg-blue-700'
+                      : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+                    : isPrimaryNext
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+              return (
+                <button
+                  key={nextStatus}
+                  type="button"
+                  onClick={() => handleStatusUpdate(nextStatus)}
+                  disabled={isPending}
+                  className={`whitespace-nowrap rounded px-2 py-1 text-xs font-medium disabled:opacity-50 ${buttonTone}`}
+                >
+                  {CLAIM_STATUS_LABELS[nextStatus]}
+                </button>
+              )
+            })}
+            <div className="mt-1 flex flex-col gap-1 border-t border-gray-100 pt-1">
+              {transitions.exceptionSteps.map((exStatus) => (
+                <button
+                  key={exStatus}
+                  type="button"
+                  onClick={() => handleStatusUpdate(exStatus)}
+                  disabled={isPending}
+                  className={`whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium disabled:opacity-50 ${
+                    exStatus === 'rejected'
+                      ? 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                      : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                  }`}
+                >
+                  {CLAIM_STATUS_LABELS[exStatus]}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </td>
     </tr>
   )

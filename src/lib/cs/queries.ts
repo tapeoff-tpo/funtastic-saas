@@ -119,8 +119,8 @@ const CLAIM_TYPE_LABELS: Record<ClaimType, string> = {
 }
 
 const CLAIM_STATUS_LABELS: Record<ClaimStatus, string> = {
-  requested: '신규',
-  processing: '처리중',
+  requested: '접수',
+  processing: '진행중',
   completed: '완료',
   rejected: '반려',
   withdrawn: '철회',

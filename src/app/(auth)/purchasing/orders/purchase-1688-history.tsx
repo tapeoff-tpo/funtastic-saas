@@ -7,7 +7,7 @@ import type { Purchase1688HistoryEntry } from '@/lib/purchasing/purchase-1688-hi
 function OrderNumberActions({ number }: { number: string }) {
   const [result, setResult] = useState<'success' | 'error'>()
   const searchUrl = new URL('https://air.1688.com/app/ctf-page/trade-order-list/buyer-order-list.html')
-  searchUrl.search = new URLSearchParams({ word: number, page: '1', pageSize: '10' }).toString()
+  searchUrl.search = new URLSearchParams({ orderIds: number, page: '1', pageSize: '10' }).toString()
 
   async function copy() {
     try {

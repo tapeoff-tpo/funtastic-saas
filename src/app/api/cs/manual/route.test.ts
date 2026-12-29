@@ -97,6 +97,20 @@ describe('manual CS registration', () => {
     )
   })
 
+  it('allows orderless inquiry registration with null marketplaceOrderId', async () => {
+    const response = await POST(
+      request({ ...base, source: 'inquiry', orderNumber: '', type: 'online', status: 'requested' }),
+    )
+    expect(response.status).toBe(201)
+    expect(mocks.values).toHaveBeenCalledWith(
+      expect.objectContaining({
+        marketplaceInquiryId: 'ref',
+        marketplaceOrderId: null,
+        answeredAt: null,
+      }),
+    )
+  })
+
   it('reports a database uniqueness conflict and validates inputs', async () => {
     mocks.returning.mockResolvedValue([])
     expect((await POST(request(base))).status).toBe(409)

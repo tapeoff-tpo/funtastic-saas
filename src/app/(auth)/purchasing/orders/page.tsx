@@ -9,7 +9,6 @@ import { canDeletePurchaseRequests, canUseMenu } from '@/lib/auth/menu-permissio
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getLatestCnyKrwReferenceRate } from '@/lib/new-products/cny-cost'
 import { findSavedNewProductImagesBatch } from '@/lib/new-products/catalogue-images'
-import type { ProductImageResult } from '@/lib/purchasing/product-image-catalogue'
 import { calculatePurchaseCosts } from '@/lib/purchasing/purchase-costs'
 import { getDomesticInboundScheduleLabel, getDomesticStockoutDays, getRecommendationBasis } from '@/lib/purchasing/recommendation-basis'
 import { PurchaseReviewAmount, PurchaseReviewHistorySummary, PurchaseReviewPriority, PurchaseReviewReason, PurchaseReviewSalesHistory } from './purchase-review-display'
@@ -19,6 +18,7 @@ import { cleanupExpiredCompletedOutboundItems } from '@/lib/purchasing/reflected
 import {
   getCompletedOutboundDateOptions,
   getOutboundRequestedQuantity,
+  getPurchase1688HistoryBySku,
   getPurchaseReviewList,
   getPurchaseRequests,
   PURCHASE_REVIEW_LIST_STATUS_LABELS,
@@ -38,6 +38,7 @@ import {
   getPurchaseUrgencyStatus,
   PURCHASE_URGENCY_STATUS_LABELS,
 } from '@/lib/purchasing/purchase-urgency'
+import { Purchase1688History } from './purchase-1688-history'
 import { PurchaseRequestMemo } from './purchase-request-memo'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -213,11 +214,12 @@ export async function PurchasingOrdersView({
     overdueTotalCount,
   } = purchaseRequestResult
   const showArrivalWarehouse = isMainOrders
-  const [productImages, sourceWarehouses]: [Record<string, ProductImageResult>, Map<string, string>] = await Promise.all([
+  const show1688History = isMainOrders && status === 'purchased' && !overdueOnly
+  const [productImages, sourceWarehouses, history1688] = await Promise.all([
     findSavedNewProductImagesBatch(workspaceUserId,
       items.flatMap((item: { id?: string | null; sku: string; productName: string; status: string }) => item.id && ['purchase_completed', 'inspecting', 'china_arrived'].includes(item.status)
         ? [{ id: item.id, sku: item.sku, productName: item.productName }] : []),
-    ).catch((error) => { console.error('purchase image address preload failed', error); return {} }),
+    ).catch((error) => { console.error('purchase image address preload failed', error); return {} as Awaited<ReturnType<typeof findSavedNewProductImagesBatch>> }),
     showArrivalWarehouse && ['purchased', 'purchase_completed', 'inspecting'].includes(status)
       ? resolvePurchaseSourceWarehouses(workspaceUserId, items.flatMap((item) => item.id ? [{
         id: item.id,
@@ -229,6 +231,12 @@ export async function PurchasingOrdersView({
         rawData: item.rawData,
       }] : [])).catch((error) => { console.error('purchase source warehouse preload failed', error); return new Map<string, string>() })
       : Promise.resolve(new Map<string, string>()),
+    show1688History
+      ? getPurchase1688HistoryBySku(workspaceUserId, items.map((item) => item.sku)).catch((error) => {
+        console.error('1688 purchase history preload failed', error)
+        return null
+      })
+      : null,
   ])
   const purchaseStatusCounts = statusCounts as Partial<Record<PurchaseRequestStatus, number>>
   const latestTargetStockMonths = items.reduce<number | null>((latest, item) => {
@@ -264,6 +272,7 @@ export async function PurchasingOrdersView({
     ...(isPurchaseReviewList ? [{ id: 'order-progress', label: '발주여부' }] : []),
     ...(showArrivalWarehouse ? [{ id: 'warehouse', label: '입고 창고' }] : []),
     ...(isRequestedStatus ? [{ id: 'history', label: '최근 구매 이력' }] : []),
+    ...(show1688History ? [{ id: 'history-1688', label: '1688 구매 이력' }] : []),
     ...(isPurchaseReviewList ? [{ id: 'sales-history', label: '판매이력' }] : []),
     ...(isRequestedStatus ? [{ id: 'amount', label: '총 금액(₩)' }] : []),
     ...(showCostColumns ? [
@@ -374,7 +383,7 @@ export async function PurchasingOrdersView({
           <input
             name="search"
             defaultValue={search ?? ''}
-            placeholder="품목코드, 상품명, 주문번호, 송장번호"
+            placeholder={show1688History ? '품목코드, 상품명, 옵션, 주문번호' : '품목코드, 상품명, 주문번호, 송장번호'}
             className="h-8 min-w-0 flex-1 rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:w-64 md:flex-none"
           />
           <Button type="submit" variant="outline" className="shrink-0">검색</Button>
@@ -811,6 +820,7 @@ export async function PurchasingOrdersView({
                   {isPurchaseReviewList ? <th data-purchase-column="domestic-stock" className="whitespace-nowrap px-3 py-2 text-center font-medium">국내 현재고</th> : null}
                   {isPurchaseReviewList ? <th data-purchase-column="order-progress" className="whitespace-nowrap px-3 py-2 font-medium">발주여부</th> : null}
                   {showArrivalWarehouse && <th data-purchase-column="warehouse" className="min-w-36 whitespace-nowrap px-3 py-2 text-center font-medium">입고 창고</th>}
+                  {show1688History ? <th data-purchase-column="history-1688" className="min-w-[245px] px-3 py-2 text-left font-medium">1688 구매 이력</th> : null}
                   {isRequestedStatus ? <th data-purchase-column="history" className="min-w-[176px] px-3 py-2 text-center font-medium">최근 구매 이력</th> : null}
                   {isPurchaseReviewList ? <th data-purchase-column="sales-history" className="px-3 py-2 text-center font-medium">판매이력</th> : null}
                   {isRequestedStatus ? (
@@ -1082,6 +1092,11 @@ export async function PurchasingOrdersView({
                           ? <PurchaseArrivalWarehouseField key={arrivalWarehouse} id={item.id} warehouse={arrivalWarehouse} />
                           : <span data-no-translate>{('arrivalInventoryWarehouse' in item ? item.arrivalInventoryWarehouse : null) ?? arrivalWarehouse ?? '–'}</span>}
                       </td>}
+                      {show1688History ? (
+                        <td data-purchase-column="history-1688" className="px-3 py-2 align-middle">
+                          <Purchase1688History entries={history1688?.get(item.sku) ?? []} unavailable={history1688 === null} />
+                        </td>
+                      ) : null}
                       {isRequestedStatus ? (
                         <td data-purchase-column="history" className="px-3 py-2 text-center align-middle">
                           <PurchaseReviewHistorySummary history={item.purchaseReviewHistory} />

@@ -1,3 +1,4 @@
+import { groupPurchase1688History, PURCHASE_1688_HISTORY_STATUSES, type Purchase1688HistoryEntry } from './purchase-1688-history'
 import { recordSsjBulkPayments } from './ssj-fund'
 import { and, asc, count, desc, eq, getTableColumns, gt, ilike, inArray, ne, or, sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
@@ -1829,6 +1830,31 @@ const PURCHASE_REVIEW_HISTORY_STATUSES = [
   'outbound_requested',
   'completed',
 ] as const satisfies PurchaseRequestStatus[]
+
+export async function getPurchase1688HistoryBySku(userId: string, skus: readonly string[]) {
+  const uniqueSkus = [...new Set(skus.filter(Boolean))]
+  if (uniqueSkus.length === 0) return new Map<string, Purchase1688HistoryEntry[]>()
+
+  const rows = await db.select({
+    sku: purchaseRequestItems.sku,
+    status: purchaseRequestItems.status,
+    reference: purchaseRequestItems.supplierOrderNumber,
+    purchaseMethod: purchaseRequestItems.purchaseMethod,
+    optionName: purchaseRequestItems.optionName,
+    purchaseDate: sql<unknown>`${purchaseRequestItems.rawData}->>'purchaseDate'`,
+    requestDate: purchaseRequestItems.requestDate,
+    outboundDate: purchaseRequestItems.outboundExpectedDate,
+    actualQuantity: purchaseRequestItems.actualPurchaseQuantity,
+    requestedQuantity: purchaseRequestItems.requestedQuantity,
+    unitPriceCny: purchaseRequestItems.unitPriceCny,
+  }).from(purchaseRequestItems).where(and(
+    eq(purchaseRequestItems.userId, userId),
+    inArray(purchaseRequestItems.sku, uniqueSkus),
+    inArray(purchaseRequestItems.status, [...PURCHASE_1688_HISTORY_STATUSES]),
+    sql`NULLIF(BTRIM(${purchaseRequestItems.supplierOrderNumber}), '') IS NOT NULL`,
+  ))
+  return groupPurchase1688History(rows)
+}
 
 export async function getPurchaseReviewHistoryBySku(
   userId: string,

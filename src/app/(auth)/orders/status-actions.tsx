@@ -215,7 +215,7 @@ export function ManualInvoiceButton({ selectedOrders, onChanged }: ManualInvoice
         onClick={handleOpen}
         disabled={selectedCount === 0 || isPending || invalidOrders.length > 0}
         title={invalidOrders.length > 0 ? '확인/출고대기 상태 주문만 송장번호를 등록하거나 변경할 수 있습니다.' : undefined}
-        className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+        className="w-full whitespace-nowrap rounded-md border px-3 py-1.5 text-sm hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
       >
         {isPending ? '등록 중...' : `송장 수기등록${selectedCount > 0 ? ` (${selectedCount})` : ''}`}
       </button>
@@ -495,7 +495,7 @@ export function ManualStatusChangeButton({
           type="button"
           onClick={() => setOpen((value) => !value)}
           disabled={selectedCount === 0 || isPending}
-          className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+          className="w-full whitespace-nowrap rounded-md border px-3 py-1.5 text-sm hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
           title="선택한 주문의 상태를 수동 변경합니다. 몰 통보는 생략되며, 출고완료 이후로 변경하면 재고가 차감됩니다."
         >
           {isPending ? '변경 중...' : `주문상태변경${selectedCount > 0 ? ` (${selectedCount})` : ''}`}
@@ -670,7 +670,7 @@ export function ShipAllCurrentOrdersButton({
       type="button"
       onClick={handleShipAll}
       disabled={isPending}
-      className="rounded-md bg-black px-3 py-1.5 text-sm font-medium text-white hover:bg-black/80 disabled:cursor-not-allowed disabled:opacity-50"
+      className="w-full whitespace-nowrap rounded-md bg-black px-3 py-1.5 text-sm font-medium text-white hover:bg-black/80 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
       title="현재 미출고 주문 전체를 출고완료 처리하고 재고를 차감합니다."
     >
       {label}

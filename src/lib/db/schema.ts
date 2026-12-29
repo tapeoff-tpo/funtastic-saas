@@ -64,6 +64,19 @@ export const marketplaceConnections = pgTable('marketplace_connections', {
   ),
 ])
 
+export const marketplaceBusinessSettings = pgTable('marketplace_business_settings', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  userId: uuid('user_id').notNull(),
+  marketplaceId: varchar('marketplace_id', { length: 100 }).notNull(),
+  systemMarketplaceName: varchar('system_marketplace_name', { length: 100 }).notNull().default(''),
+  salesExportMarketplaceId: varchar('sales_export_marketplace_id', { length: 100 }).notNull().default(''),
+  salesFeePercent: numeric('sales_fee_percent', { precision: 7, scale: 4 }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('marketplace_business_settings_user_id_marketplace_id_key').on(table.userId, table.marketplaceId),
+])
+
 export const commonAuthProfiles = pgTable('common_auth_profiles', {
   id: uuid('id').defaultRandom().primaryKey(),
   userId: uuid('user_id').notNull(),
@@ -207,6 +220,7 @@ export const orderItems = pgTable(
     lockedQuantity: integer('locked_quantity'),
     lockedMappingCodeId: uuid('locked_mapping_code_id'),
     lockedMappingCode: varchar('locked_mapping_code', { length: 100 }),
+    lockedComponents: jsonb('locked_components').$type<import('@/lib/orders/locked-components').LockedComponentsSnapshot>(),
     lockedAt: timestamp('locked_at', { withTimezone: true }),
     lockedByUserId: uuid('locked_by_user_id'),
   },
@@ -216,6 +230,24 @@ export const orderItems = pgTable(
     index('order_items_marketplace_item_id').on(table.marketplaceItemId),
   ],
 )
+
+// Verified marketplace identifiers supplement, but never replace, collected item data.
+export const orderItemSourceIdentifiers = pgTable('order_item_source_identifiers', {
+  orderItemId: uuid('order_item_id').primaryKey().references(() => orderItems.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id').notNull(),
+  marketplaceId: varchar('marketplace_id', { length: 50 }).notNull(),
+  marketplaceProductId: varchar('marketplace_product_id', { length: 100 }).notNull(),
+  mappingCodeId: uuid('mapping_code_id').notNull(),
+  componentSku: varchar('component_sku', { length: 100 }).notNull(),
+  marketplaceOptionId: text('marketplace_option_id').notNull(),
+  productName: text('product_name').notNull(),
+  optionText: text('option_text'),
+  sourceItemId: text('source_item_id').notNull(),
+  sourceAccount: text('source_account').notNull(),
+  evidenceHash: varchar('evidence_hash', { length: 64 }).notNull(),
+  verifiedBy: uuid('verified_by').notNull(),
+  verifiedAt: timestamp('verified_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [uniqueIndex('order_item_source_identifier_origin_unique').on(table.userId, table.marketplaceId, table.sourceAccount, table.sourceItemId)])
 
 export const orderMemos = pgTable(
   'order_memos',
@@ -318,6 +350,8 @@ export const claims = pgTable(
       table.marketplaceClaimId,
     ),
     index('claims_order_id').on(table.orderId),
+    index('claims_user_requested_at_idx').on(table.userId, table.requestedAt.desc()),
+    index('claims_user_type_status_requested_at_idx').on(table.userId, table.claimType, table.claimStatus, table.requestedAt.desc()),
   ],
 )
 
@@ -1571,6 +1605,7 @@ export const productVariants = pgTable(
   },
   (table) => [
     uniqueIndex('product_variants_product_sku').on(table.productId, table.sku),
+    index('product_variants_sku_idx').on(table.sku),
   ],
 )
 
@@ -1911,6 +1946,7 @@ export const inquiries = pgTable(
     ),
     index('inquiries_order_id_idx').on(table.orderId),
     index('inquiries_user_marketplace_idx').on(table.userId, table.marketplaceId),
+    index('inquiries_user_requested_at_idx').on(table.userId, table.requestedAt.desc()),
   ],
 )
 
@@ -2079,6 +2115,7 @@ export const mappingSources = pgTable(
     ),
     index('mapping_sources_code_id_idx').on(table.mappingCodeId),
     index('mapping_sources_user_market_idx').on(table.userId, table.marketplaceId),
+    index('mapping_sources_user_product_idx').on(table.userId, table.marketplaceProductId),
   ],
 )
 

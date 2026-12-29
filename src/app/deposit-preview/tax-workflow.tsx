@@ -1,6 +1,8 @@
 'use client'
 
 import Link from 'next/link'
+import type { DepositOrderLookup } from '@/lib/purchasing/deposit-order-candidates'
+import { DepositOrderCheck } from './deposit-order-check'
 import { defaultDepositPeriod, isDepositPeriod, type DepositPeriod } from '@/lib/purchasing/deposit-period'
 import { useMemo, useSyncExternalStore, useState } from 'react'
 
@@ -8,7 +10,7 @@ export type TaxCustomer = { id: string; name: string; businessNo: string; contac
 
 
 type Deposit = { id: string; day: string; payer: string; amount: number; salesMonth?: string }
-type Match = { customer: string; mode: '수동' | '자동'; reviewed: boolean }
+type Match = { customer: string; mode: '수동' | '자동'; reviewed: boolean; orderNo?: string }
 type State = { deposits: Deposit[]; rules: Record<string, string>; matches: Record<string, Match> }
 
 const initial: State = {
@@ -60,7 +62,7 @@ function save(key: string, state: State) {
   window.dispatchEvent(new Event(localEvent))
 }
 
-export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDepositsAction }: { customers: TaxCustomer[]; workspaceId?: string; snapshotOwnerId?: string; refreshDepositsAction?: (period: DepositPeriod) => Promise<Source> }) {
+export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDepositsAction, lookupOrdersAction, reactivateCustomerAction }: { customers: TaxCustomer[]; workspaceId?: string; snapshotOwnerId?: string; refreshDepositsAction?: (period: DepositPeriod) => Promise<Source>; lookupOrdersAction?: (id: string) => Promise<DepositOrderLookup>; reactivateCustomerAction?: (id: string) => Promise<boolean> }) {
   const [requestSource, setSource] = useState<Source | undefined>(() => refreshDepositsAction ? { status: 'idle', deposits: [] } : undefined)
   const [refreshing, setRefreshing] = useState(false)
   const key = refreshDepositsAction ? storageKey + ':b2b:' + (workspaceId ?? 'preview') : workspaceId ? storageKey + ':' + workspaceId : storageKey
@@ -105,6 +107,7 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
   const lastRefresh = depositSnapshot ? new Date(depositSnapshot.checkedAt) : null
   const [tab, setTab] = useState<'match' | 'monthly'>('match')
   const [selectedMonth, setMonth] = useState('')
+  const [voucherDateByMonth, setVoucherDateByMonth] = useState<Record<string, string>>({})
   const [message, setMessage] = useState('')
   const [matchMessage, setMatchMessage] = useState('')
   const [customerSearch, setCustomerSearch] = useState<{ depositId: string; query: string } | null>(null)
@@ -114,6 +117,9 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
   const [matchFilter, setMatchFilter] = useState<'all' | 'matched' | 'unmatched' | 'candidates'>('all')
   const orderedDeposits = useMemo(() => [...state.deposits].sort((a, b) => b.day.localeCompare(a.day)), [state.deposits])
   const month = selectedMonth || orderedDeposits[0]?.day.slice(0, 7) || '2026-12'
+  const [voucherYear, voucherMonth] = month.split('-').map(Number)
+  const lastVoucherDay = new Date(Date.UTC(voucherYear, voucherMonth, 0)).getUTCDate()
+  const voucherDate = voucherDateByMonth[month] ?? month + '-' + (lastVoucherDay - 1)
   const amountQuery = appliedQuery.replace(/[^0-9]/g, '')
   const searchedDeposits = appliedQuery ? orderedDeposits.filter((deposit) =>
     deposit.payer.toLocaleLowerCase().includes(appliedQuery) ||
@@ -239,17 +245,16 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
     setMessage('실제 입금 ' + deposits.length + '건을 현재 탭에 불러왔습니다.')
   }
 
-  function assign(deposit: Deposit) {
-    const customer = selected[deposit.id]
+  function assign(deposit: Deposit, customer = selected[deposit.id], orderNo?: string) {
     if (!activeIds.has(customer)) return
     saveWorkflow({
       ...state,
-      matches: { ...state.matches, [deposit.id]: { customer, mode: '수동', reviewed: false } },
+      matches: { ...state.matches, [deposit.id]: { customer, mode: '수동', reviewed: false, orderNo } },
     })
     setSelected((current) => ({ ...current, [deposit.id]: '' }))
     setCustomerSearch(null)
     setMatchMessage('')
-    setMessage(deposit.payer + '의 매칭 규칙을 저장했습니다.')
+    setMessage(deposit.payer + '의 매칭을 저장했습니다.')
   }
 
   function autoMatch() {
@@ -291,42 +296,45 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
     setMessage('예시 입금을 추가했습니다.')
   }
 
-  const monthlyTotals = new Map<string, { count: number; received: number; gross: number }>()
+  const monthlyTotals = new Map<string, { count: number; received: number }>()
   if (tab === 'monthly') {
     for (const deposit of state.deposits) {
       const match = state.matches[deposit.id]
-      const received = deposit.day.startsWith(month)
-      const eligible = deposit.salesMonth === month && match?.reviewed
-      if (!match || (!received && !eligible)) continue
-      const total = monthlyTotals.get(match.customer) ?? { count: 0, received: 0, gross: 0 }
-      if (received) {
-        total.count++
-        total.received += deposit.amount
-      }
-      if (eligible) total.gross += deposit.amount
+      if (!match || !deposit.day.startsWith(month)) continue
+      const total = monthlyTotals.get(match.customer) ?? { count: 0, received: 0 }
+      total.count++
+      total.received += deposit.amount
       monthlyTotals.set(match.customer, total)
     }
   }
   const summary = tab === 'monthly' ? customers.flatMap((customer) => {
     const total = monthlyTotals.get(customer.id)
     if (!total) return []
-    const supply = Math.round(total.gross / 1.1)
-    return [{ ...customer, ...total, supply, vat: total.gross - supply }]
+    const supply = Math.round(total.received / 11 * 10)
+    return [{ ...customer, ...total, supply, vat: total.received - supply }]
   }) : []
 
-  function exportDraft() {
-    const rows = summary.filter((row) => row.gross > 0)
-    const csv = [
-      ['귀속월', '거래처', '사업자등록번호', '공급가액', '부가세', '합계'],
-      ...rows.map((row) => [month, row.name, row.businessNo, row.supply, row.vat, row.gross]),
-    ].map((row) => row.join(',')).join('\r\n')
-    const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = month + '-세금계산서-검토용.csv'
-    link.click()
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-    setMessage('검토용 발행 자료를 내려받았습니다.')
+  async function exportDraft() {
+    const rows = summary.filter((row) => row.received > 0)
+    if (!rows.length || !voucherDate.startsWith(month + '-')) return
+    try {
+      const { utils, writeFile } = await import('xlsx')
+      const sheet = utils.aoa_to_sheet([
+        ['전표일자', '부가세유형', '거래처코드', '거래처명', '공급가액', '외화금액', '환율', '부가세', '적요', '매출계정코드', '입금계좌', '수수료', '결과'],
+        ...rows.map((row) => [
+          voucherDate.replaceAll('-', ''), null, row.businessNo.replaceAll('-', '').trim(), row.name,
+          row.supply, null, null, row.vat, null, '4019', '001', null, null,
+        ]),
+      ])
+      sheet['!cols'] = [9.25, 11.25, 11, 9, 13.625, 13.625, 13.625, 13.625, 5.25, 13.25, 9.25, 13.625, 9]
+        .map((wch) => ({ wch }))
+      const workbook = utils.book_new()
+      utils.book_append_sheet(workbook, sheet, '1_매출전표 I')
+      writeFile(workbook, month + '-매출전표.xlsx')
+      setMessage('매출전표 엑셀을 내려받았습니다.')
+    } catch {
+      setMessage('매출전표 엑셀을 만들지 못했습니다.')
+    }
   }
 
   return (
@@ -399,9 +407,9 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
           </div>
           <div className="overflow-x-auto rounded-lg border">
             <table className="w-full whitespace-nowrap text-left text-sm [&_td]:p-3 [&_th]:p-3">
-              <thead className="bg-muted/50"><tr><th scope="col" aria-sort="descending">입금일시 (최신순)</th><th>입금자</th><th>입금액</th><th>거래처 매칭</th><th>매출 확인</th></tr></thead>
+              <thead className="bg-muted/50"><tr><th scope="col" aria-sort="descending">입금일시 (최신순)</th><th>입금자</th><th>입금액</th><th>거래처 매칭</th></tr></thead>
               <tbody>{(source?.status === 'ready' || appliedQuery || matchFilter !== 'all') && !visibleDeposits.length && (
-                <tr><td colSpan={5} className="text-center text-muted-foreground">{appliedQuery || matchFilter !== 'all' ? '조회 조건에 맞는 입금 내역이 없습니다.' : '조회 기간에 입금 내역이 없습니다.'}</td></tr>
+                <tr><td colSpan={4} className="text-center text-muted-foreground">{appliedQuery || matchFilter !== 'all' ? '조회 조건에 맞는 입금 내역이 없습니다.' : '조회 기간에 입금 내역이 없습니다.'}</td></tr>
               )}{visibleDeposits.map((deposit) => {
                 const match = state.matches[deposit.id]
                 const candidates = candidatesByDeposit.get(deposit.id)
@@ -410,6 +418,7 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
                     <td>{deposit.day}</td><td>{deposit.payer || "미기재"}</td><td>{money.format(deposit.amount)}</td>
                     <td>
                       {match && <div className="mb-1 font-medium">{customerNames.get(match.customer) ?? '거래처 확인 필요'} · {match.mode}</div>}
+                      {match?.orderNo && <p className="mb-1 text-xs text-muted-foreground">확인한 주문 {match.orderNo}</p>}
                       {candidates && (
                         <div className="mb-2 rounded-md border bg-muted/40 p-2">
                           <p className="text-xs font-medium">매칭 후보 {candidates.length}곳 · 직접 확인</p>
@@ -474,12 +483,12 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
                         </div>
                         <button type="button" className={control + ' disabled:opacity-50'} disabled={!selected[deposit.id]} onClick={() => assign(deposit)}>매칭 저장</button>
                       </div>
+                      {lookupOrdersAction && (
+                        <DepositOrderCheck depositId={deposit.id} lookup={lookupOrdersAction} customers={customers}
+                          onReactivate={reactivateCustomerAction}
+                          onConfirm={match ? undefined : (customer, orderNo) => assign(deposit, customer, orderNo)} />
+                      )}
                     </td>
-                    <td>{deposit.salesMonth ? <label className="flex items-center gap-2">
-                      <input type="checkbox" disabled={!match} checked={match?.reviewed ?? false}
-                        onChange={(e) => saveWorkflow({ ...state, matches: { ...state.matches, [deposit.id]: { ...match, reviewed: e.target.checked } } })} />
-                      {deposit.salesMonth} 매출 확인
-                    </label> : '공급 정보 미확인'}</td>
                   </tr>
                 )
               })}</tbody>
@@ -491,15 +500,21 @@ export function TaxWorkflow({ customers, workspaceId, snapshotOwnerId, refreshDe
         <>
           <div className="flex flex-wrap items-end justify-between gap-3">
             <label className="grid gap-1 text-sm">조회 월<input type="month" className={control} value={month} onChange={(e) => setMonth(e.target.value)} /></label>
-            <button className={action} disabled={!summary.some((row) => row.gross > 0)} onClick={exportDraft}>검토용 CSV 내려받기</button>
+            <label className="grid gap-1 text-sm">전표일자
+              <input type="date" className={control} value={voucherDate} min={month + '-01'}
+                max={month + '-' + lastVoucherDay}
+                onChange={(event) => setVoucherDateByMonth((dates) => ({ ...dates, [month]: event.target.value }))} />
+            </label>
+            <button className={action} disabled={!voucherDate.startsWith(month + '-') || !summary.some((row) => row.received > 0)}
+              onClick={exportDraft}>매출전표 엑셀 내려받기</button>
           </div>
-          <p className="text-sm text-muted-foreground">발행 후보에는 매출 확인을 마친 예시 건만 포함됩니다. 예시 금액은 부가세 10% 포함으로 계산합니다.</p>
+          <p className="text-sm text-muted-foreground">엑셀은 조회 월에 거래처별로 매칭된 입금 합계를 기준으로 합니다. 공급가액은 입금액 ÷ 11 × 10을 원 단위로 반올림하고, 부가세는 입금액에서 공급가액을 뺀 금액입니다.</p>
           <div className="overflow-x-auto rounded-lg border">
             <table className="w-full whitespace-nowrap text-left text-sm [&_td]:p-3 [&_th]:p-3">
-              <thead className="bg-muted/50"><tr><th scope="col">사업자명</th><th scope="col">사업자등록번호</th><th>입금 건수</th><th>입금 합계</th><th>발행 후보 합계</th><th>공급가액</th><th>부가세</th></tr></thead>
+              <thead className="bg-muted/50"><tr><th scope="col">사업자명</th><th scope="col">사업자등록번호</th><th>입금 건수</th><th>입금 합계</th><th>공급가액</th><th>부가세</th></tr></thead>
               <tbody>{summary.map((row) => <tr className="border-t" key={row.id}>
                 <td>{row.name}</td><td>{row.businessNo}</td><td>{row.count}건</td>
-                <td>{money.format(row.received)}</td><td>{money.format(row.gross)}</td>
+                <td>{money.format(row.received)}</td>
                 <td>{money.format(row.supply)}</td><td>{money.format(row.vat)}</td>
               </tr>)}</tbody>
             </table>

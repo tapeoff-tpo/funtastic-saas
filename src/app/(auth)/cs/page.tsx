@@ -1,8 +1,10 @@
 import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { getCurrentUser } from '@/lib/auth/current-user'
+import { getUserMenuAccess } from '@/lib/auth/menu-access'
+import { canUseMenu } from '@/lib/auth/menu-permissions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { getCsTickets, type CsFilters, type CsSortMode, type CsTicket } from '@/lib/cs/queries'
+import { getCsTickets, getInquiryDraftDetails, type CsFilters, type CsSortMode, type CsTicket } from '@/lib/cs/queries'
 import { CsWorkbench, type SerializableCsTicket } from './cs-workbench'
 
 export const metadata: Metadata = {
@@ -30,8 +32,11 @@ export default async function CsPage({
   const user = await getCurrentUser()
   if (!user) redirect('/login')
 
-  const workspaceUserId = await getWorkspaceUserId(user.id)
-  const params = await searchParams
+  const [workspaceUserId, access, params] = await Promise.all([
+    getWorkspaceUserId(user.id),
+    getUserMenuAccess(user.id, user),
+    searchParams,
+  ])
   const page = Number(asString(params.page) ?? '1')
   const rawSort = asString(params.sort)
   const sort: CsSortMode = rawSort === 'latest' ? 'latest' : 'open_first'
@@ -48,6 +53,15 @@ export default async function CsPage({
   }
 
   const result = await getCsTickets(workspaceUserId, filters)
+  const firstTicket = result.tickets[0]
+  const initialDraftData =
+    firstTicket?.source === 'inquiry' && access && canUseMenu(access, '/cs/inquiries')
+      ? await getInquiryDraftDetails(workspaceUserId, firstTicket.id)
+      : null
+  const initialInquiryDraft =
+    firstTicket && initialDraftData
+      ? { inquiryId: firstTicket.id, data: initialDraftData }
+      : null
 
   return (
     <CsWorkbench
@@ -57,6 +71,7 @@ export default async function CsPage({
       marketplaces={result.marketplaces}
       page={filters.page ?? 1}
       pageSize={filters.pageSize ?? 25}
+      initialInquiryDraft={initialInquiryDraft}
       filters={{
         source: filters.source ?? 'all',
         workstream: filters.workstream ?? 'all',

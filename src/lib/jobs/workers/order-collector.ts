@@ -34,6 +34,7 @@ import { SsgmallAdapter } from '@/lib/marketplace/adapters/ssgmall/adapter'
 import { PlayautoEmpAdapter } from '@/lib/marketplace/adapters/playauto-emp/adapter'
 import { HyundaiHmallAdapter } from '@/lib/marketplace/adapters/hyundai-hmall/adapter'
 import { marketplaceRegistry } from '@/lib/marketplace/registry'
+import { isEligibleForApiCollection } from '@/lib/marketplace/connection-state'
 import { normalizeMarketplaceCollectionStatus } from '@/lib/marketplace/collection-status'
 import { generateInternalNo } from '@/lib/orders/internal-no'
 import { normalizeShippingAddress } from '@/lib/orders/shipping-address'
@@ -549,17 +550,32 @@ export async function collectOrdersForConnection(params: {
   try {
     await setProgress('인증 정보 확인 중...')
 
-    // 2. Look up connection to get storeAlias
+    // 2. Look up connection to verify it is still eligible and get storeAlias
     const [connection] = await db
       .select({
         storeAlias: marketplaceConnections.storeAlias,
         lastSuccessAt: marketplaceConnections.lastSuccessAt,
+        status: marketplaceConnections.status,
+        isManual: marketplaceConnections.isManual,
+        metadata: marketplaceConnections.metadata,
       })
       .from(marketplaceConnections)
       .where(eq(marketplaceConnections.id, connectionId))
       .limit(1)
 
-    const storeAlias = connection?.storeAlias ?? 'default'
+    if (!connection || !isEligibleForApiCollection(connection)) {
+      await db
+        .update(jobLogs)
+        .set({
+          status: 'cancelled',
+          progressMessage: 'API 중지(엑셀 전용), 목록 숨김 또는 수동 채널이어서 자동 수집을 건너뛰었습니다.',
+          completedAt: new Date(),
+        })
+        .where(eq(jobLogs.id, logId))
+      return { ordersCollected: 0, claimsCollected: 0 }
+    }
+
+    const storeAlias = connection.storeAlias ?? 'default'
     const aliasTag = storeAlias === 'default' ? '' : `_${storeAlias}`
 
     // 3. Read credentials from Vault (with alias suffix if non-default store)
@@ -1064,6 +1080,14 @@ async function saveOrderWithSplitRows(params: {
 
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`)
+
+    // The partial unique index does not cover orphaned split rows.
+    const existingRows = await tx.select({ isCopy: orders.isCopy })
+      .from(orders)
+      .where(and(eq(orders.marketplaceId, order.marketplaceId), eq(orders.marketplaceOrderId, order.marketplaceOrderId)))
+    if (existingRows.length > 0 && existingRows.every((row) => row.isCopy)) {
+      return { upsertedOrder: null, splitCopyIds: [], skipped: true }
+    }
 
     const [upsertedOrder] = await upsertOrder(tx, orderForSave, connectionId, userId)
     if (!upsertedOrder) {
@@ -1840,6 +1864,7 @@ export async function upsertClaim(
         sql`coalesce(${claims.rawData}->>'source', '') NOT IN ('manual-cs', 'bot-ingest', 'naver-safe-import')`,
         sql`coalesce(${claims.rawData}->>'botIngestProtected', 'false') <> 'true'`,
         sql`coalesce(${claims.rawData}->>'naverSafeProtected', 'false') <> 'true'`,
+        sql`NOT (coalesce(${claims.rawData}, '{}'::jsonb) ? '_csWorkflow')`,
       ),
     })
     .returning({ id: claims.id })

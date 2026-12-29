@@ -440,6 +440,17 @@ export async function POST(req: NextRequest) {
   let result: Array<{ id: string; mappedAt: Date | null }>
   try {
     result = await db.transaction(async (tx) => {
+      // Recheck after acquiring the same order locks used by set splitting.
+      // Validation above is only a preview and may already be stale.
+      const lockedOrders = await tx.select({ id: orders.id, status: orders.status, rawData: orders.rawData })
+        .from(orders)
+        .where(and(eq(orders.userId, workspaceUserId), inArray(orders.id, validOrderIds)))
+        .orderBy(asc(orders.id))
+        .for('update')
+      if (lockedOrders.length !== validOrderIds.length || lockedOrders.some((order) =>
+        order.status !== 'new' || isPreMappingSetSourceParent(order.rawData) || isPreMappingSetHeld(order.rawData))) {
+        throw new Error('주문 상태가 변경되었거나 세트 분리된 원본입니다. 다시 확인해 주세요.')
+      }
       if (aliases.length > 0) {
         await tx
           .insert(mappingSources)

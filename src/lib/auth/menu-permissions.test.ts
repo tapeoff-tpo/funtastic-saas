@@ -49,6 +49,24 @@ describe('menu authorization policy', () => {
     }
     expect(canAccessApi({ superAdmin: false, allowedMenus: ['/purchasing/orders'] }, '/api/bot/ingest', 'POST')).toBe(false)
   })
+  it('restricts inquiry and claim workflow APIs to their editable menus', () => {
+    for (const [path, menu] of [['/api/cs/inquiries/id', '/cs/inquiries'], ['/api/cs/claims/id/workflow', '/orders/claims']]) {
+      expect(canAccessApi({ superAdmin: false, allowedMenus: [menu] }, path, 'POST')).toBe(true)
+      expect(canAccessApi({ superAdmin: false, allowedMenus: [menu] }, '/api/cs/collect', 'POST')).toBe(true)
+      expect(canAccessApi({ superAdmin: false, allowedMenus: [menu], readOnlyMenus: [menu] }, path, 'POST')).toBe(false)
+      expect(canAccessApi({ superAdmin: false, allowedMenus: ['/dashboard'] }, path, 'POST')).toBe(false)
+    }
+  })
+  it('allows Naver safe import only for editable import/claims/inquiries menus', () => {
+    for (const menu of ['/orders/import', '/orders/claims', '/cs/inquiries']) {
+      expect(canAccessApi({ superAdmin: false, allowedMenus: [menu] }, '/api/orders/naver-safe-import', 'POST')).toBe(true)
+      expect(
+        canAccessApi({ superAdmin: false, allowedMenus: [menu], readOnlyMenus: [menu] }, '/api/orders/naver-safe-import', 'POST'),
+      ).toBe(false)
+    }
+    expect(canAccessApi({ superAdmin: false, allowedMenus: ['/orders'] }, '/api/orders/naver-safe-import', 'POST')).toBe(false)
+    expect(canAccessApi({ superAdmin: false, allowedMenus: ['/dashboard'] }, '/api/orders/naver-safe-import', 'POST')).toBe(false)
+  })
   it('preserves existing admin business access and reserves account administration for super admins', () => {
     expect(MENU_PATHS.every((path) => canAccessPage({ superAdmin: false, allowedMenus: null }, path))).toBe(true)
     expect(canAccessPage({ superAdmin: false, allowedMenus: null }, '/admin/accounts')).toBe(false)

@@ -145,7 +145,6 @@ async function inspectOrderCandidate(
       and(
         eq(orders.marketplaceId, order.marketplaceId),
         eq(orders.marketplaceOrderId, order.marketplaceOrderId),
-        eq(orders.isCopy, false),
       ),
     )
     .limit(1)
@@ -225,7 +224,6 @@ async function insertOrderAtomically(
         and(
           eq(orders.marketplaceId, order.marketplaceId),
           eq(orders.marketplaceOrderId, order.marketplaceOrderId),
-          eq(orders.isCopy, false),
         ),
       )
       .limit(1)

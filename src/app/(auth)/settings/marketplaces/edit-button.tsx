@@ -1,12 +1,16 @@
 'use client'
 
-import { useActionState, useEffect, useState } from 'react'
+import { useActionState, useEffect, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import {
   getMarketplaceCredentials,
+  hideMarketplaceConnection,
+  pauseMarketplaceApiToExcel,
   renameRpaMarketplaceConnection,
   registerMarketplaceCredentials,
+  restoreMarketplaceConnectionVisibility,
+  resumeMarketplaceApi,
   testMarketplaceCredentials,
 } from './actions'
 import { DeleteConnectionButton } from './delete-button'
@@ -14,7 +18,7 @@ import { StatusBadge } from '@/components/marketplace/status-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import type { ConnectionStatus } from '@/lib/marketplace/types'
+import type { ConnectionDisplayStatus } from '@/lib/marketplace/connection-state'
 import type { IntegrationMethod } from '@/lib/marketplace/integration-methods'
 
 const credentialLabels: Record<string, string> = {
@@ -51,7 +55,11 @@ interface ConnectionRowProps {
   marketplaceName: string
   storeAlias: string
   displayName: string
-  status: ConnectionStatus
+  displayStatus: ConnectionDisplayStatus
+  isManual: boolean
+  isApiPausedExcel: boolean
+  isHidden: boolean
+  hasVaultSecrets: boolean
   integrationMethod: IntegrationMethod
   linkedMarketplaces?: string[]
 }
@@ -64,12 +72,21 @@ interface LoadedData {
   values: Record<string, string>
 }
 
+interface ActionFeedback {
+  type: 'success' | 'error'
+  message: string
+}
+
 export function ConnectionRow({
   connectionId,
   marketplaceName,
   storeAlias,
   displayName,
-  status,
+  displayStatus,
+  isManual,
+  isApiPausedExcel,
+  isHidden,
+  hasVaultSecrets,
   integrationMethod,
   linkedMarketplaces = [],
 }: ConnectionRowProps) {
@@ -79,6 +96,7 @@ export function ConnectionRow({
   const [data, setData] = useState<LoadedData | null>(null)
   const [reveal, setReveal] = useState<Record<string, boolean>>({})
   const [testing, setTesting] = useState(false)
+  const [feedback, setFeedback] = useState<ActionFeedback | null>(null)
   const [state, formAction, isPending] = useActionState(
     registerMarketplaceCredentials,
     null,
@@ -87,6 +105,41 @@ export function ConnectionRow({
     renameRpaMarketplaceConnection,
     null,
   )
+  const [pendingAction, setPendingAction] = useState<'pause' | 'resume' | 'hide' | 'restore' | null>(null)
+  const [isLifecyclePending, startLifecycleTransition] = useTransition()
+
+  function runLifecycleAction(
+    kind: 'pause' | 'resume' | 'hide' | 'restore',
+    action: (
+      prevState: { success?: boolean; error?: string; message?: string } | null,
+      formData: FormData,
+    ) => Promise<{ success?: boolean; error?: string; message?: string }>,
+  ) {
+    setPendingAction(kind)
+    setFeedback(null)
+    startLifecycleTransition(async () => {
+      const fd = new FormData()
+      fd.set('connection_id', connectionId)
+      try {
+        const result = await action(null, fd)
+        if (result?.success && result.message) {
+          toast.success(result.message)
+          setFeedback({ type: 'success', message: result.message })
+          router.refresh()
+        } else if (result?.error) {
+          toast.error(result.error)
+          setFeedback({ type: 'error', message: result.error })
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : '요청 처리 중 오류가 발생했습니다.'
+        toast.error(message)
+        setFeedback({ type: 'error', message })
+      } finally {
+        setPendingAction(null)
+      }
+    })
+  }
+
   async function handleToggle() {
     if (open) {
       setOpen(false)
@@ -147,13 +200,15 @@ export function ConnectionRow({
     }
   }
 
+  const anyLifecyclePending = isLifecyclePending || pendingAction !== null
+
   return (
-    <div className="px-4 py-3">
+    <div className="px-4 py-3" data-connection-id={connectionId}>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium">{marketplaceName}</span>
-            <StatusBadge status={status} />
+            <StatusBadge status={displayStatus} />
             {integrationMethod === 'hub' && (
               <span
                 className="rounded-full bg-cyan-50 px-2 py-0.5 text-xs font-medium text-cyan-700"
@@ -169,6 +224,18 @@ export function ConnectionRow({
             연결 계정명: <span className="font-medium text-foreground">{storeAlias}</span>
             {displayName !== marketplaceName ? ` · 표시 이름: ${displayName}` : ''}
           </p>
+          {isApiPausedExcel && (
+            <p className="text-xs text-slate-600">
+              {hasVaultSecrets
+                ? '기존 API 인증정보와 매출 설정이 보존된 상태로, 주문수집 화면에서 엑셀 업로드 전용으로 유지됩니다.'
+                : '주문수집 화면에서 엑셀 업로드 전용으로 유지됩니다. (보존된 API 인증정보 없음 — 재개 시 수정 필요)'}
+            </p>
+          )}
+          {isHidden && (
+            <p className="text-xs text-muted-foreground">
+              /orders/collect 목록에서 숨김 처리되었습니다. 기존 주문 연결과 인증정보는 그대로 보존됩니다.
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap gap-2">
           {(integrationMethod === 'api' || integrationMethod === 'hub') && (
@@ -192,9 +259,72 @@ export function ConnectionRow({
               {open ? '닫기' : '수정'}
             </Button>
           )}
-          <DeleteConnectionButton connectionId={connectionId} />
+          {!isManual && !isApiPausedExcel && !isHidden && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={anyLifecyclePending}
+              onClick={() => runLifecycleAction('pause', pauseMarketplaceApiToExcel)}
+            >
+              {pendingAction === 'pause' ? '전환 중...' : 'API 중지 (엑셀 전용)'}
+            </Button>
+          )}
+          {!isManual && (isApiPausedExcel || isHidden) && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={anyLifecyclePending}
+              onClick={() => runLifecycleAction('resume', resumeMarketplaceApi)}
+              title={
+                hasVaultSecrets
+                  ? '보존된 API 키와 설정으로 API 연동을 재개합니다.'
+                  : '보존된 API 인증정보(vaultSecretNames)가 없어 안내 메시지가 표시됩니다.'
+              }
+            >
+              {pendingAction === 'resume' ? '재개 중...' : 'API 재개'}
+            </Button>
+          )}
+          {!isHidden ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={anyLifecyclePending}
+              onClick={() => runLifecycleAction('hide', hideMarketplaceConnection)}
+            >
+              {pendingAction === 'hide' ? '숨기는 중...' : '목록 숨김'}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={anyLifecyclePending}
+              onClick={() => runLifecycleAction('restore', restoreMarketplaceConnectionVisibility)}
+            >
+              {pendingAction === 'restore' ? '복구 중...' : '다시 표시'}
+            </Button>
+          )}
+          <DeleteConnectionButton
+            connectionId={connectionId}
+            onResult={setFeedback}
+          />
         </div>
       </div>
+      {feedback && (
+        <p
+          role={feedback.type === 'error' ? 'alert' : 'status'}
+          className={`mt-2 rounded-md px-3 py-2 text-xs ${
+            feedback.type === 'error'
+              ? 'border border-red-200 bg-red-50 text-red-700'
+              : 'border border-slate-200 bg-slate-50 text-slate-700'
+          }`}
+        >
+          {feedback.message}
+        </p>
+      )}
       {integrationMethod === 'hub' && (
         <p className="mt-2 text-xs text-muted-foreground">
           연동몰: {linkedMarketplaces.length > 0 ? linkedMarketplaces.join(', ') : 'EMP 설정 전체'}

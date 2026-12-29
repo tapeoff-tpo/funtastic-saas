@@ -10,8 +10,6 @@ import { db } from '@/lib/db'
 import { claims, inventory, orders } from '@/lib/db/schema'
 import { completeReturnClaim, getReturnableItemsForClaim } from '@/lib/inventory/actions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { updateOrderStatus } from '@/lib/orders/actions'
-import { isValidTransition } from '@/lib/orders/types'
 
 const VALID_STATUSES = ['requested', 'processing', 'completed', 'rejected', 'withdrawn'] as const
 type ClaimStatus = (typeof VALID_STATUSES)[number]
@@ -132,40 +130,7 @@ export async function PATCH(
     )
   }
 
-  if (body.claimStatus === 'completed') {
-    const [claim] = await db
-      .select({
-        id: claims.id,
-        orderId: claims.orderId,
-        claimType: claims.claimType,
-        orderStatus: orders.status,
-      })
-      .from(claims)
-      .leftJoin(orders, and(eq(orders.id, claims.orderId), eq(orders.userId, workspaceUserId)))
-      .where(and(
-        eq(claims.id, id),
-        eq(claims.userId, workspaceUserId),
-      ))
-      .limit(1)
-
-    if (!claim) {
-      return NextResponse.json({ error: '클레임을 찾을 수 없습니다.' }, { status: 404 })
-    }
-
-    if (claim.orderId && !claim.orderStatus) {
-      return NextResponse.json({ error: '연결된 주문을 확인할 수 없습니다.' }, { status: 409 })
-    }
-
-    if (claim.orderId && claim.orderStatus && claim.claimType === 'cancel' && claim.orderStatus !== 'cancelled') {
-      if (!isValidTransition(claim.orderStatus, 'cancelled')) {
-        return NextResponse.json({ error: '이 주문은 취소로 변경할 수 없는 상태입니다.' }, { status: 400 })
-      }
-      const statusResult = await updateOrderStatus(claim.orderId, 'cancelled')
-      if (!statusResult.success) {
-        return NextResponse.json({ error: statusResult.error ?? '주문 취소 처리 실패' }, { status: 400 })
-      }
-    }
-  }
+  // 사스 클레임 상태 변경은 주문 취소나 외부 몰 처리를 수행하지 않습니다.
 
   if (body.claimStatus === 'completed' && body.returnCompletion) {
     const quantities = body.returnCompletion.quantities

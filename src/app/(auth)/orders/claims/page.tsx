@@ -1,8 +1,9 @@
-import { createClient } from '@/lib/auth/server'
+import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
 import { canEditMenu } from '@/lib/auth/menu-permissions'
 import { isManualCsRegistrationPaused } from '@/lib/cs/manual-registration-config'
 import { BotBatchIngestPanel } from '@/components/cs/bot-batch-ingest-panel'
+import { CsCollectPanel } from '@/components/cs/cs-collect-panel'
 import { ManualRegistration } from '@/components/cs/manual-registration'
 import { redirect } from 'next/navigation'
 import Link from 'next/link'
@@ -42,16 +43,17 @@ export default async function ClaimsPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>
 }) {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
+  const user = await getCurrentUser()
 
   if (!user) {
     redirect('/login')
   }
 
-  const params = await searchParams
+  const [params, workspaceUserId, access] = await Promise.all([
+    searchParams,
+    getWorkspaceUserId(user.id),
+    getUserMenuAccess(user.id, user),
+  ])
   const claimType = (asString(params.claimType) as ClaimType | '') || undefined
   const claimStatus = (asString(params.claimStatus) as ClaimStatus | 'open' | '') || undefined
   const marketplace = asString(params.marketplace).trim() || undefined
@@ -60,8 +62,6 @@ export default async function ClaimsPage({
   const rawPage = Number(asString(params.page) || '1')
   const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1
 
-  const workspaceUserId = await getWorkspaceUserId(user.id)
-  const access = await getUserMenuAccess(user.id)
   const canEditClaims = canEditMenu(access, '/orders/claims')
   const showManualRegistration = !isManualCsRegistrationPaused() && canEditClaims
 
@@ -95,6 +95,32 @@ export default async function ClaimsPage({
           전체 {total.toLocaleString('ko-KR')}건의 클레임
         </p>
       </div>
+
+      <div className="rounded border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950">
+        판매처 수집 또는 수기 접수 → 물류 확인 → 담당자 처리 → 해당 몰 처리 → 몰 결과 확인.
+        아래 상태는 사스 내부 상태이며 몰 처리 결과는 확인되지 않았습니다. 몰 처리 및 결과 자동 확인은 미구현입니다.
+      </div>
+
+      {canEditClaims && (
+        <div className="flex flex-wrap items-center gap-2">
+          <CsCollectPanel
+            buttonLabel="API 클레임 수집"
+            runningLabel="API 수집 중..."
+            scope="claims"
+            method="api"
+            lookbackDays={7}
+            compact
+          />
+          <CsCollectPanel
+            buttonLabel="RPA 클레임 수집"
+            runningLabel="RPA 수집 중..."
+            scope="claims"
+            method="rpa"
+            lookbackDays={7}
+            compact
+          />
+        </div>
+      )}
 
       {showManualRegistration && <ManualRegistration source="claim" defaultType={claimType} />}
       {canEditClaims && (

@@ -6,7 +6,25 @@ import {
   LOGIN_SESSION_MODE_COOKIE,
   LOGIN_SESSION_PROOF_COOKIE,
   hasExpiredManagedLoginSession,
+  shouldUseSecureSessionCookie,
 } from '@/lib/auth/login-session'
+import {
+  PROXY_SESSION_COOKIE,
+  buildClearedProxySessionCookie,
+} from '@/lib/auth/proxy-session-cookie'
+
+function copyResponseCookies(source: NextResponse, target: NextResponse): NextResponse {
+  for (const cookie of source.cookies.getAll()) {
+    target.cookies.set(cookie)
+  }
+  return target
+}
+
+function clearProxySnapshotCookieIfPresent(request: NextRequest, response: NextResponse) {
+  if (!request.cookies.has(PROXY_SESSION_COOKIE)) return
+  const cleared = buildClearedProxySessionCookie(shouldUseSecureSessionCookie(request.headers))
+  response.cookies.set(cleared.name, cleared.value, cleared.options)
+}
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
@@ -14,7 +32,12 @@ export async function proxy(request: NextRequest) {
     request,
   })
 
-  // Public endpoints do not need a remote auth lookup.
+  // Public & static metadata endpoints do not need an auth lookup.
+  const isPublicMetadataAsset =
+    pathname === '/manifest.webmanifest'
+    || pathname === '/favicon.ico'
+    || pathname === '/robots.txt'
+    || pathname === '/sitemap.xml'
   const isSmsBridgeDeviceEndpoint =
     pathname === '/api/sms-bridge/pair'
     || pathname === '/api/sms-bridge/messages'
@@ -37,6 +60,7 @@ export async function proxy(request: NextRequest) {
     || pathname === '/set-password'
     || pathname.startsWith('/api/debug/')
     || pathname.startsWith('/auth/callback')
+    || isPublicMetadataAsset
     || isSmsBridgeDeviceEndpoint
     || isFigmaBridgeEndpoint
     || isDetailPageAsset
@@ -54,29 +78,36 @@ export async function proxy(request: NextRequest) {
       return supabaseResponse
     }
     if (pathname === '/login') {
+      clearProxySnapshotCookieIfPresent(request, supabaseResponse)
       return supabaseResponse
     }
 
     const url = request.nextUrl.clone()
     url.pathname = '/login'
-    return NextResponse.redirect(url)
+    const redirectResponse = NextResponse.redirect(url)
+    clearProxySnapshotCookieIfPresent(request, redirectResponse)
+    return redirectResponse
   }
 
   const sessionMode = request.cookies.get(LOGIN_SESSION_MODE_COOKIE)?.value
   const sessionProof = request.cookies.get(LOGIN_SESSION_PROOF_COOKIE)?.value
   if (process.env.AUTH_PROVIDER !== 'local' && hasExpiredManagedLoginSession(sessionMode, sessionProof)) {
     if (pathname.startsWith('/api/')) {
-      return NextResponse.json(
+      const expiredApi = NextResponse.json(
         { error: '로그인 세션이 만료되었습니다. 다시 로그인해주세요.' },
         { status: 401 },
       )
+      clearProxySnapshotCookieIfPresent(request, expiredApi)
+      return expiredApi
     }
 
     if (pathname !== '/login') {
       const url = request.nextUrl.clone()
       url.pathname = '/login'
       url.searchParams.set('reason', 'session_expired')
-      return NextResponse.redirect(url)
+      const expiredRedirect = NextResponse.redirect(url)
+      clearProxySnapshotCookieIfPresent(request, expiredRedirect)
+      return expiredRedirect
     }
   }
 
@@ -88,25 +119,30 @@ export async function proxy(request: NextRequest) {
     const access = user ? await getUserMenuAccess(user.id, user) : null
     const isApi = pathname.startsWith('/api/')
     if (!access) {
-      return isApi ? NextResponse.json({ error: '로그인이 필요합니다.' }, { status: 401 })
+      const denied = isApi
+        ? NextResponse.json({ error: '로그인이 필요합니다.' }, { status: 401 })
         : NextResponse.redirect(new URL('/login', request.url))
+      return copyResponseCookies(supabaseResponse, denied)
     }
     const allowed = isApi ? canAccessApi(access, pathname, request.method) : canAccessPage(access, pathname)
     if (!allowed) {
-      if (isApi || request.method !== 'GET') {
-        return NextResponse.json({ error: '이 메뉴에 접근할 권한이 없습니다.' }, { status: 403, headers: { 'Cache-Control': 'private, no-store' } })
-      }
-      return NextResponse.redirect(new URL('/access-denied', request.url))
+      const forbidden = (isApi || request.method !== 'GET')
+        ? NextResponse.json({ error: '이 메뉴에 접근할 권한이 없습니다.' }, { status: 403, headers: { 'Cache-Control': 'private, no-store' } })
+        : NextResponse.redirect(new URL('/access-denied', request.url))
+      return copyResponseCookies(supabaseResponse, forbidden)
     }
     const next = NextResponse.next({ request: { headers: request.headers } })
-    for (const cookie of supabaseResponse.cookies.getAll()) next.cookies.set(cookie)
+    copyResponseCookies(supabaseResponse, next)
     next.headers.set('Cache-Control', 'private, no-store')
     return next
   }
 
+  // Visiting /login (e.g. after a server-side redirect when DB session was revoked)
+  // immediately drops any short-lived proxy snapshot cookie without a DB trip.
+  clearProxySnapshotCookieIfPresent(request, supabaseResponse)
   return supabaseResponse
 }
 
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|api/auth).*)'],
+  matcher: ['/((?!_next/static|_next/image|favicon\\.ico|manifest\\.webmanifest|robots\\.txt|sitemap\\.xml|api/auth).*)'],
 }

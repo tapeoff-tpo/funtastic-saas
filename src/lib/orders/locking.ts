@@ -1,10 +1,13 @@
 import { db } from '@/lib/db'
+import type { LockedComponentsSnapshot } from './locked-components'
+import { hasAnySetSplit } from './pre-mapping-set-split-meta'
 import {
   inventory,
   mappingCodes,
   mappingComponents,
   mappingSources,
   orderItems,
+  orderItemSourceIdentifiers,
   orders,
   products,
   productVariants,
@@ -35,6 +38,7 @@ type Snapshot = {
   lockedQuantity: number
   lockedMappingCodeId: string | null
   lockedMappingCode: string | null
+  lockedComponents: LockedComponentsSnapshot
 }
 
 type SkuInfo = {
@@ -184,6 +188,7 @@ export async function lockOrderItemsForOrders(
       orderId: orderItems.orderId,
       marketplaceId: orders.marketplaceId,
       marketplaceItemId: orderItems.marketplaceItemId,
+      verifiedProductId: orderItemSourceIdentifiers.marketplaceProductId,
       productName: orderItems.productName,
       optionText: orderItems.optionText,
       quantity: orderItems.quantity,
@@ -198,14 +203,20 @@ export async function lockOrderItemsForOrders(
     })
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .leftJoin(orderItemSourceIdentifiers, and(
+      eq(orderItemSourceIdentifiers.orderItemId, orderItems.id),
+      eq(orderItemSourceIdentifiers.userId, orders.userId),
+      eq(orderItemSourceIdentifiers.marketplaceId, orders.marketplaceId),
+      eq(orderItemSourceIdentifiers.productName, orderItems.productName),
+      sql`${orderItemSourceIdentifiers.optionText} IS NOT DISTINCT FROM ${orderItems.optionText}`,
+      sql`EXISTS (SELECT 1 FROM mapping_sources ms WHERE ms.user_id = ${orders.userId} AND ms.marketplace_id = ${orders.marketplaceId} AND ms.marketplace_product_id = ${orderItemSourceIdentifiers.marketplaceProductId} AND ms.marketplace_option_id = ${orderItemSourceIdentifiers.marketplaceOptionId} AND ms.mapping_code_id = ${orderItemSourceIdentifiers.mappingCodeId})`,
+      sql`EXISTS (SELECT 1 FROM mapping_codes mc WHERE mc.id = ${orderItemSourceIdentifiers.mappingCodeId} AND mc.user_id = ${orders.userId} AND mc.is_active = true)`,
+      sql`(SELECT count(*) FROM mapping_components c WHERE c.user_id = ${orders.userId} AND c.mapping_code_id = ${orderItemSourceIdentifiers.mappingCodeId}) = 1`,
+      sql`EXISTS (SELECT 1 FROM mapping_components c WHERE c.user_id = ${orders.userId} AND c.mapping_code_id = ${orderItemSourceIdentifiers.mappingCodeId} AND c.sku = ${orderItemSourceIdentifiers.componentSku} AND c.quantity = 1)`,
+    ))
     .where(and(eq(orders.userId, userId), inArray(orderItems.orderId, uniqueOrderIds)))
 
-  const unlockedItems = itemRows.filter((item) =>
-    !item.lockedAt
-    || (!item.lockedSku && !item.lockedMappingCodeId)
-    || !item.lockedProductName
-    || !item.lockedQuantity,
-  )
+  const unlockedItems = itemRows.filter((item) => !item.lockedAt)
   if (unlockedItems.length === 0) return 0
 
   const [sourceRows, componentRows, historicalAliasResult] = await Promise.all([
@@ -271,6 +282,7 @@ export async function lockOrderItemsForOrders(
   const componentSkus = componentRows.map((component) => component.sku)
   const candidateSkus = unlockedItems.flatMap((item) => [
     item.marketplaceItemId ?? '',
+    item.verifiedProductId ?? '',
     item.sku ?? '',
     ...getRawMappingCandidateIdsForItem(item.rawData, item.marketplaceItemId),
   ])
@@ -294,7 +306,7 @@ export async function lockOrderItemsForOrders(
 
   const buildSnapshot = (item: typeof unlockedItems[number]): Snapshot | null => {
     const candidateIds = Array.from(new Set(
-      [item.marketplaceItemId, item.sku, ...getRawMappingCandidateIdsForItem(item.rawData, item.marketplaceItemId)]
+      [item.marketplaceItemId, item.sku, item.verifiedProductId, ...getRawMappingCandidateIdsForItem(item.rawData, item.marketplaceItemId)]
         .map((id) => id?.trim())
         .filter((id): id is string => Boolean(id))
         .filter((id) => !isIgnoredMappingCandidate(item.marketplaceId, id)),
@@ -320,6 +332,12 @@ export async function lockOrderItemsForOrders(
         lockedQuantity: components.reduce((sum, component) => sum + component.quantity * orderQuantity, 0),
         lockedMappingCodeId: mappingCodeId,
         lockedMappingCode: mappingCodeById.get(mappingCodeId) ?? null,
+        lockedComponents: { version: 1, components: components.map((component) => ({
+          sku: component.sku,
+          quantity: component.quantity * orderQuantity,
+          productName: component.productName ?? component.sku,
+          optionName: component.optionName,
+        })) },
       }
     }
 
@@ -334,6 +352,11 @@ export async function lockOrderItemsForOrders(
       lockedQuantity: orderQuantity,
       lockedMappingCodeId: null,
       lockedMappingCode: null,
+      lockedComponents: { version: 1, components: [{
+        sku: directSku, quantity: orderQuantity,
+        productName: skuInfo?.productName ?? item.productName,
+        optionName: skuInfo?.optionName ?? item.optionText,
+      }] },
     }
   }
 
@@ -374,27 +397,22 @@ export async function unlockOrderItemsForOrders(
   const uniqueOrderIds = Array.from(new Set(orderIds.filter(Boolean)))
   if (uniqueOrderIds.length === 0) return { unlocked: 0 }
 
-  const ownedOrders = await db
-    .select({ id: orders.id })
-    .from(orders)
-    .where(and(eq(orders.userId, userId), inArray(orders.id, uniqueOrderIds)))
-  const ownedOrderIds = ownedOrders.map((order) => order.id)
-  if (ownedOrderIds.length === 0) return { unlocked: 0 }
-
-  const result = await db
-    .update(orderItems)
-    .set({
-      lockedSku: null,
-      lockedProductName: null,
-      lockedOptionName: null,
-      lockedQuantity: null,
-      lockedMappingCodeId: null,
-      lockedMappingCode: null,
-      lockedAt: null,
-      lockedByUserId: null,
-    })
-    .where(inArray(orderItems.orderId, ownedOrderIds))
-    .returning({ id: orderItems.id })
+  const result = await db.transaction(async (tx) => {
+    const ownedOrders = await tx.select({ id: orders.id, status: orders.status, rawData: orders.rawData })
+      .from(orders).where(and(eq(orders.userId, userId), inArray(orders.id, uniqueOrderIds)))
+      .orderBy(orders.id).for('update')
+    if (ownedOrders.some((order) => hasAnySetSplit(order.rawData) || order.status !== 'new')) return null
+    const ownedOrderIds = ownedOrders.map((order) => order.id)
+    if (!ownedOrderIds.length) return []
+    const updated = await tx.update(orderItems).set({
+      lockedSku: null, lockedProductName: null, lockedOptionName: null, lockedQuantity: null,
+      lockedMappingCodeId: null, lockedMappingCode: null, lockedComponents: null, lockedAt: null, lockedByUserId: null,
+    }).where(inArray(orderItems.orderId, ownedOrderIds)).returning({ id: orderItems.id })
+    await tx.update(orders).set({ mappedAt: null, mappedByUserId: null, updatedAt: new Date() })
+      .where(and(eq(orders.userId, userId), inArray(orders.id, ownedOrderIds)))
+    return updated
+  })
+  if (!result) return { unlocked: 0, error: '세트 분리 주문이나 신규 상태가 아닌 주문은 잠금 해제할 수 없습니다.' }
 
   return { unlocked: result.length }
 }

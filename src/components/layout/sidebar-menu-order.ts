@@ -23,8 +23,9 @@ export function canMoveSidebarItemAcrossSections(section: Pick<OrderableNavSecti
 }
 
 export function readSidebarMenuOrder(): SidebarMenuOrder | null {
+  if (typeof window === 'undefined') return null
   try {
-    const raw = localStorage.getItem(SIDEBAR_MENU_ORDER_KEY)
+    const raw = window.localStorage.getItem(SIDEBAR_MENU_ORDER_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<SidebarMenuOrder>
     if (
@@ -38,6 +39,19 @@ export function readSidebarMenuOrder(): SidebarMenuOrder | null {
     return { version: parsed.version, sections: parsed.sections, items: parsed.items }
   } catch {
     return null
+  }
+}
+
+export function syncSidebarMenuOrderCache(order: SidebarMenuOrder | null): void {
+  if (typeof window === 'undefined') return
+  try {
+    if (order) {
+      window.localStorage.setItem(SIDEBAR_MENU_ORDER_KEY, JSON.stringify(order))
+    } else {
+      window.localStorage.removeItem(SIDEBAR_MENU_ORDER_KEY)
+    }
+  } catch {
+    // Ignore storage quota/privacy mode errors; SSR props remain authoritative.
   }
 }
 

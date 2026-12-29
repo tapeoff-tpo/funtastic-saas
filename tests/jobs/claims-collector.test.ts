@@ -1,166 +1,61 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import type { Job } from 'bullmq'
-import type { OrderCollectionJobData } from '@/lib/jobs/queues'
-import type { NormalizedClaim } from '@/lib/marketplace/types'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-// Mock db module — supports both .values().returning() and .values().onConflictDoUpdate().returning()
-function createValuesChain() {
-  const returning = vi.fn().mockResolvedValue([{ id: 'order-uuid-1' }])
-  const onConflictDoUpdate = vi.fn().mockReturnValue({ returning })
-  const values = vi.fn().mockReturnValue({ onConflictDoUpdate, returning })
-  return { values, onConflictDoUpdate, returning }
-}
-
-const mockInsert = vi.fn().mockImplementation(() => createValuesChain())
-
-const mockDelete = vi.fn().mockReturnValue({
-  where: vi.fn().mockResolvedValue(undefined),
-})
-
-const mockSelectFrom = vi.fn().mockReturnValue({
-  where: vi.fn().mockResolvedValue([{ id: 'order-uuid-1' }]),
-})
-
+const m = vi.hoisted(() => ({
+  adapter: { getClaimsOrders: vi.fn(), getInquiries: vi.fn() },
+  upsertClaim: vi.fn(),
+  upsertInquiries: vi.fn(),
+  set: vi.fn(),
+  update: vi.fn(),
+}))
 vi.mock('@/lib/db', () => ({
   db: {
-    insert: (...args: unknown[]) => mockInsert(...args),
-    delete: (...args: unknown[]) => mockDelete(...args),
-    select: vi.fn().mockReturnValue({
-      from: (...args: unknown[]) => mockSelectFrom(...args),
-    }),
+    update: m.update,
+    insert: () => ({ values: () => ({ onConflictDoUpdate: async () => undefined }) }),
+    select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ storeAlias: 'default' }] }) }) }),
   },
 }))
+vi.mock('@/lib/db/schema', () => ({ jobLogs: { id: 'id' }, marketplaceConnections: { id: 'id', storeAlias: 'alias' } }))
+vi.mock('@/lib/auth/admin', () => ({ readCredential: async () => 'credential' }))
+vi.mock('@/lib/marketplace/registry', () => ({ marketplaceRegistry: { get: () => ({ config: { requiredCredentials: [] } }) } }))
+vi.mock('@/lib/jobs/workers/order-collector', () => ({ createAdapter: () => m.adapter, upsertClaim: m.upsertClaim }))
+vi.mock('@/lib/orders/inquiry-queries', () => ({ upsertInquiries: m.upsertInquiries }))
 
-vi.mock('@/lib/db/schema', () => ({
-  orders: {
-    id: 'id',
-    marketplaceId: 'marketplace_id',
-    marketplaceOrderId: 'marketplace_order_id',
-  },
-  orderItems: { orderId: 'order_id' },
-  claims: {
-    marketplaceId: 'marketplace_id',
-    marketplaceClaimId: 'marketplace_claim_id',
-  },
-  jobLogs: { id: 'id' },
-}))
+import { collectCsForConnection } from '@/lib/jobs/workers/cs-collector'
+import { MarketplaceApiError } from '@/lib/marketplace/errors'
 
-vi.mock('@/lib/supabase/admin', () => ({
-  readCredential: vi.fn().mockResolvedValue('mock-credential-value'),
-}))
+const job = { marketplaceId: 'coupang', connectionId: 'connection', userId: 'workspace', jobLogId: 'job' }
 
-// Shared mock adapter
-const mockGetOrders = vi.fn().mockResolvedValue([])
-const mockGetClaimsOrders = vi.fn().mockResolvedValue([])
+beforeEach(() => {
+  vi.clearAllMocks()
+  m.update.mockReturnValue({ set: m.set })
+  m.set.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) })
+  m.adapter.getClaimsOrders.mockResolvedValue([])
+  m.adapter.getInquiries.mockResolvedValue([])
+  m.upsertClaim.mockResolvedValue(true)
+  m.upsertInquiries.mockResolvedValue({ inserted: 0, updated: 0 })
+})
 
-vi.mock('@/lib/marketplace/registry', () => ({
-  marketplaceRegistry: {
-    get: vi.fn().mockReturnValue({
-      config: {
-        id: 'coupang',
-        name: '쿠팡',
-        authType: 'hmac',
-        rateLimitPerSecond: 100,
-        requiredCredentials: ['access_key', 'secret_key', 'vendor_id'],
-      },
-      getOrders: (...args: unknown[]) => mockGetOrders(...args),
-      getClaimsOrders: (...args: unknown[]) => mockGetClaimsOrders(...args),
-    }),
-    has: vi.fn().mockReturnValue(true),
-  },
-}))
-
-const sampleClaim: NormalizedClaim = {
-  marketplaceClaimId: 'CLM-2024-001',
-  marketplaceId: 'coupang',
-  marketplaceOrderId: 'CP-2024-001',
-  claimType: 'return',
-  claimStatus: 'requested',
-  reason: '상품 불량',
-  requestedAt: new Date('2024-01-16T10:00:00Z'),
-  rawData: { original: 'coupang-claim-raw' },
-}
-
-function createMockJob(
-  data: OrderCollectionJobData
-): Job<OrderCollectionJobData> {
-  return {
-    data,
-    id: 'test-job-1',
-    name: 'collect-coupang',
-    updateProgress: vi.fn(),
-    log: vi.fn(),
-  } as unknown as Job<OrderCollectionJobData>
-}
-
-describe('claims collection in processOrderCollection', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    mockInsert.mockImplementation(() => createValuesChain())
-    mockGetOrders.mockResolvedValue([])
-    mockGetClaimsOrders.mockResolvedValue([])
-    mockSelectFrom.mockReturnValue({
-      where: vi.fn().mockResolvedValue([{ id: 'order-uuid-1' }]),
-    })
+describe('dedicated CS collection', () => {
+  it('collects claims independently of inquiries', async () => {
+    const claim = { marketplaceClaimId: 'claim' }
+    m.adapter.getClaimsOrders.mockResolvedValue([claim])
+    await collectCsForConnection({ ...job, scope: 'claims' })
+    expect(m.upsertClaim).toHaveBeenCalledWith(claim, 'workspace')
+    expect(m.adapter.getInquiries).not.toHaveBeenCalled()
+    expect(m.set).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed', claimsCollected: 1 }))
   })
 
-  it('should UPSERT claims with correct fields', async () => {
-    mockGetClaimsOrders.mockResolvedValue([sampleClaim])
-
-    const { processOrderCollection } = await import(
-      '@/lib/jobs/workers/order-collector'
-    )
-
-    const job = createMockJob({
-      marketplaceId: 'coupang',
-      connectionId: 'conn-1',
-      userId: 'user-1',
-    })
-
-    const result = await processOrderCollection(job)
-
-    expect(result.claimsCollected).toBe(1)
-    expect(mockGetClaimsOrders).toHaveBeenCalled()
+  it('collects inquiries independently of claims', async () => {
+    await collectCsForConnection({ ...job, scope: 'inquiries' })
+    expect(m.adapter.getClaimsOrders).not.toHaveBeenCalled()
+    expect(m.upsertInquiries).toHaveBeenCalledWith('workspace', 'coupang', [])
   })
 
-  it('should look up orderId from marketplace order ID for claims', async () => {
-    mockGetClaimsOrders.mockResolvedValue([sampleClaim])
-
-    const { processOrderCollection } = await import(
-      '@/lib/jobs/workers/order-collector'
+  it('reports unsupported claims as failed rather than successful zero', async () => {
+    m.adapter.getClaimsOrders.mockRejectedValue(new MarketplaceApiError('coupang', 501, 'unsupported'))
+    await collectCsForConnection({ ...job, scope: 'claims' })
+    expect(m.set).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'failed', errorMessage: expect.stringContaining('지원되지 않습니다') }),
     )
-
-    const job = createMockJob({
-      marketplaceId: 'coupang',
-      connectionId: 'conn-1',
-      userId: 'user-1',
-    })
-
-    await processOrderCollection(job)
-
-    // db.select().from() should have been called to look up the order
-    expect(mockSelectFrom).toHaveBeenCalled()
-  })
-
-  it('should skip claims when order lookup fails', async () => {
-    mockSelectFrom.mockReturnValue({
-      where: vi.fn().mockResolvedValue([]),
-    })
-    mockGetClaimsOrders.mockResolvedValue([sampleClaim])
-
-    const { processOrderCollection } = await import(
-      '@/lib/jobs/workers/order-collector'
-    )
-
-    const job = createMockJob({
-      marketplaceId: 'coupang',
-      connectionId: 'conn-1',
-      userId: 'user-1',
-    })
-
-    const result = await processOrderCollection(job)
-
-    // Claim should be skipped (no matching order found)
-    expect(result.claimsCollected).toBe(0)
   })
 })

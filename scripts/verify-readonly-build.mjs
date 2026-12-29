@@ -107,6 +107,17 @@ try {
         actual.required !== expected.required ||
         actual.def !== expected.def
       ) {
+        if (expected.tbl === 'quote_clients' && expected.name === 'client_group') {
+          // The build connection may be a protected Preview secret. Report only
+          // schema metadata, never the URL, row values, or arbitrary SQL literals.
+          const safeDefault = (value) => value === null ? null
+            : /^''::(?:text|character varying)$/.test(value) ? value : 'other expression'
+          console.error('quote_clients.client_group schema:', JSON.stringify(actual ? {
+            type: actual.type,
+            nullable: !actual.required,
+            default: safeDefault(actual.def),
+          } : { missing: true }))
+        }
         throw new Error(`column definition differs: ${expected.tbl}.${expected.name}`)
       }
     }

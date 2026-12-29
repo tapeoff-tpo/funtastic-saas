@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation'
 import { useState } from 'react'
 import { Upload } from 'lucide-react'
 
-export function ChannelSalesActions() {
+export function ChannelSalesActions({ defaultChannel = 'bulk', fixedChannel = false }: { defaultChannel?: 'bulk' | 'rocket'; fixedChannel?: boolean } = {}) {
   const router = useRouter()
   const [uploading, setUploading] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
@@ -42,11 +42,11 @@ export function ChannelSalesActions() {
           <span className="text-xs font-medium text-muted-foreground">매출 구분</span>
           <select
             name="channel"
-            defaultValue="bulk"
+            defaultValue={defaultChannel}
             className="h-9 w-full rounded-md border bg-background px-3 text-sm"
           >
-            <option value="bulk">대량</option>
-            <option value="rocket">로켓배송</option>
+            {(!fixedChannel || defaultChannel === 'bulk') && <option value="bulk">대량</option>}
+            {(!fixedChannel || defaultChannel === 'rocket') && <option value="rocket">로켓배송</option>}
           </select>
         </label>
         <label className="min-w-0 space-y-1">

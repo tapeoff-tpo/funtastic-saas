@@ -5,6 +5,7 @@ import { marketplaceConnections, jobLogs } from '@/lib/db/schema'
 import { eq, and, inArray } from 'drizzle-orm'
 import { getMarketplaceScrapeQueue, queueManualCollection } from '@/lib/jobs/queues'
 import { getIntegrationMethod } from '@/lib/marketplace/integration-methods'
+import { isEligibleForApiCollection } from '@/lib/marketplace/connection-state'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { createCollectionJobLogsWithLock } from '@/lib/jobs/collection-lock'
 import { isRegisteredScraperMarketplace } from '@/scrapers/supported'
@@ -95,7 +96,17 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  const plannedJobs = connections.map((conn) => {
+  const eligibleConnections = connections.filter((conn) => isEligibleForApiCollection(conn))
+  if (eligibleConnections.length === 0) {
+    return NextResponse.json(
+      {
+        error: '수집 가능한 활성 연동이 없습니다. API 중지(엑셀 전용), 목록 숨김, 또는 엑셀 수동 채널은 자동 수집 대상이 아닙니다.',
+      },
+      { status: 400 },
+    )
+  }
+
+  const plannedJobs = eligibleConnections.map((conn) => {
     const integrationMethod = getIntegrationMethod(conn.marketplaceId, {
       isManual: conn.isManual,
       authType: conn.authType,

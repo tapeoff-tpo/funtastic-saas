@@ -7,6 +7,7 @@ import {
   mappingComponents,
   mappingSources,
   orderItems,
+  orderItemSourceIdentifiers,
   orders,
   products,
   productVariants,
@@ -1387,6 +1388,7 @@ export async function safeRematchOrders(
       marketplaceOrderId: orders.marketplaceOrderId,
       itemId: orderItems.id,
       marketplaceItemId: orderItems.marketplaceItemId,
+      verifiedProductId: orderItemSourceIdentifiers.marketplaceProductId,
       sku: orderItems.sku,
       productName: orderItems.productName,
       optionText: orderItems.optionText,
@@ -1394,6 +1396,17 @@ export async function safeRematchOrders(
     })
     .from(orders)
     .innerJoin(orderItems, eq(orderItems.orderId, orders.id))
+    .leftJoin(orderItemSourceIdentifiers, and(
+      eq(orderItemSourceIdentifiers.orderItemId, orderItems.id),
+      eq(orderItemSourceIdentifiers.userId, orders.userId),
+      eq(orderItemSourceIdentifiers.marketplaceId, orders.marketplaceId),
+      eq(orderItemSourceIdentifiers.productName, orderItems.productName),
+      sql`${orderItemSourceIdentifiers.optionText} IS NOT DISTINCT FROM ${orderItems.optionText}`,
+      sql`EXISTS (SELECT 1 FROM mapping_sources ms WHERE ms.user_id = ${orders.userId} AND ms.marketplace_id = ${orders.marketplaceId} AND ms.marketplace_product_id = ${orderItemSourceIdentifiers.marketplaceProductId} AND ms.marketplace_option_id = ${orderItemSourceIdentifiers.marketplaceOptionId} AND ms.mapping_code_id = ${orderItemSourceIdentifiers.mappingCodeId})`,
+      sql`EXISTS (SELECT 1 FROM mapping_codes mc WHERE mc.id = ${orderItemSourceIdentifiers.mappingCodeId} AND mc.user_id = ${orders.userId} AND mc.is_active = true)`,
+      sql`(SELECT count(*) FROM mapping_components c WHERE c.user_id = ${orders.userId} AND c.mapping_code_id = ${orderItemSourceIdentifiers.mappingCodeId}) = 1`,
+      sql`EXISTS (SELECT 1 FROM mapping_components c WHERE c.user_id = ${orders.userId} AND c.mapping_code_id = ${orderItemSourceIdentifiers.mappingCodeId} AND c.sku = ${orderItemSourceIdentifiers.componentSku} AND c.quantity = 1)`,
+    ))
     .where(and(
       eq(orders.userId, userId),
       eq(orders.status, 'new'),
@@ -1490,7 +1503,7 @@ export async function safeRematchOrders(
 
     for (const item of items) {
       const candidateIds = Array.from(new Set(
-        [item.marketplaceItemId, item.sku, ...getRawMappingCandidateIdsForItem(item.rawData, item.marketplaceItemId)]
+        [item.marketplaceItemId, item.sku, item.verifiedProductId, ...getRawMappingCandidateIdsForItem(item.rawData, item.marketplaceItemId)]
           .map((id) => id?.trim())
           .filter((id): id is string => Boolean(id))
           .filter((id) => !isIgnoredMappingCandidate(item.marketplaceId, id)),
@@ -1537,6 +1550,12 @@ export async function safeRematchOrders(
   if (validOrderIds.length > 0) {
     try {
       matchedOrders = await db.transaction(async (tx) => {
+        const current = await tx.select({ id: orders.id, status: orders.status, rawData: orders.rawData })
+          .from(orders).where(and(eq(orders.userId, userId), inArray(orders.id, validOrderIds)))
+          .orderBy(orders.id).for('update')
+        if (current.length !== validOrderIds.length || current.some((order) => order.status !== 'new' || isPreMappingSetSourceParent(order.rawData) || isPreMappingSetHeld(order.rawData))) {
+          throw new Error('주문 상태가 변경되었거나 세트 분리된 원본입니다. 다시 확인해 주세요.')
+        }
         await lockOrderItemsForOrders(tx, userId, validOrderIds, actorUserId)
 
         const unresolvedItems = await tx

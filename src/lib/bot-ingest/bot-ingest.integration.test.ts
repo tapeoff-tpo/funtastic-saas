@@ -135,6 +135,7 @@ beforeAll(async () => {
       locked_quantity integer,
       locked_mapping_code_id uuid,
       locked_mapping_code varchar(100),
+      locked_components jsonb,
       locked_at timestamptz,
       locked_by_user_id uuid
     );
@@ -276,6 +277,21 @@ describe('bot ingest API authentication & authorization', () => {
 })
 
 describe('bot ingest non-destructive idempotency, conflict checks, and collector guards', () => {
+  it('skips an existing copy-only order for dry run and concurrent commits', async () => {
+    process.env.BOT_INGEST_API_TOKEN = 'bot-token-copy'
+    await pg.query(`INSERT INTO orders (internal_no, user_id, marketplace_id, marketplace_order_id, status, buyer_name, recipient_name, ordered_at, total_amount, is_copy)
+      VALUES ('COPY0001', $1, 'ably', 'COPY-ONLY', 'new', 'source', 'source', now(), '10', true)`, [WORKSPACE_USER_ID])
+    const body = { marketplaceId: 'ably', orders: [{ marketplaceOrderId: 'COPY-ONLY', orderedAt: '2026-12-01T00:00:00Z', buyerName: 'buyer', items: [{ productName: 'item', quantity: 1, unitPrice: 10 }] }] }
+    const headers = { authorization: 'Bearer bot-token-copy' }
+    const dry = await botPost(makeReq({ ...body, dryRun: true }, headers))
+    expect((await dry.json()).summary.skippedDuplicate).toBe(1)
+    const responses = await Promise.all([botPost(makeReq(body, headers)), botPost(makeReq(body, headers))])
+    for (const response of responses) expect((await response.json()).summary.skippedDuplicate).toBe(1)
+    const rows = await pg.query(`SELECT is_copy FROM orders WHERE marketplace_order_id = 'COPY-ONLY'`)
+    expect(rows.rows).toEqual([{ is_copy: true }])
+    await pg.query(`DELETE FROM orders WHERE marketplace_order_id = 'COPY-ONLY'`)
+  })
+
   it('supports dryRun with 0 DB writes, preserves existing orders/inventory, and creates no copy orders', async () => {
     process.env.BOT_INGEST_API_TOKEN = 'bot-token-1'
 

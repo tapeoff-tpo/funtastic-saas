@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { and, eq, inArray, type SQL } from 'drizzle-orm'
 import { createClient } from '@/lib/auth/server'
+import { assertMenuEdit } from '@/lib/auth/menu-access'
 import { db } from '@/lib/db'
 import { marketplaceConnections } from '@/lib/db/schema'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getIntegrationMethod } from '@/lib/marketplace/integration-methods'
+import { isEligibleForAutoSchedule } from '@/lib/marketplace/connection-state'
 import { resolveCsCollectionMethod } from '@/lib/marketplace/cs-capabilities'
 import { createCollectionJobLogsWithLock } from '@/lib/jobs/collection-lock'
 import { collectCsForConnection } from '@/lib/jobs/workers/cs-collector'
@@ -37,10 +39,18 @@ export async function POST(request: NextRequest) {
     : 7
   const scope = body.scope === 'claims' || body.scope === 'inquiries' ? body.scope : 'all'
   const method = body.method === 'api' || body.method === 'rpa' ? body.method : 'all'
+  try {
+    if (scope === 'claims' || scope === 'all') await assertMenuEdit('/orders/claims')
+    if (scope === 'inquiries' || scope === 'all') await assertMenuEdit('/cs/inquiries')
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '이 메뉴의 수정 권한이 없습니다.'
+    return NextResponse.json({ error: message }, { status: 403 })
+  }
 
   const conditions: SQL[] = [
     eq(marketplaceConnections.userId, workspaceUserId),
     eq(marketplaceConnections.status, 'connected'),
+    eq(marketplaceConnections.isManual, false),
   ]
   if (requestedIds.length > 0) {
     conditions.push(inArray(marketplaceConnections.id, requestedIds))
@@ -52,6 +62,7 @@ export async function POST(request: NextRequest) {
     .where(and(...conditions))
 
   const targets = connections
+    .filter((conn) => isEligibleForAutoSchedule(conn))
     .map((conn) => {
       const orderIntegrationMethod = getIntegrationMethod(conn.marketplaceId, {
         isManual: conn.isManual,

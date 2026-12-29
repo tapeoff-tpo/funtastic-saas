@@ -19,7 +19,13 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import type { CsTicketStats, CsTicketSource, CsWorkstream } from '@/lib/cs/queries'
+import { InquiryDraft } from '@/components/cs/inquiry-draft'
+import type { CsTicketStats, CsTicketSource, CsWorkstream, InquiryDraftDetails } from '@/lib/cs/queries'
+
+export interface InitialInquiryDraftBootstrap {
+  inquiryId: string
+  data: InquiryDraftDetails
+}
 
 export interface SerializableCsTicket {
   id: string
@@ -60,6 +66,7 @@ interface CsWorkbenchProps {
   title?: string
   showBarcodeLookup?: boolean
   showInspectionTools?: boolean
+  initialInquiryDraft?: InitialInquiryDraftBootstrap | null
   filters: {
     source: string
     workstream: string
@@ -146,6 +153,8 @@ function formatDateTime(value: string) {
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Seoul',
   }).format(new Date(value))
 }
 
@@ -165,6 +174,12 @@ function statusClass(status: string) {
 }
 
 function buildReplyDraft(ticket: SerializableCsTicket, inspection: string, note: string) {
+  if (ticket.source === 'inquiry') {
+    return [
+      '안녕하세요. 문의해 주셔서 감사합니다.',
+      '[답변 내용을 작성해 주세요. 상품·주문·배송 정보와 과거 답변의 최신 여부 확인 필요]',
+    ].join('\n')
+  }
   const lines = [
     `[${ticket.marketplaceName}] ${ticket.typeLabel} 건 확인드립니다.`,
     ticket.marketplaceOrderId ? `주문번호: ${ticket.marketplaceOrderId}` : null,
@@ -238,12 +253,15 @@ export function CsWorkbench({
   title = '상품검수 / CS 작업함',
   showBarcodeLookup = true,
   showInspectionTools = true,
+  initialInquiryDraft = null,
   filters,
 }: CsWorkbenchProps) {
   const router = useRouter()
   const [selected, setSelected] = useState<SerializableCsTicket | null>(tickets[0] ?? null)
+  const [invalidatedBootstrap, setInvalidatedBootstrap] = useState<InitialInquiryDraftBootstrap | null>(null)
   const [inspection, setInspection] = useState(INSPECTION_OPTIONS[0])
   const [note, setNote] = useState('')
+  const [draftDirty, setDraftDirty] = useState(false)
   const [attachments, setAttachments] = useState<CompressedAttachment[]>([])
   const [message, setMessage] = useState<string | null>(null)
   const [trackingNumber, setTrackingNumber] = useState('')
@@ -528,7 +546,14 @@ export function CsWorkbench({
               {tickets.map((ticket) => (
                 <tr
                   key={`${ticket.source}-${ticket.id}`}
-                  onClick={() => setSelected(ticket)}
+                  onClick={() => {
+                    if (draftDirty && !window.confirm('저장하지 않은 초안이 있습니다. 다른 문의로 이동하시겠습니까?')) return
+                    if (activeSelected?.id !== ticket.id || activeSelected.source !== ticket.source) {
+                      if (initialInquiryDraft) setInvalidatedBootstrap(initialInquiryDraft)
+                    }
+                    setDraftDirty(false)
+                    setSelected(ticket)
+                  }}
                   className={`cursor-pointer hover:bg-gray-50 ${
                     activeSelected?.id === ticket.id && activeSelected.source === ticket.source ? 'bg-blue-50/70' : ''
                   }`}
@@ -544,8 +569,8 @@ export function CsWorkbench({
                     <div className="truncate text-xs text-gray-400">{ticket.marketplaceId}</div>
                   </td>
                   <td className="px-3 py-3 align-top">
-                    <div className="text-gray-900">{formatDateTime(ticket.requestedAt)}</div>
-                    <div className="text-xs text-gray-500">{elapsedLabel(ticket.requestedAt)}</div>
+                    <div className="text-gray-900" suppressHydrationWarning>{formatDateTime(ticket.requestedAt)}</div>
+                    <div className="text-xs text-gray-500" suppressHydrationWarning>{elapsedLabel(ticket.requestedAt)}</div>
                   </td>
                   <td className="px-3 py-3 align-top">
                     <div className="truncate font-mono text-xs text-gray-900">{ticket.marketplaceOrderId ?? '-'}</div>
@@ -611,13 +636,18 @@ export function CsWorkbench({
                         {activeSelected.statusLabel}
                       </span>
                     </div>
-                    <div className="mt-1 text-xs text-gray-500">
+                    <div className="mt-1 text-xs text-gray-500" suppressHydrationWarning>
                       {activeSelected.marketplaceName} · {formatDateTime(activeSelected.requestedAt)}
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => setSelected(null)}
+                    onClick={() => {
+                      if (draftDirty && !window.confirm('저장하지 않은 초안이 있습니다. 상세를 닫으시겠습니까?')) return
+                      if (initialInquiryDraft) setInvalidatedBootstrap(initialInquiryDraft)
+                      setDraftDirty(false)
+                      setSelected(null)
+                    }}
                     className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
                     aria-label="상세 닫기"
                   >
@@ -708,31 +738,50 @@ export function CsWorkbench({
                 </section>
                 )}
 
-                <section className="space-y-2">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-gray-950">
-                    <Send className="h-4 w-4" />
-                    마켓 회신 준비
-                  </div>
-                  <textarea
-                    value={replyDraft}
-                    readOnly
-                    rows={7}
-                    className="w-full resize-none rounded border bg-gray-50 px-2 py-2 text-sm text-gray-700"
+                {activeSelected.source === 'inquiry' ? (
+                  <InquiryDraft
+                    key={activeSelected.id}
+                    id={activeSelected.id}
+                    initialData={
+                      initialInquiryDraft &&
+                      invalidatedBootstrap !== initialInquiryDraft &&
+                      initialInquiryDraft.inquiryId === activeSelected.id
+                        ? initialInquiryDraft.data
+                        : null
+                    }
+                    initialInquiryId={initialInquiryDraft?.inquiryId}
+                    onDirtyChange={setDraftDirty}
                   />
-                  <div className="flex gap-2">
-                    <Button type="button" variant="outline" size="sm" onClick={copyReplyDraft}>
-                      <Clipboard className="h-3.5 w-3.5" />
-                      문구 복사
-                    </Button>
-                    {showInspectionTools && (
-                      <Button type="button" size="sm" onClick={saveInspection} disabled={isPending}>
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        검수 저장
-                      </Button>
+                ) : (
+                  <section className="space-y-2">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-gray-950">
+                      <Send className="h-4 w-4" />
+                      클레임 몰 처리 참고 문구
+                    </div>
+                    {activeSelected.source === 'claim' && (
+                      <p className="text-xs text-amber-800">복사는 몰 처리나 결과 확인이 아닙니다. 각 몰에서 직접 확인하세요.</p>
                     )}
-                  </div>
-                  {message && <p className="text-xs text-gray-600">{message}</p>}
-                </section>
+                    <textarea
+                      value={replyDraft}
+                      readOnly
+                      rows={7}
+                      className="w-full resize-none rounded border bg-gray-50 px-2 py-2 text-sm text-gray-700"
+                    />
+                    <div className="flex gap-2">
+                      <Button type="button" variant="outline" size="sm" onClick={copyReplyDraft}>
+                        <Clipboard className="h-3.5 w-3.5" />
+                        문구 복사
+                      </Button>
+                      {showInspectionTools && (
+                        <Button type="button" size="sm" onClick={saveInspection} disabled={isPending}>
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          검수 저장
+                        </Button>
+                      )}
+                    </div>
+                    {message && <p className="text-xs text-gray-600">{message}</p>}
+                  </section>
+                )}
               </div>
             </>
           ) : (

@@ -16,7 +16,7 @@ import { eq, sql } from 'drizzle-orm'
 import { DataTable } from './data-table'
 import { OrderFilters } from './filters'
 import { OrderTabs } from './order-tabs'
-import { getProfile, getWorkspaceUserId } from '@/lib/admin-accounts/queries'
+import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import type { OrderRow } from './columns'
 import type { OrderFilters as OrderFiltersParams, OrderStatus } from '@/lib/orders/types'
@@ -48,6 +48,8 @@ const searchParamsCache = createSearchParamsCache({
   scanResult: parseAsString,
   archive: parseAsString,
   held: parseAsBoolean,
+  // 사은품 포함 주문 필터
+  hasGift: parseAsBoolean,
   // Phase 8 — 취소 탭 통합 필터 (status='cancelled' OR claimType='cancel')
   cancel: parseAsBoolean,
   // 전체 탭 명시 키 — 사이드바 진입 직후(탭 미선택) 쿼리 스킵을 위한 sentinel
@@ -130,10 +132,7 @@ export default async function OrdersPage({
   if (!user) redirect('/login')
 
   const params = await searchParamsCache.parse(searchParams)
-  const [workspaceUserId, profile] = await Promise.all([
-    getWorkspaceUserId(user.id),
-    getProfile(user.id),
-  ])
+  const workspaceUserId = await getWorkspaceUserId(user.id)
   const hasDateFilter = Boolean(params.dateFrom || params.dateTo || params.datePreset === 'all')
   const selectedStatuses = parseStatusFilter(params.status)
   const singleStatus = selectedStatuses.length === 1 ? selectedStatuses[0] : undefined
@@ -143,6 +142,7 @@ export default async function OrdersPage({
   const multipleMarketplaces = selectedMarketplaces.length > 1 ? selectedMarketplaces : undefined
   const connectionsPromise = db
     .select({
+      id: marketplaceConnections.id,
       marketplaceId: marketplaceConnections.marketplaceId,
       displayName: marketplaceConnections.displayName,
       isManual: marketplaceConnections.isManual,
@@ -173,6 +173,7 @@ export default async function OrdersPage({
   const shouldRunQuery = tabSelected && (
     hasDateFilter
     || Boolean(params.held)
+    || Boolean(params.hasGift)
     || Boolean(params.status || params.tab === 'mapping-done' || params.claimType || params.cancel || params.search?.trim() || params.marketplace)
   )
 
@@ -208,10 +209,11 @@ export default async function OrdersPage({
         isHeld: params.held ?? undefined,
         excludeHeld: shouldExcludeHeld,
         cancelTab: params.cancel ?? undefined,
+        hasGift: params.hasGift ? true : undefined,
         excludeClaimLikeOrders: isGeneralStatusTab,
         includeMappingDetails: needsMappingDetails,
         includeStock: needsStockDetails,
-      })
+      }, connectionsPromise)
     : { orders: [] as Awaited<ReturnType<typeof getOrders>>['orders'], total: 0 }
   const [connections, businessSettings, { orders: orderList, total }] = await Promise.all([
     connectionsPromise,
@@ -274,6 +276,8 @@ export default async function OrdersPage({
     items: o.items.map((item) => ({
       id: item.id,
       marketplaceItemId: item.marketplaceItemId,
+      mappingProductId: (item as { mappingProductId?: string | null }).mappingProductId ?? null,
+      mappingOptionId: (item as { mappingOptionId?: string | null }).mappingOptionId ?? null,
       productName: item.productName,
       displayName: (item as { displayName?: string | null }).displayName ?? null,
       displayOptionName: (item as { displayOptionName?: string | null }).displayOptionName ?? null,
@@ -281,6 +285,7 @@ export default async function OrdersPage({
       optionText: item.optionText,
       quantity: item.quantity,
       sku: item.sku ?? null,
+      fulfillmentCode: (item as { fulfillmentCode?: string | null }).fulfillmentCode ?? null,
       shippingCost: (item as { shippingCost?: string | null }).shippingCost ?? null,
       availableStock: (item as { availableStock?: number | null }).availableStock ?? null,
     })),
@@ -317,10 +322,17 @@ export default async function OrdersPage({
           pageSize={params.pageSize}
           showMappingAction={isNewTab || isMappingDoneTab}
           showAllMappingsAction={isNewTab}
-          showConfirmMappedAction={isMappingDoneTab}
+          showConfirmMappedAction={false}
+          showInventoryMappingAction={isNewTab}
+          showMappingManagementLink={isNewTab}
+          hidePostMappingActions={isNewTab}
+          showSplitSetsAction={isMappingDoneTab}
+          showLogisticsMessageAction={!isMappingDoneTab}
+          allowSelectedExport={!isMappingDoneTab}
+          templateRegistrationInDropdown={isMappingDoneTab}
           showMappingColumn={isNewTab || isMappingDoneTab || isConfirmedTab}
           showScanColumn={isScanFilterTab}
-          canUnlockOrderSnapshots={profile?.role === 'super_admin'}
+          canUnlockOrderSnapshots={user.authorization?.access.superAdmin === true}
         />
       ) : (
         <div className="rounded border bg-muted/30 px-6 py-12 text-center text-sm text-muted-foreground">

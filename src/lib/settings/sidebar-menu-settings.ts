@@ -1,3 +1,4 @@
+import { cache } from 'react'
 import { eq, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { sidebarMenuSettings } from '@/lib/db/schema'
@@ -29,14 +30,14 @@ export function parseSidebarMenuOrder(value: unknown): SidebarMenuOrder {
   }
 }
 
-export async function getSidebarMenuOrder(userId: string): Promise<SidebarMenuOrder | null> {
+export const getSidebarMenuOrder = cache(async (userId: string): Promise<SidebarMenuOrder | null> => {
   const [row] = await db
     .select({ menuOrder: sidebarMenuSettings.menuOrder })
     .from(sidebarMenuSettings)
     .where(eq(sidebarMenuSettings.userId, userId))
     .limit(1)
   return isSidebarMenuOrder(row?.menuOrder) ? row.menuOrder : null
-}
+})
 
 export async function saveSidebarMenuOrderForUser(userId: string, order: SidebarMenuOrder) {
   await db

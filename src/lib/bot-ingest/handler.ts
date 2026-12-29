@@ -36,7 +36,7 @@ export async function handleBotIngestGet(req: NextRequest) {
       },
       dryRunModes: ['body.dryRun=true', 'query ?dryRun=true'],
       duplicateKeys: {
-        order: '(marketplaceId, marketplaceOrderId) WHERE is_copy = false',
+        order: '(marketplaceId, marketplaceOrderId), including split copies',
         claim: '(marketplaceId, marketplaceClaimId)',
         inquiry: '(workspaceUserId, marketplaceId, marketplaceInquiryId)',
       },

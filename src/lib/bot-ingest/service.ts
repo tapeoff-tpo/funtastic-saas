@@ -8,6 +8,7 @@ import {
   orders,
 } from '@/lib/db/schema'
 import { generateInternalNo } from '@/lib/orders/internal-no'
+import { lockAndFindMarketplaceOrder } from '@/lib/orders/collection-identity'
 import {
   normalizeBotIngestEntries,
   type BotEntityType,
@@ -209,24 +210,12 @@ async function insertOrderAtomically(
   order: NormalizedBotOrder,
   connectionId: string | null,
 ): Promise<BotIngestItemReport[]> {
-  const lockKey = ['orders', order.marketplaceId, order.marketplaceOrderId].join(':')
   const itemIds = order.items
     .map((item) => item.marketplaceItemId)
     .filter((id): id is string => Boolean(id))
 
   const outcome = await db.transaction(async (tx) => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`)
-
-    const existingOrders = await tx
-      .select({ id: orders.id, userId: orders.userId })
-      .from(orders)
-      .where(
-        and(
-          eq(orders.marketplaceId, order.marketplaceId),
-          eq(orders.marketplaceOrderId, order.marketplaceOrderId),
-        ),
-      )
-      .limit(1)
+    const existingOrders = await lockAndFindMarketplaceOrder(tx, order.marketplaceId, order.marketplaceOrderId)
 
     if (existingOrders.length > 0) {
       const existing = existingOrders[0]

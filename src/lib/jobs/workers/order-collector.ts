@@ -1,3 +1,4 @@
+import { lockAndFindMarketplaceOrder } from '@/lib/orders/collection-identity'
 import type { Job } from 'bullmq'
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import type { OrderCollectionJobData } from '../queues'
@@ -1075,16 +1076,8 @@ async function saveOrderWithSplitRows(params: {
     userId,
     marketplaceId,
   } = params
-  // Global lock key shared with non-destructive bot/safe ingestors.
-  const lockKey = ['orders', order.marketplaceId, order.marketplaceOrderId].join(':')
-
   return db.transaction(async (tx) => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`)
-
-    // The partial unique index does not cover orphaned split rows.
-    const existingRows = await tx.select({ isCopy: orders.isCopy })
-      .from(orders)
-      .where(and(eq(orders.marketplaceId, order.marketplaceId), eq(orders.marketplaceOrderId, order.marketplaceOrderId)))
+    const existingRows = await lockAndFindMarketplaceOrder(tx, order.marketplaceId, order.marketplaceOrderId)
     if (existingRows.length > 0 && existingRows.every((row) => row.isCopy)) {
       return { upsertedOrder: null, splitCopyIds: [], skipped: true }
     }

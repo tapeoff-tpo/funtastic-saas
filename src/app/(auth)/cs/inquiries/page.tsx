@@ -12,6 +12,7 @@ import { canEditMenu } from '@/lib/auth/menu-permissions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { isManualCsRegistrationPaused } from '@/lib/cs/manual-registration-config'
 import { getInquiryWorkbenchData } from '@/lib/cs/inquiry-workbench-queries'
+import { normalizeInquiryPageSize } from '@/lib/cs/inquiry-reply'
 import type { CsFilters, CsTicket } from '@/lib/cs/queries'
 import { CsWorkbench, type SerializableCsTicket } from '../cs-workbench'
 
@@ -47,6 +48,7 @@ export default async function CsInquiriesPage({
   const params = await searchParams
   const rawPage = Number(asString(params.page) ?? '1')
   const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1
+  const pageSize = normalizeInquiryPageSize(asString(params.pageSize))
   const workstream = (asString(params.workstream) as CsFilters['workstream']) || 'all'
   const marketplace = asString(params.marketplace) ?? ''
   const search = asString(params.search) ?? ''
@@ -59,7 +61,7 @@ export default async function CsInquiriesPage({
     search,
     sort: asString(params.sort) === 'latest' ? 'latest' : 'open_first',
     page,
-    pageSize: 25,
+    pageSize,
   })
 
   const firstTicket = result.tickets[0]
@@ -67,8 +69,8 @@ export default async function CsInquiriesPage({
   const initialInquiryDraft = firstTicket && initialDraftData ? { inquiryId: firstTicket.id, data: initialDraftData } : null
 
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         <CsCollectPanel
           buttonLabel="API 문의 수집"
           runningLabel="API 수집 중..."
@@ -85,21 +87,22 @@ export default async function CsInquiriesPage({
           lookbackDays={7}
           compact
         />
+        {showManualRegistration && <ManualRegistration source="inquiry" compact />}
+        {canEditInquiries && (
+          <BotBatchIngestPanel
+            defaultEntityType="inquiry"
+            title="문의 JSON / CSV 일괄 안전 등록"
+            compact
+          />
+        )}
       </div>
-      {showManualRegistration && <ManualRegistration source="inquiry" />}
-      {canEditInquiries && (
-        <BotBatchIngestPanel
-          defaultEntityType="inquiry"
-          title="문의 JSON / CSV 일괄 안전 등록"
-        />
-      )}
       <CsWorkbench
         tickets={result.tickets.map(serializeTicket)}
         stats={result.stats}
         total={result.total}
         marketplaces={result.marketplaces}
         page={page}
-        pageSize={25}
+        pageSize={pageSize}
         basePath="/cs/inquiries"
         fixedSource="inquiry"
         title="문의"

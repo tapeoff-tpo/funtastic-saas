@@ -44,10 +44,12 @@ export function BotBatchIngestPanel({
   defaultEntityType = 'auto',
   defaultOpen = false,
   title = 'JSON / CSV 일괄 안전 등록',
+  compact = false,
 }: {
   defaultEntityType?: EntityOption
   defaultOpen?: boolean
   title?: string
+  compact?: boolean
 }) {
   const router = useRouter()
   const [open, setOpen] = useState(defaultOpen)
@@ -160,7 +162,13 @@ export function BotBatchIngestPanel({
   }
 
   return (
-    <div className="rounded-lg border bg-white p-3 text-sm">
+    <div
+      className={
+        compact
+          ? `${open ? 'w-full p-3' : 'px-2.5 py-1'} rounded border bg-white text-xs`
+          : 'rounded-lg border bg-white p-3 text-sm'
+      }
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
@@ -169,9 +177,11 @@ export function BotBatchIngestPanel({
         >
           {open ? `${title} 닫기` : title}
         </button>
-        <span className="text-xs text-gray-500">
-          기존 주문/재고 비파괴 · 원본 ID 중복 자동 스킵 · Dry-Run 사전 검증 지원
-        </span>
+        {(!compact || open) && (
+          <span className="text-xs text-gray-500">
+            기존 주문/재고 비파괴 · 원본 ID 중복 자동 스킵 · Dry-Run 사전 검증 지원
+          </span>
+        )}
       </div>
 
       {open && (

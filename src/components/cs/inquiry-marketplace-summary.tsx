@@ -1,15 +1,17 @@
 'use client'
 
-import type { MouseEvent } from 'react'
+import { useMemo, useState, type MouseEvent } from 'react'
 import Link from 'next/link'
-import { RotateCcw } from 'lucide-react'
+import { ChevronDown, ChevronUp, RotateCcw } from 'lucide-react'
 import {
+  DEFAULT_INQUIRY_PAGE_SIZE,
   INQUIRY_SUMMARY_BUCKETS,
   type InquiryReplyStatusFilterValue,
   type InquirySummaryBucketKey,
 } from '@/lib/cs/inquiry-reply'
 import type {
   InquiryMarketplaceSummary as InquiryMarketplaceSummaryData,
+  InquiryMarketplaceSummaryRow,
   InquirySummaryCounts,
 } from '@/lib/cs/inquiry-workbench-queries'
 
@@ -20,8 +22,17 @@ interface InquiryMarketplaceSummaryProps {
   selectedReplyStatus: InquiryReplyStatusFilterValue
   search: string
   workstream: string
+  sort?: string
+  pageSize?: number
   hasActiveFilters: boolean
   onBeforeNavigate?: (event: MouseEvent<HTMLAnchorElement>) => void
+}
+
+const SHORT_BUCKET_LABELS: Record<InquirySummaryBucketKey, string> = {
+  unanswered: '미답',
+  queued_processing: '대기',
+  completed: '완료',
+  failed_held: '보류',
 }
 
 function bucketTone(key: InquirySummaryBucketKey, count: number, active: boolean): string {
@@ -96,6 +107,10 @@ function isBucketActive(
   return false
 }
 
+function hasPendingWork(counts: InquirySummaryCounts): boolean {
+  return counts.unanswered > 0 || counts.failed_held > 0 || counts.queued_processing > 0
+}
+
 export function InquiryMarketplaceSummary({
   summary,
   basePath = '/cs/inquiries',
@@ -103,17 +118,147 @@ export function InquiryMarketplaceSummary({
   selectedReplyStatus,
   search,
   workstream,
+  sort,
+  pageSize,
   hasActiveFilters,
   onBeforeNavigate,
 }: InquiryMarketplaceSummaryProps) {
+  const [collapsed, setCollapsed] = useState(false)
+  const [showQuietMalls, setShowQuietMalls] = useState(false)
+
   const buildCellHref = (marketplace: string, replyStatus: string) => {
     const sp = new URLSearchParams()
     if (workstream && workstream !== 'all') sp.set('workstream', workstream)
     if (marketplace) sp.set('marketplace', marketplace)
     if (replyStatus) sp.set('replyStatus', replyStatus)
+    if (sort && sort !== 'open_first') sp.set('sort', sort)
     if (search.trim()) sp.set('search', search.trim())
+    if (pageSize && pageSize !== DEFAULT_INQUIRY_PAGE_SIZE) sp.set('pageSize', String(pageSize))
     sp.set('page', '1')
     return `${basePath}?${sp.toString()}`
+  }
+
+  const { priorityRows, quietRows } = useMemo(() => {
+    const priority: InquiryMarketplaceSummaryRow[] = []
+    const quiet: InquiryMarketplaceSummaryRow[] = []
+
+    for (const row of summary.rows) {
+      if (hasPendingWork(row.counts) || row.marketplaceId === selectedMarketplace) {
+        priority.push(row)
+      } else {
+        quiet.push(row)
+      }
+    }
+
+    priority.sort((a, b) => {
+      const urgentDiff =
+        (b.counts.unanswered + b.counts.failed_held) - (a.counts.unanswered + a.counts.failed_held)
+      if (urgentDiff !== 0) return urgentDiff
+      const queueDiff = b.counts.queued_processing - a.counts.queued_processing
+      if (queueDiff !== 0) return queueDiff
+      const totalDiff = b.counts.total - a.counts.total
+      if (totalDiff !== 0) return totalDiff
+      return a.marketplaceName.localeCompare(b.marketplaceName, 'ko-KR')
+    })
+
+    quiet.sort((a, b) => {
+      const totalDiff = b.counts.total - a.counts.total
+      if (totalDiff !== 0) return totalDiff
+      return a.marketplaceName.localeCompare(b.marketplaceName, 'ko-KR')
+    })
+
+    return { priorityRows: priority, quietRows: quiet }
+  }, [summary.rows, selectedMarketplace])
+
+  const allQuietMode = priorityRows.length === 0 && quietRows.length > 0
+  const visibleRows = allQuietMode
+    ? quietRows
+    : showQuietMalls
+      ? [...priorityRows, ...quietRows]
+      : priorityRows
+  const hasFoldableQuietRows = !allQuietMode && quietRows.length > 0
+
+  const renderMarketplaceCard = (row: InquiryMarketplaceSummaryRow) => {
+    const mallAllActive =
+      selectedMarketplace === row.marketplaceId && !selectedReplyStatus
+    const mallSelected = selectedMarketplace === row.marketplaceId
+    const isActionable = hasPendingWork(row.counts)
+
+    return (
+      <div
+        key={row.marketplaceId}
+        className={`rounded border px-2 py-1.5 transition ${
+          mallSelected
+            ? 'border-gray-900 bg-slate-50/80 ring-1 ring-gray-900/15'
+            : isActionable
+              ? 'border-gray-200 bg-white hover:border-gray-300'
+              : 'border-gray-200/80 bg-gray-50/60 hover:border-gray-300'
+        }`}
+      >
+        <div className="mb-1 flex items-center justify-between gap-1">
+          <Link
+            href={buildCellHref(row.marketplaceId, '')}
+            onClick={onBeforeNavigate}
+            aria-current={mallAllActive ? 'true' : undefined}
+            aria-label={`${row.marketplaceName} 전체 ${row.counts.total}건`}
+            title={`${row.marketplaceName} (${row.marketplaceId}) 전체 ${row.counts.total.toLocaleString('ko-KR')}건`}
+            className={`flex min-w-0 flex-1 items-center justify-between gap-1 rounded px-1 py-0.5 text-xs transition ${
+              mallAllActive
+                ? 'bg-gray-900 font-semibold text-white'
+                : 'font-semibold text-gray-900 hover:bg-gray-100'
+            }`}
+          >
+            <span className="truncate">{row.marketplaceName}</span>
+            <span
+              className={`shrink-0 text-[11px] tabular-nums ${
+                mallAllActive ? 'text-gray-200' : 'text-gray-500'
+              }`}
+            >
+              {row.counts.total.toLocaleString('ko-KR')}
+            </span>
+          </Link>
+        </div>
+
+        <div className="grid grid-cols-4 gap-1">
+          {INQUIRY_SUMMARY_BUCKETS.map((bucket) => {
+            const count = row.counts[bucket.key]
+            const active = isBucketActive(
+              selectedMarketplace,
+              selectedReplyStatus,
+              row.marketplaceId,
+              bucket.key,
+            )
+            const subHint = bucketSubHint(bucket.key, row.counts)
+            return (
+              <Link
+                key={bucket.key}
+                href={buildCellHref(row.marketplaceId, bucket.key)}
+                onClick={onBeforeNavigate}
+                aria-label={`${row.marketplaceName} ${bucket.label} ${count}건`}
+                aria-current={active ? 'true' : undefined}
+                title={
+                  subHint
+                    ? `${row.marketplaceName} · ${bucket.label} (${subHint})`
+                    : `${row.marketplaceName} · ${bucket.label}`
+                }
+                className={`flex flex-col items-center justify-center rounded px-1 py-0.5 leading-tight transition ${bucketTone(
+                  bucket.key,
+                  count,
+                  active,
+                )}`}
+              >
+                <span className="text-[10px] leading-none opacity-80">
+                  {SHORT_BUCKET_LABELS[bucket.key]}
+                </span>
+                <span className="mt-0.5 text-[11px] font-semibold leading-none tabular-nums">
+                  {count.toLocaleString('ko-KR')}
+                </span>
+              </Link>
+            )
+          })}
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -121,177 +266,27 @@ export function InquiryMarketplaceSummary({
       aria-label="쇼핑몰별 문의 건수 요약"
       className="rounded-md border border-gray-200 bg-white"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-3 py-2">
-        <h2 className="text-xs font-semibold text-gray-800">쇼핑몰별 문의 현황</h2>
-        <Link
-          href={basePath}
-          onClick={onBeforeNavigate}
-          className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium ring-1 transition ${
-            hasActiveFilters
-              ? 'bg-gray-900 text-white ring-gray-900 hover:bg-gray-800'
-              : 'bg-gray-50 text-gray-500 ring-gray-200 hover:bg-gray-100 hover:text-gray-800'
-          }`}
-        >
-          <RotateCcw className="h-3 w-3" />
-          전체 초기화
-        </Link>
-      </div>
+      {/* Top Single-Line Summary Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <h2 className="whitespace-nowrap text-xs font-semibold text-gray-800">
+            쇼핑몰별 문의 현황
+          </h2>
+          <Link
+            href={buildCellHref('', '')}
+            onClick={onBeforeNavigate}
+            aria-label={`전체 합계 ${summary.totals.total}건`}
+            aria-current={!selectedMarketplace && !selectedReplyStatus ? 'true' : undefined}
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-semibold tabular-nums transition ${
+              !selectedMarketplace && !selectedReplyStatus
+                ? 'bg-gray-900 text-white ring-1 ring-gray-900'
+                : 'bg-slate-100 text-gray-900 ring-1 ring-slate-200 hover:bg-slate-200/80'
+            }`}
+          >
+            전체 {summary.totals.total.toLocaleString('ko-KR')}건
+          </Link>
 
-      {/* Desktop / Tablet Matrix Table */}
-      <div className="hidden overflow-x-auto md:block">
-        <table className="min-w-full border-collapse text-xs">
-          <thead>
-            <tr className="border-b border-gray-100 bg-gray-50/80 text-gray-600">
-              <th className="px-3 py-1.5 text-left font-medium">쇼핑몰</th>
-              {INQUIRY_SUMMARY_BUCKETS.map((bucket) => (
-                <th key={bucket.key} className="px-2 py-1.5 text-center font-medium">
-                  {bucket.label}
-                </th>
-              ))}
-              <th className="px-3 py-1.5 text-right font-medium">합계</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-100">
-            {/* Total Row */}
-            <tr className="bg-slate-50/70 font-medium">
-              <td className="px-3 py-1.5">
-                <Link
-                  href={buildCellHref('', '')}
-                  onClick={onBeforeNavigate}
-                  aria-current={!selectedMarketplace && !selectedReplyStatus ? 'true' : undefined}
-                  className={`inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 ${
-                    !selectedMarketplace && !selectedReplyStatus
-                      ? 'bg-gray-900 text-white'
-                      : 'text-gray-900 hover:bg-gray-200/70'
-                  }`}
-                >
-                  전체 합계
-                </Link>
-              </td>
-              {INQUIRY_SUMMARY_BUCKETS.map((bucket) => {
-                const count = summary.totals[bucket.key]
-                const active = isBucketActive(
-                  selectedMarketplace,
-                  selectedReplyStatus,
-                  '',
-                  bucket.key,
-                )
-                const subHint = bucketSubHint(bucket.key, summary.totals)
-                return (
-                  <td key={bucket.key} className="px-2 py-1.5 text-center">
-                    <Link
-                      href={buildCellHref('', bucket.key)}
-                      onClick={onBeforeNavigate}
-                      aria-label={`전체 합계 ${bucket.label} ${count}건`}
-                      aria-current={active ? 'true' : undefined}
-                      title={subHint ?? `전체 합계 · ${bucket.label}`}
-                      className={`inline-flex min-w-[3.5rem] flex-col items-center justify-center rounded px-2 py-0.5 transition ${bucketTone(
-                        bucket.key,
-                        count,
-                        active,
-                      )}`}
-                    >
-                      <span>{count.toLocaleString('ko-KR')}</span>
-                      {subHint && (
-                        <span className="text-[10px] opacity-80">{subHint}</span>
-                      )}
-                    </Link>
-                  </td>
-                )
-              })}
-              <td className="px-3 py-1.5 text-right font-semibold text-gray-900">
-                <Link
-                  href={buildCellHref('', '')}
-                  onClick={onBeforeNavigate}
-                  className="rounded px-1.5 py-0.5 hover:bg-gray-200/70"
-                >
-                  {summary.totals.total.toLocaleString('ko-KR')}
-                </Link>
-              </td>
-            </tr>
-
-            {/* Per-Marketplace Rows */}
-            {summary.rows.map((row) => {
-              const mallAllActive =
-                selectedMarketplace === row.marketplaceId && !selectedReplyStatus
-              return (
-                <tr key={row.marketplaceId} className="hover:bg-gray-50/60">
-                  <td className="px-3 py-1.5">
-                    <Link
-                      href={buildCellHref(row.marketplaceId, '')}
-                      onClick={onBeforeNavigate}
-                      aria-current={mallAllActive ? 'true' : undefined}
-                      className={`inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 ${
-                        mallAllActive
-                          ? 'bg-gray-900 font-semibold text-white'
-                          : 'font-medium text-gray-800 hover:bg-gray-100'
-                      }`}
-                    >
-                      <span>{row.marketplaceName}</span>
-                      <span
-                        className={`text-[10px] ${
-                          mallAllActive ? 'text-gray-300' : 'text-gray-400'
-                        }`}
-                      >
-                        {row.marketplaceId}
-                      </span>
-                    </Link>
-                  </td>
-                  {INQUIRY_SUMMARY_BUCKETS.map((bucket) => {
-                    const count = row.counts[bucket.key]
-                    const active = isBucketActive(
-                      selectedMarketplace,
-                      selectedReplyStatus,
-                      row.marketplaceId,
-                      bucket.key,
-                    )
-                    const subHint = bucketSubHint(bucket.key, row.counts)
-                    return (
-                      <td key={bucket.key} className="px-2 py-1.5 text-center">
-                        <Link
-                          href={buildCellHref(row.marketplaceId, bucket.key)}
-                          onClick={onBeforeNavigate}
-                          aria-label={`${row.marketplaceName} ${bucket.label} ${count}건`}
-                          aria-current={active ? 'true' : undefined}
-                          title={subHint ?? `${row.marketplaceName} · ${bucket.label}`}
-                          className={`inline-flex min-w-[3.5rem] flex-col items-center justify-center rounded px-2 py-0.5 transition ${bucketTone(
-                            bucket.key,
-                            count,
-                            active,
-                          )}`}
-                        >
-                          <span>{count.toLocaleString('ko-KR')}</span>
-                          {subHint && (
-                            <span className="text-[10px] opacity-80">{subHint}</span>
-                          )}
-                        </Link>
-                      </td>
-                    )
-                  })}
-                  <td className="px-3 py-1.5 text-right font-medium text-gray-700">
-                    <Link
-                      href={buildCellHref(row.marketplaceId, '')}
-                      onClick={onBeforeNavigate}
-                      className="rounded px-1.5 py-0.5 hover:bg-gray-100"
-                    >
-                      {row.counts.total.toLocaleString('ko-KR')}
-                    </Link>
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Mobile Collapsible Cards */}
-      <div className="space-y-2 p-2.5 md:hidden">
-        <div className="rounded border border-gray-200 bg-slate-50 p-2.5">
-          <div className="mb-2 flex items-center justify-between text-xs font-semibold text-gray-900">
-            <span>전체 합계</span>
-            <span>{summary.totals.total.toLocaleString('ko-KR')}건</span>
-          </div>
-          <div className="grid grid-cols-4 gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             {INQUIRY_SUMMARY_BUCKETS.map((bucket) => {
               const count = summary.totals[bucket.key]
               const active = isBucketActive(
@@ -300,73 +295,114 @@ export function InquiryMarketplaceSummary({
                 '',
                 bucket.key,
               )
+              const subHint = bucketSubHint(bucket.key, summary.totals)
               return (
                 <Link
                   key={bucket.key}
                   href={buildCellHref('', bucket.key)}
                   onClick={onBeforeNavigate}
+                  aria-label={`전체 합계 ${bucket.label} ${count}건`}
                   aria-current={active ? 'true' : undefined}
-                  className={`flex flex-col items-center rounded px-1.5 py-1 text-center text-[11px] ${bucketTone(
+                  title={subHint ? `${bucket.label} (${subHint})` : `전체 합계 · ${bucket.label}`}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium tabular-nums transition ${bucketTone(
                     bucket.key,
                     count,
                     active,
                   )}`}
                 >
-                  <span className="truncate text-[10px]">{bucket.label}</span>
+                  <span>{bucket.label}</span>
                   <span className="font-semibold">{count.toLocaleString('ko-KR')}</span>
+                  {bucket.key === 'unanswered' && summary.totals.drafted > 0 && (
+                    <span className="hidden text-[10px] opacity-80 xl:inline">
+                      (초안 {summary.totals.drafted})
+                    </span>
+                  )}
                 </Link>
               )
             })}
           </div>
         </div>
 
-        {summary.rows.map((row) => (
-          <details
-            key={row.marketplaceId}
-            open={selectedMarketplace === row.marketplaceId}
-            className="rounded border border-gray-200 bg-white"
+        <div className="flex items-center gap-1.5">
+          <Link
+            href={basePath}
+            onClick={onBeforeNavigate}
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ring-1 transition ${
+              hasActiveFilters
+                ? 'bg-gray-900 text-white ring-gray-900 hover:bg-gray-800'
+                : 'bg-gray-50 text-gray-500 ring-gray-200 hover:bg-gray-100 hover:text-gray-800'
+            }`}
           >
-            <summary className="flex cursor-pointer items-center justify-between px-3 py-2 text-xs font-medium text-gray-900">
-              <span>
-                {row.marketplaceName}{' '}
-                <span className="text-[11px] text-gray-400">({row.marketplaceId})</span>
-              </span>
-              <span className="rounded bg-gray-100 px-2 py-0.5 text-[11px] text-gray-700">
-                {row.counts.total.toLocaleString('ko-KR')}건
-              </span>
-            </summary>
-            <div className="border-t border-gray-100 px-2.5 py-2">
-              <div className="grid grid-cols-4 gap-1">
-                {INQUIRY_SUMMARY_BUCKETS.map((bucket) => {
-                  const count = row.counts[bucket.key]
-                  const active = isBucketActive(
-                    selectedMarketplace,
-                    selectedReplyStatus,
-                    row.marketplaceId,
-                    bucket.key,
-                  )
-                  return (
-                    <Link
-                      key={bucket.key}
-                      href={buildCellHref(row.marketplaceId, bucket.key)}
-                      onClick={onBeforeNavigate}
-                      aria-current={active ? 'true' : undefined}
-                      className={`flex flex-col items-center rounded px-1.5 py-1 text-center text-[11px] ${bucketTone(
-                        bucket.key,
-                        count,
-                        active,
-                      )}`}
-                    >
-                      <span className="truncate text-[10px]">{bucket.label}</span>
-                      <span className="font-semibold">{count.toLocaleString('ko-KR')}</span>
-                    </Link>
-                  )
-                })}
-              </div>
-            </div>
-          </details>
-        ))}
+            <RotateCcw className="h-3 w-3" />
+            전체 초기화
+          </Link>
+          {summary.rows.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setCollapsed((prev) => !prev)}
+              aria-expanded={!collapsed}
+              aria-controls="inquiry-marketplace-grid"
+              className="inline-flex items-center gap-1 rounded bg-white px-2 py-0.5 text-[11px] font-medium text-gray-700 ring-1 ring-gray-200 transition hover:bg-gray-50"
+            >
+              {collapsed ? (
+                <>
+                  <span>쇼핑몰별 현황 펼치기 ({summary.rows.length})</span>
+                  <ChevronDown className="h-3 w-3" />
+                </>
+              ) : (
+                <>
+                  <span>쇼핑몰별 현황 접기</span>
+                  <ChevronUp className="h-3 w-3" />
+                </>
+              )}
+            </button>
+          )}
+        </div>
       </div>
+
+      {/* Compact Responsive Multi-Column Marketplace Grid */}
+      {!collapsed && summary.rows.length > 0 && (
+        <div
+          id="inquiry-marketplace-grid"
+          className="max-h-44 overflow-y-auto border-t border-gray-100 bg-slate-50/40 px-2.5 py-2"
+        >
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
+            {visibleRows.map(renderMarketplaceCard)}
+          </div>
+
+          {hasFoldableQuietRows && (
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-1.5">
+              <button
+                type="button"
+                onClick={() => setShowQuietMalls((prev) => !prev)}
+                aria-expanded={showQuietMalls}
+                className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-gray-600 ring-1 ring-gray-200 bg-white transition hover:bg-gray-50 hover:text-gray-900"
+              >
+                {showQuietMalls ? (
+                  <>
+                    <ChevronUp className="h-3 w-3" />
+                    <span>완료 몰 {quietRows.length}개 접기</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="h-3 w-3" />
+                    <span>완료 몰 {quietRows.length}개 더보기</span>
+                  </>
+                )}
+              </button>
+              {!showQuietMalls && (
+                <span className="truncate text-[11px] text-gray-400">
+                  {quietRows
+                    .slice(0, 6)
+                    .map((row) => `${row.marketplaceName}(${row.counts.total})`)
+                    .join(' · ')}
+                  {quietRows.length > 6 ? ` 외 ${quietRows.length - 6}개` : ''}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </section>
   )
 }

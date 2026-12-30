@@ -44,13 +44,15 @@ vi.mock('../cs-workbench', () => ({
   CsWorkbench: ({
     title,
     replyStatus,
+    pageSize,
     initialInquiryDraft,
   }: {
     title: string
     replyStatus?: string
+    pageSize?: number
     initialInquiryDraft?: { inquiryId: string } | null
   }) => (
-    <div data-testid="cs-workbench">
+    <div data-testid="cs-workbench" data-page-size={String(pageSize ?? '')}>
       {title}:{replyStatus ?? ''}:{initialInquiryDraft?.inquiryId ?? 'none'}
     </div>
   ),
@@ -190,5 +192,67 @@ describe('/cs/inquiries page top cleanup & preserved panels', () => {
     expect(screen.getByText('manual-registration-panel')).toBeInTheDocument()
     expect(screen.getByText('문의 JSON / CSV 일괄 안전 등록')).toBeInTheDocument()
     expect(screen.getByTestId('cs-workbench')).toHaveTextContent('문의:unanswered:inq-1')
+    expect(screen.getByTestId('cs-workbench')).toHaveAttribute('data-page-size', '15')
+    expect(mocks.getInquiryWorkbenchData).toHaveBeenCalledWith(
+      '00000000-0000-4000-8000-000000000001',
+      expect.objectContaining({ pageSize: 15 }),
+    )
+  })
+
+  it('passes valid pageSize (25 or 50) from searchParams and falls back to 15 on invalid values', async () => {
+    mocks.getCurrentUser.mockResolvedValue({
+      id: '00000000-0000-4000-8000-000000000010',
+      mustChangePassword: false,
+    })
+    mocks.getWorkspaceUserId.mockResolvedValue('00000000-0000-4000-8000-000000000001')
+    mocks.getUserMenuAccess.mockResolvedValue({
+      superAdmin: true,
+      allowedMenus: null,
+    })
+    mocks.getInquiryWorkbenchData.mockResolvedValue({
+      tickets: [],
+      stats: { total: 0, open: 0, logistics: 0, marketplaceReply: 0, completed: 0 },
+      summary: {
+        rows: [],
+        totals: {
+          unanswered: 0,
+          queued_processing: 0,
+          completed: 0,
+          failed_held: 0,
+          pending: 0,
+          drafted: 0,
+          approved: 0,
+          processing: 0,
+          failed: 0,
+          held: 0,
+          total: 0,
+        },
+      },
+      total: 0,
+      marketplaces: [],
+      normalizedReplyStatus: '',
+    })
+
+    const el50 = await CsInquiriesPage({
+      searchParams: Promise.resolve({ pageSize: '50' }),
+    })
+    render(el50)
+    expect(screen.getByTestId('cs-workbench')).toHaveAttribute('data-page-size', '50')
+    expect(mocks.getInquiryWorkbenchData).toHaveBeenLastCalledWith(
+      '00000000-0000-4000-8000-000000000001',
+      expect.objectContaining({ pageSize: 50 }),
+    )
+
+    cleanup()
+
+    const elInvalid = await CsInquiriesPage({
+      searchParams: Promise.resolve({ pageSize: '999' }),
+    })
+    render(elInvalid)
+    expect(screen.getByTestId('cs-workbench')).toHaveAttribute('data-page-size', '15')
+    expect(mocks.getInquiryWorkbenchData).toHaveBeenLastCalledWith(
+      '00000000-0000-4000-8000-000000000001',
+      expect.objectContaining({ pageSize: 15 }),
+    )
   })
 })

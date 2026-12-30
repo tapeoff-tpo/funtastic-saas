@@ -108,6 +108,76 @@ describe('InquiryMarketplaceSummary UI (4-bucket matrix)', () => {
     const resetLink = screen.getByRole('link', { name: /전체 초기화/ })
     expect(resetLink.getAttribute('href')).toBe('/cs/inquiries')
   })
+
+  it('supports collapsing/expanding the mall grid, prioritizes actionable malls, folds completed-only malls, and preserves non-default pageSize', () => {
+    const summaryWithCompletedOnly: SummaryData = {
+      totals: {
+        ...SAMPLE_SUMMARY.totals,
+        completed: 9,
+        total: 15,
+      },
+      rows: [
+        {
+          marketplaceId: 'naver',
+          marketplaceName: '네이버 스마트스토어',
+          counts: {
+            unanswered: 0,
+            queued_processing: 0,
+            completed: 5,
+            failed_held: 0,
+            pending: 0,
+            drafted: 0,
+            approved: 0,
+            processing: 0,
+            failed: 0,
+            held: 0,
+            total: 5,
+          },
+        },
+        ...SAMPLE_SUMMARY.rows,
+      ],
+    }
+
+    render(
+      <InquiryMarketplaceSummary
+        summary={summaryWithCompletedOnly}
+        basePath="/cs/inquiries"
+        selectedMarketplace=""
+        selectedReplyStatus=""
+        search=""
+        workstream="all"
+        pageSize={50}
+        hasActiveFilters={false}
+      />,
+    )
+
+    // Top summary bar shows total & status chips with pageSize preserved
+    const totalAllLink = screen.getByRole('link', { name: '전체 합계 15건' })
+    expect(totalAllLink.getAttribute('href')).toBe('/cs/inquiries?pageSize=50&page=1')
+
+    // Actionable malls (ohouse, coupang) are shown first; completed-only mall (naver) is folded behind toggle
+    expect(screen.getByRole('link', { name: '오늘의집 전체 6건' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '쿠팡 전체 4건' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '네이버 스마트스토어 전체 5건' })).toBeNull()
+
+    // Expanding completed-only malls reveals naver with all clickable cells including 0-count
+    const expandQuietBtn = screen.getByRole('button', { name: /완료 몰 1개 더보기/ })
+    fireEvent.click(expandQuietBtn)
+    const naverUnanswered = screen.getByRole('link', { name: '네이버 스마트스토어 미답변 0건' })
+    expect(naverUnanswered.getAttribute('href')).toBe(
+      '/cs/inquiries?marketplace=naver&replyStatus=unanswered&pageSize=50&page=1',
+    )
+
+    // Collapsing the whole marketplace grid hides mall cards while keeping the top single-line summary bar visible
+    const collapseGridBtn = screen.getByRole('button', { name: /쇼핑몰별 현황 접기/ })
+    fireEvent.click(collapseGridBtn)
+    expect(screen.queryByRole('link', { name: '오늘의집 전체 6건' })).toBeNull()
+    expect(screen.getByRole('link', { name: '전체 합계 미답변 4건' })).toBeInTheDocument()
+
+    // Expanding again restores the mall grid
+    fireEvent.click(screen.getByRole('button', { name: /쇼핑몰별 현황 펼치기/ }))
+    expect(screen.getByRole('link', { name: '오늘의집 전체 6건' })).toBeInTheDocument()
+  })
 })
 
 describe('InquiryDraft & CsWorkbench 3-stage UI', () => {
@@ -658,5 +728,211 @@ describe('InquiryDraft & CsWorkbench 3-stage UI', () => {
     const lockedTextarea = (await screen.findByDisplayValue('처리중 잠금 본문')) as HTMLTextAreaElement
     expect(lockedTextarea.readOnly).toBe(true)
     expect(screen.queryByRole('button', { name: '승인(몰 등록 요청)' })).toBeNull()
+  })
+
+  it('provides pageSize selector links, compact high-density rows, prev/next buttons, and safe keyboard navigation', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        const id = url.split('/').pop() ?? 'inq-1'
+        return new Response(
+          JSON.stringify({
+            canEdit: true,
+            answeredAt: null,
+            draft: null,
+            reply: {
+              state: 'drafted',
+              draftText: `초안-${id}`,
+              draftVersion: 1,
+              authorType: 'bot',
+              authorId: null,
+              needsHumanReview: false,
+              reviewReason: null,
+              draftUpdatedAt: null,
+              approvedText: null,
+              approvedVersion: null,
+              approvedRevision: null,
+              approvedBy: null,
+              approvedAt: null,
+              holdReason: null,
+              completionSource: null,
+              completedAt: null,
+              claimed: false,
+              lastErrorCode: null,
+              lastErrorSummary: null,
+            },
+            events: [],
+            evidence: {
+              orderId: null,
+              orderStatus: null,
+              collectedAt: null,
+              orderUpdatedAt: null,
+              marketplaceOrderId: null,
+              order: null,
+              items: [],
+              masterProducts: [],
+              delivery: [],
+              inventory: [],
+            },
+          }),
+          { status: 200 },
+        )
+      }),
+    )
+
+    const tickets: SerializableCsTicket[] = [
+      {
+        id: 'inq-1',
+        source: 'inquiry',
+        workstream: 'cs',
+        title: '상품문의',
+        description: '첫 번째 문의 내용입니다.',
+        answerText: null,
+        answeredAt: null,
+        status: 'drafted',
+        statusLabel: '초안 준비',
+        type: 'product',
+        typeLabel: '상품문의',
+        marketplaceId: 'ohouse',
+        marketplaceName: '오늘의집',
+        marketplaceReferenceId: 'REF-1',
+        orderId: null,
+        internalNo: null,
+        marketplaceOrderId: 'ORD-101',
+        buyerName: '고객일',
+        recipientName: null,
+        productName: '상품일',
+        requestedAt: '2026-12-28T01:00:00.000Z',
+        updatedAt: '2026-12-28T01:00:00.000Z',
+        needsLogistics: false,
+        needsMarketplaceReply: true,
+        draftAuthorType: 'bot',
+      },
+      {
+        id: 'inq-2',
+        source: 'inquiry',
+        workstream: 'cs',
+        title: '고객문의',
+        description: '두 번째 문의 내용입니다.',
+        answerText: null,
+        answeredAt: null,
+        status: 'pending',
+        statusLabel: '미답변',
+        type: 'callcenter',
+        typeLabel: '고객문의',
+        marketplaceId: 'coupang',
+        marketplaceName: '쿠팡',
+        marketplaceReferenceId: 'REF-2',
+        orderId: null,
+        internalNo: null,
+        marketplaceOrderId: 'ORD-102',
+        buyerName: '고객이',
+        recipientName: null,
+        productName: '상품이',
+        requestedAt: '2026-12-28T02:00:00.000Z',
+        updatedAt: '2026-12-28T02:00:00.000Z',
+        needsLogistics: false,
+        needsMarketplaceReply: true,
+      },
+      {
+        id: 'inq-3',
+        source: 'inquiry',
+        workstream: 'cs',
+        title: '온라인문의',
+        description: '세 번째 문의 내용입니다.',
+        answerText: null,
+        answeredAt: null,
+        status: 'pending',
+        statusLabel: '미답변',
+        type: 'online',
+        typeLabel: '온라인문의',
+        marketplaceId: 'naver',
+        marketplaceName: '네이버',
+        marketplaceReferenceId: 'REF-3',
+        orderId: null,
+        internalNo: null,
+        marketplaceOrderId: 'ORD-103',
+        buyerName: '고객삼',
+        recipientName: null,
+        productName: '상품삼',
+        requestedAt: '2026-12-28T03:00:00.000Z',
+        updatedAt: '2026-12-28T03:00:00.000Z',
+        needsLogistics: false,
+        needsMarketplaceReply: true,
+      },
+    ]
+
+    const { container } = render(
+      <CsWorkbench
+        tickets={tickets}
+        stats={{ total: 30, open: 30, logistics: 0, marketplaceReply: 30, completed: 0 }}
+        total={30}
+        marketplaces={[
+          { value: 'ohouse', label: '오늘의집' },
+          { value: 'coupang', label: '쿠팡' },
+        ]}
+        page={1}
+        pageSize={15}
+        basePath="/cs/inquiries"
+        fixedSource="inquiry"
+        title="문의"
+        showBarcodeLookup={false}
+        showInspectionTools={false}
+        inquirySummary={SAMPLE_SUMMARY}
+        replyStatus="unanswered"
+        filters={{
+          source: 'inquiry',
+          workstream: 'all',
+          marketplace: 'ohouse',
+          status: 'unanswered',
+          search: '',
+        }}
+      />,
+    )
+
+    // Compact rows rendered instead of wide table
+    expect(container.querySelectorAll('[data-inquiry-row]').length).toBe(3)
+
+    // Page size selector links preserve active filters and reset page=1
+    const size15 = screen.getByRole('link', { name: '페이지당 15개 보기' })
+    const size25 = screen.getByRole('link', { name: '페이지당 25개 보기' })
+    const size50 = screen.getByRole('link', { name: '페이지당 50개 보기' })
+    expect(size15.getAttribute('aria-current')).toBe('true')
+    expect(size25.getAttribute('href')).toBe(
+      '/cs/inquiries?marketplace=ohouse&replyStatus=unanswered&pageSize=25&page=1',
+    )
+    expect(size50.getAttribute('href')).toBe(
+      '/cs/inquiries?marketplace=ohouse&replyStatus=unanswered&pageSize=50&page=1',
+    )
+
+    // Initial selection is ticket 1
+    expect(await screen.findByDisplayValue('초안-inq-1')).toBeInTheDocument()
+    expect(screen.getByText('고객일')).toBeInTheDocument()
+
+    // Click '다음 문의' button -> moves to ticket 2
+    fireEvent.click(screen.getByRole('button', { name: '다음 문의' }))
+    expect(await screen.findByDisplayValue('초안-inq-2')).toBeInTheDocument()
+    expect(screen.getByText('고객이')).toBeInTheDocument()
+
+    // Keyboard 'j' while focused inside draft textarea must NOT navigate
+    const textarea = screen.getByLabelText('문의 답변 초안')
+    fireEvent.keyDown(textarea, { key: 'j' })
+    expect(screen.getByText('고객이')).toBeInTheDocument()
+
+    // Keyboard 'j' on window (outside editable fields) moves to ticket 3
+    fireEvent.keyDown(window, { key: 'j' })
+    expect(await screen.findByDisplayValue('초안-inq-3')).toBeInTheDocument()
+    expect(screen.getByText('고객삼')).toBeInTheDocument()
+
+    // Keyboard 'ArrowUp' moves back to ticket 2
+    fireEvent.keyDown(window, { key: 'ArrowUp' })
+    expect(await screen.findByDisplayValue('초안-inq-2')).toBeInTheDocument()
+    expect(screen.getByText('고객이')).toBeInTheDocument()
+
+    // Click '이전 문의' button moves back to ticket 1
+    fireEvent.click(screen.getByRole('button', { name: '이전 문의' }))
+    expect(await screen.findByDisplayValue('초안-inq-1')).toBeInTheDocument()
+    expect(screen.getByText('고객일')).toBeInTheDocument()
   })
 })

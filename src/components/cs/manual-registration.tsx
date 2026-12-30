@@ -7,9 +7,11 @@ import type { ClaimType } from '@/lib/orders/types'
 export function ManualRegistration({
   source,
   defaultType,
+  compact = false,
 }: {
   source: 'inquiry' | 'claim'
   defaultType?: ClaimType
+  compact?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [error, setError] = useState('')
@@ -51,11 +53,17 @@ export function ManualRegistration({
     : [['requested', '미답변'], ['completed', '답변완료']]
 
   return (
-    <div className="rounded border p-3 text-sm">
+    <div
+      className={
+        compact
+          ? `${open ? 'w-full p-3' : 'px-2.5 py-1'} rounded border bg-white text-xs`
+          : 'rounded border p-3 text-sm'
+      }
+    >
       <button
         type="button"
         onClick={() => setOpen(!open)}
-        className="font-medium text-blue-700"
+        className="font-medium text-blue-700 hover:underline"
       >
         {open ? '닫기' : '수기 등록'}
       </button>

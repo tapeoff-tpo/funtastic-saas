@@ -50,6 +50,18 @@ export const INQUIRY_SUMMARY_BUCKETS = [
 
 export type InquirySummaryBucketKey = (typeof INQUIRY_SUMMARY_BUCKETS)[number]['key']
 
+export const INQUIRY_PAGE_SIZE_OPTIONS = [15, 25, 50] as const
+export type InquiryPageSizeOption = (typeof INQUIRY_PAGE_SIZE_OPTIONS)[number]
+export const DEFAULT_INQUIRY_PAGE_SIZE: InquiryPageSizeOption = 15
+
+export function normalizeInquiryPageSize(raw?: string | number | null): InquiryPageSizeOption {
+  const parsed = typeof raw === 'number' ? raw : Number(raw)
+  if (parsed === 15 || parsed === 25 || parsed === 50) {
+    return parsed
+  }
+  return DEFAULT_INQUIRY_PAGE_SIZE
+}
+
 export type InquiryReplyStatusFilterValue =
   | ''
   | InquirySummaryBucketKey

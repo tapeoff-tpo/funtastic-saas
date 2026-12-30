@@ -1,12 +1,25 @@
 'use client'
 
-import { useMemo, useState, useTransition, type FormEvent, type MouseEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+  type FormEvent,
+  type MouseEvent,
+} from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
   Barcode,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Clipboard,
   ExternalLink,
   FileImage,
@@ -22,6 +35,8 @@ import { Input } from '@/components/ui/input'
 import { InquiryDraft, type InquiryDetailData } from '@/components/cs/inquiry-draft'
 import { InquiryMarketplaceSummary } from '@/components/cs/inquiry-marketplace-summary'
 import {
+  DEFAULT_INQUIRY_PAGE_SIZE,
+  INQUIRY_PAGE_SIZE_OPTIONS,
   INQUIRY_STATUS_FILTER_OPTIONS,
   type InquiryReplyState,
   type InquiryReplyStatusFilterValue,
@@ -288,6 +303,7 @@ export function CsWorkbench({
   const [barcodeMessage, setBarcodeMessage] = useState<string | null>(null)
   const [barcodeSearching, setBarcodeSearching] = useState(false)
   const [isPending, startTransition] = useTransition()
+  const inquiryRowRefs = useRef(new Map<string, HTMLElement>())
 
   const totalPages = Math.max(Math.ceil(total / pageSize), 1)
   const sourceLocked = Boolean(fixedSource)
@@ -320,6 +336,91 @@ export function CsWorkbench({
     }
     return mergedTickets[0] ?? null
   }, [closedManually, mergedTickets, selectedId, selectedSource])
+
+  const activeSelectedIndex = useMemo(() => {
+    if (!activeSelected) return -1
+    return mergedTickets.findIndex(
+      (ticket) =>
+        ticket.id === activeSelected.id && ticket.source === activeSelected.source,
+    )
+  }, [activeSelected, mergedTickets])
+
+  const selectTicket = useCallback(
+    (ticket: SerializableCsTicket, shouldScrollIntoView = false) => {
+      if (activeSelected?.id === ticket.id && activeSelected.source === ticket.source) {
+        setClosedManually(false)
+        return
+      }
+      if (
+        draftDirty
+        && !window.confirm('저장하지 않은 초안이 있습니다. 다른 문의로 이동하시겠습니까?')
+      ) {
+        return
+      }
+      setDraftDirty(false)
+      setInvalidatedBootstrap(true)
+      setClosedManually(false)
+      setSelectedId(ticket.id)
+      setSelectedSource(ticket.source)
+      if (shouldScrollIntoView) {
+        const rowEl = inquiryRowRefs.current.get(`${ticket.source}-${ticket.id}`)
+        if (rowEl && typeof rowEl.scrollIntoView === 'function') {
+          rowEl.scrollIntoView({ block: 'nearest' })
+        }
+      }
+    },
+    [activeSelected, draftDirty],
+  )
+
+  const navigateRelativeTicket = useCallback(
+    (delta: -1 | 1) => {
+      if (mergedTickets.length === 0) return
+      const currentIdx = activeSelectedIndex
+      const nextIdx =
+        currentIdx === -1
+          ? delta > 0
+            ? 0
+            : mergedTickets.length - 1
+          : currentIdx + delta
+      if (nextIdx < 0 || nextIdx >= mergedTickets.length) return
+      selectTicket(mergedTickets[nextIdx], true)
+    },
+    [activeSelectedIndex, mergedTickets, selectTicket],
+  )
+
+  useEffect(() => {
+    if (!isInquiryMode || mergedTickets.length === 0) return
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      const target = event.target as HTMLElement | null
+      if (
+        target
+        && (target.tagName === 'INPUT'
+          || target.tagName === 'TEXTAREA'
+          || target.tagName === 'SELECT'
+          || target.isContentEditable)
+      ) {
+        return
+      }
+
+      if (event.key === 'ArrowDown' || event.key === 'j') {
+        event.preventDefault()
+        navigateRelativeTicket(1)
+      } else if (event.key === 'ArrowUp' || event.key === 'k') {
+        event.preventDefault()
+        navigateRelativeTicket(-1)
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [isInquiryMode, mergedTickets.length, navigateRelativeTicket])
+
+  const canGoPrevTicket = activeSelectedIndex > 0
+  const canGoNextTicket =
+    mergedTickets.length > 0
+    && (activeSelectedIndex === -1 || activeSelectedIndex < mergedTickets.length - 1)
 
   const replyDraft = activeSelected
     ? buildReplyDraft(activeSelected, showInspectionTools ? inspection : '', note)
@@ -366,6 +467,12 @@ export function CsWorkbench({
     if (filters.search) {
       entries.push(['search', filters.search])
     }
+    if (isInquiryMode && filters.sort && filters.sort !== 'open_first') {
+      entries.push(['sort', filters.sort])
+    }
+    if (isInquiryMode && pageSize !== DEFAULT_INQUIRY_PAGE_SIZE) {
+      entries.push(['pageSize', String(pageSize)])
+    }
     return entries
   }
 
@@ -386,6 +493,16 @@ export function CsWorkbench({
       if (filterValue) sp.set(filterKey, filterValue)
     }
     sp.set('page', String(nextPage))
+    return `${basePath}?${sp.toString()}`
+  }
+
+  const pageSizeHref = (nextPageSize: number) => {
+    const sp = new URLSearchParams()
+    for (const [filterKey, filterValue] of buildActiveQueryEntries()) {
+      if (filterKey !== 'pageSize' && filterValue) sp.set(filterKey, filterValue)
+    }
+    sp.set('pageSize', String(nextPageSize))
+    sp.set('page', '1')
     return `${basePath}?${sp.toString()}`
   }
 
@@ -486,16 +603,20 @@ export function CsWorkbench({
     <div
       className={`flex flex-col ${
         isInquiryMode
-          ? 'min-h-[760px] rounded border bg-white'
+          ? 'rounded border bg-white lg:h-[calc(100dvh-7.5rem)] lg:min-h-[600px] lg:overflow-hidden'
           : 'h-[calc(100vh-5.5rem)] min-h-[680px] overflow-hidden'
       }`}
     >
-      <div className="shrink-0 border-b bg-white px-5 py-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h1 className="text-xl font-semibold text-gray-950">{title}</h1>
-          </div>
-          {!isInquiryMode && (
+      <div
+        className={`shrink-0 border-b bg-white ${
+          isInquiryMode ? 'space-y-1.5 px-3 py-2' : 'px-5 py-4'
+        }`}
+      >
+        {!isInquiryMode && (
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h1 className="text-xl font-semibold text-gray-950">{title}</h1>
+            </div>
             <div className="overflow-hidden rounded border bg-white">
               <div className="grid grid-cols-5">
                 <StatTile label="전체" value={stats.total} tone="text-gray-950" />
@@ -505,36 +626,41 @@ export function CsWorkbench({
                 <StatTile label="완료" value={stats.completed} tone="text-emerald-700" />
               </div>
             </div>
-          )}
-        </div>
-
-        {isInquiryMode && inquirySummary && (
-          <div className="mt-3">
-            <InquiryMarketplaceSummary
-              summary={inquirySummary}
-              basePath={basePath}
-              selectedMarketplace={filters.marketplace}
-              selectedReplyStatus={replyStatus}
-              search={filters.search}
-              workstream={filters.workstream}
-              hasActiveFilters={hasActiveInquiryFilters}
-              onBeforeNavigate={confirmNavigationIfDirty}
-            />
           </div>
         )}
 
+        {isInquiryMode && inquirySummary && (
+          <InquiryMarketplaceSummary
+            summary={inquirySummary}
+            basePath={basePath}
+            selectedMarketplace={filters.marketplace}
+            selectedReplyStatus={replyStatus}
+            search={filters.search}
+            workstream={filters.workstream}
+            sort={filters.sort}
+            pageSize={pageSize}
+            hasActiveFilters={hasActiveInquiryFilters}
+            onBeforeNavigate={confirmNavigationIfDirty}
+          />
+        )}
+
         <form
-          key={`${filters.source}-${filters.workstream}-${filters.marketplace}-${isInquiryMode ? replyStatus : filters.status}-${filters.search}`}
+          key={`${filters.source}-${filters.workstream}-${filters.marketplace}-${isInquiryMode ? replyStatus : filters.status}-${filters.search}-${filters.sort ?? ''}-${pageSize}`}
           action={basePath}
           onSubmit={confirmFormSubmitIfDirty}
-          className={`mt-4 grid gap-2 ${
+          className={
             isInquiryMode
-              ? 'lg:grid-cols-[180px_190px_140px_1fr_auto]'
-              : sourceLocked
-                ? 'lg:grid-cols-[180px_180px_200px_1fr_auto]'
-                : 'lg:grid-cols-[180px_180px_180px_180px_1fr_auto]'
-          }`}
+              ? 'flex flex-wrap items-center gap-1.5'
+              : `mt-4 grid gap-2 ${
+                  sourceLocked
+                    ? 'lg:grid-cols-[180px_180px_200px_1fr_auto]'
+                    : 'lg:grid-cols-[180px_180px_180px_180px_1fr_auto]'
+                }`
+          }
         >
+          {isInquiryMode && (
+            <h1 className="mr-1 shrink-0 text-sm font-semibold text-gray-950">{title}</h1>
+          )}
           {!sourceLocked && (
             <select
               name="source"
@@ -564,7 +690,12 @@ export function CsWorkbench({
           <select
             name="marketplace"
             defaultValue={filters.marketplace}
-            className="h-8 rounded border px-2 text-sm"
+            aria-label="쇼핑몰 필터"
+            className={
+              isInquiryMode
+                ? 'h-7 w-36 rounded border px-2 text-xs'
+                : 'h-8 rounded border px-2 text-sm'
+            }
           >
             <option value="">전체 몰</option>
             {marketplaces.map((marketplace) => (
@@ -578,7 +709,7 @@ export function CsWorkbench({
               name="replyStatus"
               defaultValue={replyStatus}
               aria-label="답변 상태 필터"
-              className="h-8 rounded border px-2 text-sm"
+              className="h-7 w-40 rounded border px-2 text-xs"
             >
               {INQUIRY_STATUS_FILTER_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
@@ -599,20 +730,40 @@ export function CsWorkbench({
               ))}
             </select>
           )}
-          <select name="sort" defaultValue={filters.sort || 'open_first'} className="h-8 rounded border px-2 text-sm">
-            {SORT_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+          <select
+            name="sort"
+            defaultValue={filters.sort || 'open_first'}
+            aria-label="정렬 순서"
+            className={
+              isInquiryMode
+                ? 'h-7 w-28 rounded border px-2 text-xs'
+                : 'h-8 rounded border px-2 text-sm'
+            }
+          >
+            {SORT_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
           </select>
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2 top-2 h-4 w-4 text-gray-400" />
+          <div className={isInquiryMode ? 'relative min-w-[180px] flex-1' : 'relative'}>
+            <Search
+              className={`pointer-events-none absolute left-2 text-gray-400 ${
+                isInquiryMode ? 'top-1.5 h-3.5 w-3.5' : 'top-2 h-4 w-4'
+              }`}
+            />
             <Input
               name="search"
               defaultValue={filters.search}
               placeholder="주문번호, 고객명, 상품명, 내용 검색"
-              className="pl-8"
+              className={isInquiryMode ? 'h-7 pl-7 text-xs' : 'pl-8'}
             />
           </div>
           {isInquiryMode && <input type="hidden" name="page" value="1" />}
-          <Button type="submit" size="sm">
+          {isInquiryMode && pageSize !== DEFAULT_INQUIRY_PAGE_SIZE && (
+            <input type="hidden" name="pageSize" value={String(pageSize)} />
+          )}
+          <Button type="submit" size="sm" className={isInquiryMode ? 'h-7 px-3 text-xs' : undefined}>
             검색
           </Button>
         </form>
@@ -743,205 +894,442 @@ export function CsWorkbench({
       <div
         className={`grid min-h-0 flex-1 bg-gray-50 ${
           isInquiryMode
-            ? 'grid-cols-1 lg:grid-cols-[minmax(0,1fr)_440px]'
+            ? 'grid-cols-1 lg:grid-cols-[minmax(0,1fr)_440px] xl:grid-cols-[minmax(0,1fr)_480px] lg:overflow-hidden'
             : 'grid-cols-[minmax(760px,1fr)_420px]'
         }`}
       >
-        <div className="min-w-0 overflow-auto">
-          <table className="min-w-full table-fixed border-b bg-white text-left text-sm">
-            <thead className="sticky top-0 z-10 border-b bg-gray-50 text-xs font-medium text-gray-500">
-              <tr>
-                <th className="w-32 px-3 py-2">상태</th>
-                <th className="w-24 px-3 py-2">유형</th>
-                <th className="w-28 px-3 py-2">쇼핑몰</th>
-                <th className="w-24 px-3 py-2">접수</th>
-                <th className="w-40 px-3 py-2">주문번호</th>
-                <th className="px-3 py-2">내용</th>
-                <th className="w-28 px-3 py-2">작업</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y bg-white">
-              {mergedTickets.map((ticket) => (
-                <tr
-                  key={`${ticket.source}-${ticket.id}`}
-                  onClick={() => {
-                    if (
-                      draftDirty
-                      && !window.confirm(
-                        '저장하지 않은 초안이 있습니다. 다른 문의로 이동하시겠습니까?',
-                      )
-                    ) {
-                      return
-                    }
-                    setDraftDirty(false)
-                    if (activeSelected?.id !== ticket.id || activeSelected.source !== ticket.source) setInvalidatedBootstrap(true)
-                    setClosedManually(false)
-                    setSelectedId(ticket.id)
-                    setSelectedSource(ticket.source)
-                  }}
-                  className={`cursor-pointer hover:bg-gray-50 ${
-                    activeSelected?.id === ticket.id && activeSelected.source === ticket.source
-                      ? 'bg-blue-50/70'
-                      : ticket.needsHumanReview
-                        ? 'bg-amber-50/40'
-                        : ''
-                  }`}
+        {isInquiryMode ? (
+          <div className="flex min-h-0 min-w-0 flex-col bg-white lg:overflow-hidden">
+            {/* Compact Sticky List Toolbar: count + pageSize selector + quick prev/next inquiry */}
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-gray-50/80 px-3 py-1.5 text-xs text-gray-600">
+              <div className="flex items-center gap-2">
+                <span className="font-medium tabular-nums text-gray-800">
+                  {total === 0 ? 0 : (page - 1) * pageSize + 1}-{Math.min(page * pageSize, total)} /{' '}
+                  {total.toLocaleString('ko-KR')}건
+                </span>
+                <div
+                  role="group"
+                  aria-label="페이지당 표시 건수"
+                  className="inline-flex items-center overflow-hidden rounded border border-gray-200 bg-white"
                 >
-                  <td className="px-3 py-3 align-top">
-                    <div className="flex flex-col items-start gap-1">
-                      <span
-                        className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ring-1 ${statusClass(
-                          ticket.status,
-                        )}`}
+                  {INQUIRY_PAGE_SIZE_OPTIONS.map((size) => {
+                    const active = pageSize === size
+                    return (
+                      <Link
+                        key={size}
+                        href={pageSizeHref(size)}
+                        onClick={confirmNavigationIfDirty}
+                        aria-current={active ? 'true' : undefined}
+                        aria-label={`페이지당 ${size}개 보기`}
+                        className={`px-2 py-0.5 text-[11px] font-medium tabular-nums transition ${
+                          active
+                            ? 'bg-gray-900 text-white'
+                            : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+                        }`}
                       >
-                        {ticket.statusLabel}
-                      </span>
-                      {ticket.needsHumanReview && (
-                        <span className="inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900 ring-1 ring-amber-400">
-                          확인 필요
-                        </span>
-                      )}
-                      {ticket.draftAuthorType === 'bot' && ticket.status === 'drafted' && !ticket.needsHumanReview && (
-                        <span className="inline-flex rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 ring-1 ring-sky-200">
-                          봇 초안
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-3 py-3 align-top text-gray-700">{ticket.typeLabel}</td>
-                  <td className="px-3 py-3 align-top">
-                    <div className="truncate font-medium text-gray-900">{ticket.marketplaceName}</div>
-                    <div className="truncate text-xs text-gray-400">{ticket.marketplaceId}</div>
-                  </td>
-                  <td className="px-3 py-3 align-top">
-                    <div className="text-gray-900" suppressHydrationWarning>
-                      {formatDateTime(ticket.requestedAt)}
-                    </div>
-                    <div className="text-xs text-gray-500" suppressHydrationWarning>
-                      {elapsedLabel(ticket.requestedAt)}
-                    </div>
-                  </td>
-                  <td className="px-3 py-3 align-top">
-                    <div className="truncate font-mono text-xs text-gray-900">
-                      {ticket.marketplaceOrderId ?? '-'}
-                    </div>
-                    <div className="text-xs text-gray-400">
-                      {ticket.internalNo ? `#${ticket.internalNo}` : ticket.marketplaceReferenceId}
-                    </div>
-                  </td>
-                  <td className="px-3 py-3 align-top">
-                    {ticket.productName ? (
-                      <div data-no-translate className="truncate font-medium text-gray-950">
-                        {ticket.productName}
-                      </div>
-                    ) : (
-                      <div className="truncate font-medium text-gray-950">{ticket.title}</div>
-                    )}
-                    <div className="mt-1 line-clamp-2 text-xs text-gray-500">
-                      {ticket.description ?? '내용 없음'}
-                    </div>
-                  </td>
-                  <td className="px-3 py-3 align-top">
-                    <div className="flex flex-col gap-1">
-                      {ticket.needsLogistics && (
-                        <span className="inline-flex items-center gap-1 text-xs font-medium text-blue-700">
-                          <PackageCheck className="h-3 w-3" />
-                          물류 확인
-                        </span>
-                      )}
-                      {ticket.needsMarketplaceReply && (
-                        <span className="inline-flex items-center gap-1 text-xs font-medium text-red-700">
-                          <MessageSquareReply className="h-3 w-3" />
-                          회신 필요
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {mergedTickets.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="h-52 text-center text-sm text-gray-500">
-                    조건에 맞는 CS 건이 없습니다.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+                        {size}개
+                      </Link>
+                    )
+                  })}
+                </div>
+              </div>
 
-          <div className="flex items-center justify-between border-t bg-white px-4 py-3 text-sm text-gray-600">
-            <span>
-              {total === 0 ? 0 : (page - 1) * pageSize + 1}-{Math.min(page * pageSize, total)} /{' '}
-              {total.toLocaleString('ko-KR')}
-            </span>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={page <= 1}
-                nativeButton={false}
-                render={<Link href={pageHref(page - 1)} onClick={confirmNavigationIfDirty} />}
-              >
-                이전
-              </Button>
-              <span className="w-16 text-center text-xs">
-                {page} / {totalPages}
+              <div className="flex items-center gap-1">
+                {activeSelectedIndex >= 0 && (
+                  <span className="mr-1 text-[11px] tabular-nums text-gray-500">
+                    선택 {activeSelectedIndex + 1}/{mergedTickets.length}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => navigateRelativeTicket(-1)}
+                  disabled={!canGoPrevTicket}
+                  aria-label="이전 문의"
+                  title="이전 문의 (↑ 또는 k)"
+                  className="inline-flex items-center gap-0.5 rounded border border-gray-200 bg-white px-1.5 py-0.5 text-[11px] font-medium text-gray-700 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <ChevronUp className="h-3 w-3" />
+                  <span>이전 문의</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateRelativeTicket(1)}
+                  disabled={!canGoNextTicket}
+                  aria-label="다음 문의"
+                  title="다음 문의 (↓ 또는 j)"
+                  className="inline-flex items-center gap-0.5 rounded border border-gray-200 bg-white px-1.5 py-0.5 text-[11px] font-medium text-gray-700 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <span>다음 문의</span>
+                  <ChevronDown className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+
+            {/* Independently Scrollable High-Density Inquiry List */}
+            <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-gray-100 bg-white">
+              {mergedTickets.map((ticket) => {
+                const rowKey = `${ticket.source}-${ticket.id}`
+                const isSelected =
+                  activeSelected?.id === ticket.id && activeSelected.source === ticket.source
+                return (
+                  <div
+                    key={rowKey}
+                    ref={(node) => {
+                      if (node) inquiryRowRefs.current.set(rowKey, node)
+                      else inquiryRowRefs.current.delete(rowKey)
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={isSelected}
+                    data-inquiry-row={ticket.id}
+                    onClick={() => selectTicket(ticket)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        selectTicket(ticket)
+                      }
+                    }}
+                    className={`cursor-pointer border-l-2 px-3 py-1.5 transition hover:bg-gray-50 ${
+                      isSelected
+                        ? 'border-l-blue-600 bg-blue-50/75'
+                        : ticket.needsHumanReview
+                          ? 'border-l-amber-400 bg-amber-50/35'
+                          : 'border-l-transparent'
+                    }`}
+                  >
+                    {/* Line 1: status + review/bot badge + marketplace + product/title + timestamp */}
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={`inline-flex shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium leading-none ring-1 ${statusClass(
+                            ticket.status,
+                          )}`}
+                        >
+                          {ticket.statusLabel}
+                        </span>
+                        {ticket.needsHumanReview && (
+                          <span className="inline-flex shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-900 ring-1 ring-amber-400">
+                            확인 필요
+                          </span>
+                        )}
+                        {ticket.draftAuthorType === 'bot' && ticket.status === 'drafted' && !ticket.needsHumanReview && (
+                          <span className="inline-flex shrink-0 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-sky-700 ring-1 ring-sky-200">
+                            봇 초안
+                          </span>
+                        )}
+                        <span className="shrink-0 font-medium text-gray-800">
+                          {ticket.marketplaceName}
+                        </span>
+                        <span className="hidden shrink-0 text-[11px] text-gray-400 sm:inline">
+                          {ticket.typeLabel}
+                        </span>
+                        {ticket.productName ? (
+                          <span data-no-translate className="min-w-0 truncate font-medium text-gray-950">
+                            {ticket.productName}
+                          </span>
+                        ) : (
+                          <span className="min-w-0 truncate font-medium text-gray-950">
+                            {ticket.title}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-gray-500"
+                        suppressHydrationWarning
+                      >
+                        <span>{formatDateTime(ticket.requestedAt)}</span>
+                        {ticket.needsMarketplaceReply && (
+                          <span className="hidden text-[10px] text-gray-400 xl:inline">
+                            · {elapsedLabel(ticket.requestedAt)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Line 2: 1-line truncated inquiry question + order/reference id */}
+                    <div className="mt-0.5 flex items-center justify-between gap-2 text-xs">
+                      <p className="min-w-0 flex-1 truncate text-gray-600">
+                        {ticket.description ?? '내용 없음'}
+                      </p>
+                      <span className="shrink-0 font-mono text-[11px] text-gray-400">
+                        {ticket.marketplaceOrderId ?? ticket.marketplaceReferenceId}
+                      </span>
+                    </div>
+                  </div>
+                )
+              })}
+
+              {mergedTickets.length === 0 && (
+                <div className="flex h-44 items-center justify-center text-sm text-gray-500">
+                  조건에 맞는 문의가 없습니다.
+                </div>
+              )}
+            </div>
+
+            {/* Pinned Compact Pagination Footer */}
+            <div className="flex shrink-0 items-center justify-between border-t bg-white px-3 py-1.5 text-xs text-gray-600">
+              <span className="tabular-nums">
+                페이지 {page} / {totalPages}
+                <span className="ml-2 hidden text-[11px] text-gray-400 sm:inline">
+                  (키보드 ↑/↓ 또는 j/k로 빠른 이동)
+                </span>
               </span>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={page >= totalPages}
-                nativeButton={false}
-                render={<Link href={pageHref(page + 1)} onClick={confirmNavigationIfDirty} />}
-              >
-                다음
-              </Button>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  disabled={page <= 1}
+                  nativeButton={false}
+                  render={
+                    <Link
+                      href={pageHref(Math.max(page - 1, 1))}
+                      onClick={confirmNavigationIfDirty}
+                    />
+                  }
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  이전
+                </Button>
+                <span className="w-12 text-center text-xs tabular-nums">
+                  {page} / {totalPages}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  disabled={page >= totalPages}
+                  nativeButton={false}
+                  render={
+                    <Link
+                      href={pageHref(Math.min(page + 1, totalPages))}
+                      onClick={confirmNavigationIfDirty}
+                    />
+                  }
+                >
+                  다음
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </Button>
+              </div>
             </div>
           </div>
-        </div>
+        ) : (
+          <div className="min-w-0 overflow-auto">
+            <table className="min-w-full table-fixed border-b bg-white text-left text-sm">
+              <thead className="sticky top-0 z-10 border-b bg-gray-50 text-xs font-medium text-gray-500">
+                <tr>
+                  <th className="w-32 px-3 py-2">상태</th>
+                  <th className="w-24 px-3 py-2">유형</th>
+                  <th className="w-28 px-3 py-2">쇼핑몰</th>
+                  <th className="w-24 px-3 py-2">접수</th>
+                  <th className="w-40 px-3 py-2">주문번호</th>
+                  <th className="px-3 py-2">내용</th>
+                  <th className="w-28 px-3 py-2">작업</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y bg-white">
+                {mergedTickets.map((ticket) => (
+                  <tr
+                    key={`${ticket.source}-${ticket.id}`}
+                    onClick={() => selectTicket(ticket)}
+                    className={`cursor-pointer hover:bg-gray-50 ${
+                      activeSelected?.id === ticket.id && activeSelected.source === ticket.source
+                        ? 'bg-blue-50/70'
+                        : ticket.needsHumanReview
+                          ? 'bg-amber-50/40'
+                          : ''
+                    }`}
+                  >
+                    <td className="px-3 py-3 align-top">
+                      <div className="flex flex-col items-start gap-1">
+                        <span
+                          className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ring-1 ${statusClass(
+                            ticket.status,
+                          )}`}
+                        >
+                          {ticket.statusLabel}
+                        </span>
+                        {ticket.needsHumanReview && (
+                          <span className="inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900 ring-1 ring-amber-400">
+                            확인 필요
+                          </span>
+                        )}
+                        {ticket.draftAuthorType === 'bot' && ticket.status === 'drafted' && !ticket.needsHumanReview && (
+                          <span className="inline-flex rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 ring-1 ring-sky-200">
+                            봇 초안
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-3 py-3 align-top text-gray-700">{ticket.typeLabel}</td>
+                    <td className="px-3 py-3 align-top">
+                      <div className="truncate font-medium text-gray-900">{ticket.marketplaceName}</div>
+                      <div className="truncate text-xs text-gray-400">{ticket.marketplaceId}</div>
+                    </td>
+                    <td className="px-3 py-3 align-top">
+                      <div className="text-gray-900" suppressHydrationWarning>
+                        {formatDateTime(ticket.requestedAt)}
+                      </div>
+                      <div className="text-xs text-gray-500" suppressHydrationWarning>
+                        {elapsedLabel(ticket.requestedAt)}
+                      </div>
+                    </td>
+                    <td className="px-3 py-3 align-top">
+                      <div className="truncate font-mono text-xs text-gray-900">
+                        {ticket.marketplaceOrderId ?? '-'}
+                      </div>
+                      <div className="text-xs text-gray-400">
+                        {ticket.internalNo ? `#${ticket.internalNo}` : ticket.marketplaceReferenceId}
+                      </div>
+                    </td>
+                    <td className="px-3 py-3 align-top">
+                      {ticket.productName ? (
+                        <div data-no-translate className="truncate font-medium text-gray-950">
+                          {ticket.productName}
+                        </div>
+                      ) : (
+                        <div className="truncate font-medium text-gray-950">{ticket.title}</div>
+                      )}
+                      <div className="mt-1 line-clamp-2 text-xs text-gray-500">
+                        {ticket.description ?? '내용 없음'}
+                      </div>
+                    </td>
+                    <td className="px-3 py-3 align-top">
+                      <div className="flex flex-col gap-1">
+                        {ticket.needsLogistics && (
+                          <span className="inline-flex items-center gap-1 text-xs font-medium text-blue-700">
+                            <PackageCheck className="h-3 w-3" />
+                            물류 확인
+                          </span>
+                        )}
+                        {ticket.needsMarketplaceReply && (
+                          <span className="inline-flex items-center gap-1 text-xs font-medium text-red-700">
+                            <MessageSquareReply className="h-3 w-3" />
+                            회신 필요
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                {mergedTickets.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="h-52 text-center text-sm text-gray-500">
+                      조건에 맞는 CS 건이 없습니다.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
 
-        <aside className="flex min-h-0 flex-col border-t bg-white lg:border-l lg:border-t-0">
+            <div className="flex items-center justify-between border-t bg-white px-4 py-3 text-sm text-gray-600">
+              <span>
+                {total === 0 ? 0 : (page - 1) * pageSize + 1}-{Math.min(page * pageSize, total)} /{' '}
+                {total.toLocaleString('ko-KR')}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={page <= 1}
+                  nativeButton={false}
+                  render={<Link href={pageHref(page - 1)} onClick={confirmNavigationIfDirty} />}
+                >
+                  이전
+                </Button>
+                <span className="w-16 text-center text-xs">
+                  {page} / {totalPages}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={page >= totalPages}
+                  nativeButton={false}
+                  render={<Link href={pageHref(page + 1)} onClick={confirmNavigationIfDirty} />}
+                >
+                  다음
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <aside
+          className={`flex min-h-0 flex-col border-t bg-white lg:border-l lg:border-t-0 ${
+            isInquiryMode ? 'lg:overflow-hidden' : ''
+          }`}
+        >
           {activeSelected ? (
             <>
-              <div className="border-b px-4 py-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
+              <div className={`shrink-0 border-b ${isInquiryMode ? 'px-3.5 py-2' : 'px-4 py-3'}`}>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <h2 className="font-semibold text-gray-950">{activeSelected.title}</h2>
+                      <h2 className="truncate font-semibold text-gray-950">{activeSelected.title}</h2>
                       <span
-                        className={`rounded-full px-2 py-0.5 text-xs font-medium ring-1 ${statusClass(
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ring-1 ${statusClass(
                           activeSelected.status,
                         )}`}
                       >
                         {activeSelected.statusLabel}
                       </span>
                     </div>
-                    <div className="mt-1 text-xs text-gray-500" suppressHydrationWarning>
+                    <div className="mt-0.5 text-xs text-gray-500" suppressHydrationWarning>
                       {activeSelected.marketplaceName} · {formatDateTime(activeSelected.requestedAt)}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (
-                        draftDirty
-                        && !window.confirm('저장하지 않은 초안이 있습니다. 상세를 닫으시겠습니까?')
-                      ) {
-                        return
-                      }
-                      setDraftDirty(false)
-                      setInvalidatedBootstrap(true)
-                      setClosedManually(true)
-                    }}
-                    className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
-                    aria-label="상세 닫기"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {isInquiryMode && mergedTickets.length > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => navigateRelativeTicket(-1)}
+                          disabled={!canGoPrevTicket}
+                          className="rounded border border-gray-200 p-1 text-gray-500 hover:bg-gray-100 hover:text-gray-800 disabled:cursor-not-allowed disabled:opacity-35"
+                          aria-label="상세에서 이전 문의로 이동"
+                          title="이전 문의 (↑ 또는 k)"
+                        >
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => navigateRelativeTicket(1)}
+                          disabled={!canGoNextTicket}
+                          className="rounded border border-gray-200 p-1 text-gray-500 hover:bg-gray-100 hover:text-gray-800 disabled:cursor-not-allowed disabled:opacity-35"
+                          aria-label="상세에서 다음 문의로 이동"
+                          title="다음 문의 (↓ 또는 j)"
+                        >
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (
+                          draftDirty
+                          && !window.confirm('저장하지 않은 초안이 있습니다. 상세를 닫으시겠습니까?')
+                        ) {
+                          return
+                        }
+                        setDraftDirty(false)
+                        setInvalidatedBootstrap(true)
+                        setClosedManually(true)
+                      }}
+                      className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
+                      aria-label="상세 닫기"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              <div className="min-h-0 flex-1 space-y-4 overflow-auto px-4 py-4">
+              <div
+                className={`min-h-0 flex-1 overflow-y-auto ${
+                  isInquiryMode ? 'space-y-3 px-3.5 py-3' : 'space-y-4 px-4 py-4'
+                }`}
+              >
                 <section className="space-y-2">
                   <div className="text-xs font-semibold text-gray-500">주문 및 고객 정보</div>
                   <dl className="grid grid-cols-[90px_1fr] gap-y-1 text-sm">

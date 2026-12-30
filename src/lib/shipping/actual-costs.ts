@@ -225,7 +225,7 @@ export async function importActualShippingCosts(data: {
 }): Promise<ActualShippingCostImportResult> {
   await ensureActualShippingCostsTable()
   const parsed = await parseActualShippingCostWorkbook(data.carrierId, data.fileBuffer)
-  const [shipmentByTracking, orderByTracking, orderByNumber] = await Promise.all([
+  const [shipmentByTracking, orderByTracking, orderByNumber, outboundMatches] = await Promise.all([
     findShipmentsByNormalizedTracking(
       data.userId,
       parsed.rows.map((row) => row.normalizedTrackingNumber),
@@ -238,6 +238,7 @@ export async function importActualShippingCosts(data: {
       data.userId,
       parsed.rows.map((row) => row.orderNumber),
     ),
+    findAppliedOutboundMatches(data.userId, parsed.rows),
   ])
 
   const uniqueRows = Array.from(new Map(
@@ -253,17 +254,19 @@ export async function importActualShippingCosts(data: {
     const trackingOrder = orderByTracking.get(row.normalizedTrackingNumber) ?? null
     const order = shipment?.orderId
       ? { id: shipment.orderId }
-      : trackingOrder ?? orderByNumber.get(normalizeOrderNumber(row.orderNumber)) ?? null
+      : trackingOrder ?? (outboundMatches.tracking.has(row.normalizedTrackingNumber)
+        ? null
+        : orderByNumber.get(normalizeOrderNumber(row.orderNumber)) ?? null)
     const resultRow = toResultRow(row)
-    if (shipment || trackingOrder) {
+    if (shipment || trackingOrder || outboundMatches.tracking.has(row.normalizedTrackingNumber)) {
       shipmentMatched += 1
       shipmentMatchedRows.push({
         ...resultRow,
         reason: shipment
           ? '운송장번호로 출고 데이터와 매칭되었습니다.'
-          : '운송장번호로 사방넷 주문과 매칭되었습니다.',
+          : trackingOrder ? '운송장번호로 사방넷 주문과 매칭되었습니다.' : '운송장번호로 확정된 사방넷 출고자료와 매칭되었습니다.',
       })
-    } else if (order) {
+    } else if (order || (row.orderNumber && outboundMatches.orders.has(row.orderNumber.trim()))) {
       orderMatched += 1
       orderMatchedRows.push({ ...resultRow, reason: '주문번호로 매칭되었습니다.' })
     } else {
@@ -344,6 +347,32 @@ export async function importActualShippingCosts(data: {
     orderMatchedRows,
     unmatchedRows,
   }
+}
+
+async function findAppliedOutboundMatches(userId: string, rows: ParsedActualShippingCostRow[]) {
+  const tracking = new Set<string>()
+  const orders = new Set<string>()
+  const trackingValues = [...new Set(rows.map((row) => row.normalizedTrackingNumber).filter(Boolean))]
+  const orderValues = [...new Set(rows.map((row) => row.orderNumber?.trim()).filter((value): value is string => Boolean(value)))]
+  for (const values of chunks(trackingValues, 1000)) {
+    const result = await db.execute<{ tracking: string }>(sql`
+      SELECT DISTINCT UPPER(REGEXP_REPLACE(COALESCE(raw_data->>'송장번호', raw_data->>'운송장번호', raw_data->>'운송장 번호', ''), '[^0-9A-Za-z]', '', 'g')) AS tracking
+      FROM outbound_reflection_lines
+      WHERE user_id = ${userId}::uuid AND reflection_status = 'applied'
+        AND ${inArray(sql`UPPER(REGEXP_REPLACE(COALESCE(raw_data->>'송장번호', raw_data->>'운송장번호', raw_data->>'운송장 번호', ''), '[^0-9A-Za-z]', '', 'g'))`, values)}
+    `)
+    for (const row of result) if (row.tracking) tracking.add(row.tracking)
+  }
+  for (const values of chunks(orderValues, 1000)) {
+    const result = await db.execute<{ orderNumber: string }>(sql`
+      SELECT DISTINCT BTRIM(source_order_number) AS "orderNumber"
+      FROM outbound_reflection_lines
+      WHERE user_id = ${userId}::uuid AND reflection_status = 'applied'
+        AND ${inArray(sql`BTRIM(source_order_number)`, values)}
+    `)
+    for (const row of result) if (row.orderNumber) orders.add(row.orderNumber)
+  }
+  return { tracking, orders }
 }
 
 function toResultRow(row: ParsedActualShippingCostRow): ActualShippingCostResultRow {
@@ -439,6 +468,11 @@ export async function relinkActualShippingCosts(userId: string): Promise<number>
         AND a.shipment_id IS NULL
         AND o.user_id = a.user_id
         AND a.order_number IN (o.marketplace_order_id, o.internal_no)
+        AND NOT EXISTS (
+          SELECT 1 FROM outbound_reflection_lines l
+          WHERE l.user_id = a.user_id AND l.reflection_status = 'applied'
+            AND UPPER(REGEXP_REPLACE(COALESCE(l.raw_data->>'송장번호', l.raw_data->>'운송장번호', l.raw_data->>'운송장 번호', ''), '[^0-9A-Za-z]', '', 'g')) = a.normalized_tracking_number
+        )
       RETURNING a.id
     )
     SELECT COUNT(*)::text AS count FROM updated

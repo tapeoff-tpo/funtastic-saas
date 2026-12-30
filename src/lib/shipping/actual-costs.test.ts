@@ -134,4 +134,23 @@ describe('actual shipping costs anti-bloat behavior', () => {
     expect(shipmentIdx).toContain('WHERE shipment_id IS NOT NULL')
     expect(orderIdx).toContain('WHERE order_id IS NOT NULL')
   })
+
+  it('matches normalized tracking numbers against applied Sabangnet outbound data', async () => {
+    const fileBuffer = await createWorkbookBuffer([{ 운송장번호: '6022-6519-5634', 운임: 2500 }])
+    dbMocks.execute.mockImplementation(async (query) => {
+      const statement = sqlText(query)
+      if (statement.includes('FROM outbound_reflection_lines') && statement.includes('AS tracking')) {
+        expect(statement).toContain("reflection_status = 'applied'")
+        return [{ tracking: '602265195634' }]
+      }
+      return [{ count: '0' }]
+    })
+    dbMocks.select.mockReturnValue({ from: () => ({ where: () => Promise.resolve([]) }) })
+    dbMocks.insert.mockReturnValue({ values: () => ({ onConflictDoUpdate: async () => [] }) })
+
+    const result = await importActualShippingCosts({ userId: '00000000-0000-0000-0000-000000000001', carrierId: 'CJGLS', fileBuffer })
+    expect(result.shipmentMatched).toBe(1)
+    expect(result.unmatched).toBe(0)
+    expect(result.shipmentMatchedRows[0].reason).toContain('확정된 사방넷 출고자료')
+  })
 })

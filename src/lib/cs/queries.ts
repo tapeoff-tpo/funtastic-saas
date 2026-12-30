@@ -12,6 +12,7 @@ import {
   type ClaimInspectionRecord,
 } from './claim-inspection'
 import { loadLatestInquiryEvidence, type LatestInquiryEvidence } from './inquiry-evidence'
+import { extractInquiryImages } from './inquiry-attachments'
 
 type CountRow<T extends string> = {
   key: T
@@ -398,7 +399,14 @@ function buildUnifiedTicketsCte(userId: string, sourceFilter?: CsTicketSource | 
       (${inquiries.answeredAt} IS NULL) AS needs_marketplace_reply,
       (${inquiries.answeredAt} IS NULL) AS is_open,
       NULL::text AS option_name,
-      NULL::jsonb AS raw_data
+      jsonb_strip_nulls(jsonb_build_object(
+        'images', ${inquiries.rawData}->'images',
+        'imageUrls', ${inquiries.rawData}->'imageUrls',
+        'image_urls', ${inquiries.rawData}->'image_urls',
+        'attachments', ${inquiries.rawData}->'attachments',
+        'photoUrls', ${inquiries.rawData}->'photoUrls',
+        'photos', ${inquiries.rawData}->'photos'
+      )) AS raw_data
     FROM ${inquiries}
     LEFT JOIN ${orders} ON ${inquiries.orderId} = ${orders.id}
     LEFT JOIN ${marketplaceConnections} ON ${marketplaceConnections.id} = ${orders.connectionId}
@@ -661,6 +669,7 @@ export async function getCsTickets(
       updatedAt: toDate(row.updated_at),
       needsLogistics: false,
       needsMarketplaceReply: !answered,
+      images: extractInquiryImages(row.raw_data, row.description),
     }
   })
 

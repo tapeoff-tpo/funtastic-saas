@@ -20,6 +20,7 @@ import {
   ChevronUp,
   Clipboard,
   ExternalLink,
+  Images,
   MessageSquareReply,
   PackageCheck,
   PackageSearch,
@@ -36,7 +37,9 @@ import {
   type CsOrderDetailFallback,
 } from '@/components/cs/cs-order-detail-modal'
 import { InquiryDraft, type InquiryDetailData } from '@/components/cs/inquiry-draft'
+import { InquiryAttachmentGallery } from '@/components/cs/inquiry-attachment-gallery'
 import { InquiryMarketplaceSummary } from '@/components/cs/inquiry-marketplace-summary'
+import { extractInquiryImages } from '@/lib/cs/inquiry-attachments'
 import {
   CLAIM_INSPECTION_FAULT_LABELS,
   CLAIM_INSPECTION_VERDICT_LABELS,
@@ -302,7 +305,34 @@ export function CsWorkbench({
     orderId: string | null
     fallback: CsOrderDetailFallback | null
   } | null>(null)
+  const [loadedInquiryMeta, setLoadedInquiryMeta] = useState<
+    Record<string, { question?: string; images?: string[] }>
+  >({})
   const inquiryRowRefs = useRef(new Map<string, HTMLElement>())
+
+  const handleInquiryMetaLoaded = useCallback(
+    (meta: { id: string; question?: string; images?: string[] }) => {
+      setLoadedInquiryMeta((current) => {
+        const prev = current[meta.id]
+        const prevImages = prev?.images ?? []
+        const nextImages = meta.images ?? []
+        const sameImages =
+          prevImages.length === nextImages.length
+          && prevImages.every((url, idx) => url === nextImages[idx])
+        if (prev && prev.question === meta.question && sameImages) {
+          return current
+        }
+        return {
+          ...current,
+          [meta.id]: {
+            question: meta.question,
+            images: meta.images,
+          },
+        }
+      })
+    },
+    [],
+  )
 
   const totalPages = Math.max(Math.ceil(total / pageSize), 1)
   const sourceLocked = Boolean(fixedSource)
@@ -423,6 +453,23 @@ export function CsWorkbench({
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [isInquiryMode, mergedTickets.length, navigateRelativeTicket])
+
+  const activeInquiryMeta =
+    activeSelected?.source === 'inquiry' ? loadedInquiryMeta[activeSelected.id] : undefined
+  const activeInquiryQuestion =
+    activeSelected?.source === 'inquiry'
+      ? (activeInquiryMeta?.question && activeInquiryMeta.question.trim().length > 0
+          ? activeInquiryMeta.question
+          : activeSelected.description)
+      : null
+  const activeInquiryImages = useMemo(() => {
+    if (!activeSelected || activeSelected.source !== 'inquiry') return []
+    const combinedRawImages = [
+      ...(activeSelected.images ?? []),
+      ...(activeInquiryMeta?.images ?? []),
+    ]
+    return extractInquiryImages({ images: combinedRawImages }, activeInquiryQuestion)
+  }, [activeInquiryMeta?.images, activeInquiryQuestion, activeSelected])
 
   const canGoPrevTicket = activeSelectedIndex > 0
   const canGoNextTicket =
@@ -875,18 +922,22 @@ export function CsWorkbench({
       </div>
 
       <div
+        data-testid={isInquiryMode ? 'inquiry-split-layout' : undefined}
         className={`grid min-h-0 flex-1 bg-gray-50 ${
           isInquiryMode
-            ? 'grid-cols-1 lg:grid-cols-[minmax(0,1fr)_440px] xl:grid-cols-[minmax(0,1fr)_480px] lg:overflow-hidden'
+            ? 'grid-cols-1 lg:grid-cols-[340px_minmax(0,1fr)] xl:grid-cols-[360px_minmax(0,1fr)] lg:overflow-hidden'
             : 'grid-cols-[minmax(760px,1fr)_420px]'
         }`}
       >
         {isInquiryMode ? (
-          <div className="flex min-h-0 min-w-0 flex-col bg-white lg:overflow-hidden">
+          <div
+            data-testid="inquiry-list-pane"
+            className="flex min-h-0 min-w-0 flex-col bg-white lg:overflow-hidden"
+          >
             {/* Compact Sticky List Toolbar: count + pageSize selector + quick prev/next inquiry */}
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-gray-50/80 px-3 py-1.5 text-xs text-gray-600">
-              <div className="flex items-center gap-2">
-                <span className="font-medium tabular-nums text-gray-800">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b bg-gray-50/80 px-2.5 py-1.5 text-xs text-gray-600">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-medium tabular-nums text-gray-800">
                   {total === 0 ? 0 : (page - 1) * pageSize + 1}-{Math.min(page * pageSize, total)} /{' '}
                   {total.toLocaleString('ko-KR')}건
                 </span>
@@ -904,7 +955,7 @@ export function CsWorkbench({
                         onClick={confirmNavigationIfDirty}
                         aria-current={active ? 'true' : undefined}
                         aria-label={`페이지당 ${size}개 보기`}
-                        className={`px-2 py-0.5 text-[11px] font-medium tabular-nums transition ${
+                        className={`px-1.5 py-0.5 text-[11px] font-medium tabular-nums transition ${
                           active
                             ? 'bg-gray-900 text-white'
                             : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
@@ -919,8 +970,8 @@ export function CsWorkbench({
 
               <div className="flex items-center gap-1">
                 {activeSelectedIndex >= 0 && (
-                  <span className="mr-1 text-[11px] tabular-nums text-gray-500">
-                    선택 {activeSelectedIndex + 1}/{mergedTickets.length}
+                  <span className="text-[11px] tabular-nums text-gray-500">
+                    {activeSelectedIndex + 1}/{mergedTickets.length}
                   </span>
                 )}
                 <button
@@ -948,12 +999,13 @@ export function CsWorkbench({
               </div>
             </div>
 
-            {/* Independently Scrollable High-Density Inquiry List */}
+            {/* Independently Scrollable Compact Side Inquiry List */}
             <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-gray-100 bg-white">
               {mergedTickets.map((ticket) => {
                 const rowKey = `${ticket.source}-${ticket.id}`
                 const isSelected =
                   activeSelected?.id === ticket.id && activeSelected.source === ticket.source
+                const rowPhotoCount = ticket.images?.length ?? 0
                 return (
                   <div
                     key={rowKey}
@@ -972,7 +1024,7 @@ export function CsWorkbench({
                         selectTicket(ticket)
                       }
                     }}
-                    className={`cursor-pointer border-l-2 px-3 py-1.5 transition hover:bg-gray-50 ${
+                    className={`cursor-pointer overflow-hidden border-l-2 px-2.5 py-2 transition hover:bg-gray-50 ${
                       isSelected
                         ? 'border-l-blue-600 bg-blue-50/75'
                         : ticket.needsHumanReview
@@ -980,11 +1032,14 @@ export function CsWorkbench({
                           : 'border-l-transparent'
                     }`}
                   >
-                    {/* Line 1: status + review/bot badge + marketplace + product/title + timestamp */}
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <div className="flex min-w-0 items-center gap-1.5">
+                    {/* Line 1: marketplace badge + status + review/bot badge + timestamp */}
+                    <div className="flex items-start justify-between gap-1.5 text-[11px]">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1">
+                        <span className="inline-flex shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-slate-700">
+                          {ticket.marketplaceName}
+                        </span>
                         <span
-                          className={`inline-flex shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium leading-none ring-1 ${statusClass(
+                          className={`inline-flex shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none ring-1 ${statusClass(
                             ticket.status,
                           )}`}
                         >
@@ -1000,49 +1055,43 @@ export function CsWorkbench({
                             봇 초안
                           </span>
                         )}
-                        <span className="shrink-0 font-medium text-gray-800">
-                          {ticket.marketplaceName}
-                        </span>
                         {ticket.channelName && (
-                          <span className="inline-flex shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-900 ring-1 ring-amber-200">
+                          <span className="inline-flex max-w-[140px] truncate rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-900 ring-1 ring-amber-200">
                             [{ticket.channelName}]
                           </span>
                         )}
-                        <span className="hidden shrink-0 text-[11px] text-gray-400 sm:inline">
-                          {ticket.typeLabel}
-                        </span>
-                        {ticket.productName ? (
-                          <span data-no-translate className="min-w-0 truncate font-medium text-gray-950">
-                            {ticket.productName}
-                          </span>
-                        ) : (
-                          <span className="min-w-0 truncate font-medium text-gray-950">
-                            {ticket.title}
-                          </span>
-                        )}
                       </div>
-                      <div
-                        className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-gray-500"
+                      <span
+                        className="shrink-0 pt-0.5 text-[10px] tabular-nums text-gray-500"
                         suppressHydrationWarning
                       >
-                        <span>{formatDateTime(ticket.requestedAt)}</span>
-                        {ticket.needsMarketplaceReply && (
-                          <span className="hidden text-[10px] text-gray-400 xl:inline">
-                            · {elapsedLabel(ticket.requestedAt)}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Line 2: 1-line truncated inquiry question + order/reference id */}
-                    <div className="mt-0.5 flex items-center justify-between gap-2 text-xs">
-                      <p className="min-w-0 flex-1 truncate text-gray-600">
-                        {ticket.description ?? '내용 없음'}
-                      </p>
-                      <span className="shrink-0 font-mono text-[11px] text-gray-400">
-                        {ticket.marketplaceOrderId ?? ticket.marketplaceReferenceId}
+                        {formatDateTime(ticket.requestedAt)}
                       </span>
                     </div>
+
+                    {/* Line 2: 1-line truncated product/title + optional photo count pill */}
+                    <div className="mt-1 flex items-center justify-between gap-1.5 text-xs">
+                      {ticket.productName ? (
+                        <span data-no-translate className="min-w-0 flex-1 truncate font-medium text-gray-950">
+                          {ticket.productName}
+                        </span>
+                      ) : (
+                        <span className="min-w-0 flex-1 truncate font-medium text-gray-950">
+                          {ticket.title}
+                        </span>
+                      )}
+                      {rowPhotoCount > 0 && (
+                        <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-indigo-700 ring-1 ring-indigo-200">
+                          <Images className="h-2.5 w-2.5" />
+                          {rowPhotoCount}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Line 3: 1-line truncated inquiry question preview */}
+                    <p className="mt-0.5 truncate text-[11px] text-gray-600">
+                      {ticket.description ?? '내용 없음'}
+                    </p>
                   </div>
                 )
               })}
@@ -1083,14 +1132,11 @@ export function CsWorkbench({
             </div>
 
             {/* Pinned Compact Pagination Footer */}
-            <div className="flex shrink-0 items-center justify-between border-t bg-white px-3 py-1.5 text-xs text-gray-600">
-              <span className="tabular-nums">
+            <div className="flex shrink-0 items-center justify-between border-t bg-white px-2.5 py-1.5 text-xs text-gray-600">
+              <span className="tabular-nums" title="키보드 ↑/↓ 또는 j/k로 빠른 이동">
                 페이지 {page} / {totalPages}
-                <span className="ml-2 hidden text-[11px] text-gray-400 sm:inline">
-                  (키보드 ↑/↓ 또는 j/k로 빠른 이동)
-                </span>
               </span>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1">
                 <Button
                   variant="outline"
                   size="sm"
@@ -1107,8 +1153,8 @@ export function CsWorkbench({
                   <ChevronLeft className="h-3.5 w-3.5" />
                   이전
                 </Button>
-                <span className="w-12 text-center text-xs tabular-nums">
-                  {page} / {totalPages}
+                <span className="w-10 text-center text-[11px] tabular-nums">
+                  {page}/{totalPages}
                 </span>
                 <Button
                   variant="outline"
@@ -1292,17 +1338,20 @@ export function CsWorkbench({
         )}
 
         <aside
-          className={`flex min-h-0 flex-col border-t bg-white lg:border-l lg:border-t-0 ${
+          data-testid={isInquiryMode ? 'inquiry-detail-pane' : undefined}
+          className={`flex min-h-0 min-w-0 flex-col border-t bg-white lg:border-l lg:border-t-0 ${
             isInquiryMode ? 'lg:overflow-hidden' : ''
           }`}
         >
           {activeSelected ? (
             <>
-              <div className={`shrink-0 border-b ${isInquiryMode ? 'px-3.5 py-2' : 'px-4 py-3'}`}>
-                <div className="flex items-start justify-between gap-2">
+              <div className={`shrink-0 border-b ${isInquiryMode ? 'px-5 py-3' : 'px-4 py-3'}`}>
+                <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <h2 className="truncate font-semibold text-gray-950">{activeSelected.title}</h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="truncate text-base font-semibold text-gray-950">
+                        {activeSelected.title}
+                      </h2>
                       <span
                         className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ring-1 ${statusClass(
                           activeSelected.status,
@@ -1310,15 +1359,25 @@ export function CsWorkbench({
                       >
                         {activeSelected.statusLabel}
                       </span>
+                      {activeSelected.needsHumanReview && (
+                        <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-900 ring-1 ring-amber-400">
+                          확인 필요
+                        </span>
+                      )}
                     </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-gray-500" suppressHydrationWarning>
-                      <span>{activeSelected.marketplaceName}</span>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-gray-500" suppressHydrationWarning>
+                      <span className="font-medium text-gray-700">{activeSelected.marketplaceName}</span>
                       {activeSelected.channelName && (
                         <span className="inline-flex rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-900 ring-1 ring-amber-200">
                           [{activeSelected.channelName}]
                         </span>
                       )}
                       <span>· {formatDateTime(activeSelected.requestedAt)}</span>
+                      {activeSelected.source === 'inquiry' && (
+                        <span className="font-mono text-[11px] text-gray-400">
+                          · {activeSelected.marketplaceReferenceId}
+                        </span>
+                      )}
                       {isSafeInquirySourceUrl(activeSelected.sourceUrl) && (
                         <a
                           href={activeSelected.sourceUrl}
@@ -1335,6 +1394,9 @@ export function CsWorkbench({
                   <div className="flex shrink-0 items-center gap-1">
                     {isInquiryMode && mergedTickets.length > 1 && (
                       <>
+                        <span className="mr-1 hidden text-[11px] text-gray-400 xl:inline">
+                          ↑/↓ 또는 j/k
+                        </span>
                         <button
                           type="button"
                           onClick={() => navigateRelativeTicket(-1)}
@@ -1381,9 +1443,111 @@ export function CsWorkbench({
 
               <div
                 className={`min-h-0 flex-1 overflow-y-auto ${
-                  isInquiryMode ? 'space-y-3 px-3.5 py-3' : 'space-y-4 px-4 py-4'
+                  isInquiryMode ? 'space-y-4 px-5 py-4' : 'space-y-4 px-4 py-4'
                 }`}
               >
+                {isInquiryMode ? (
+                  <section className="space-y-2 rounded-md border border-gray-200 bg-white px-4 py-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-semibold text-gray-500">주문 및 고객 정보</div>
+                      {(activeSelected.orderId || activeSelected.marketplaceOrderId) && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2.5 text-xs"
+                          onClick={() =>
+                            setOrderModalTarget({
+                              orderId: activeSelected.orderId,
+                              fallback: {
+                                marketplaceName: activeSelected.marketplaceName,
+                                marketplaceOrderId: activeSelected.marketplaceOrderId,
+                                marketplaceReferenceId: activeSelected.marketplaceReferenceId,
+                                productName: activeSelected.productName,
+                                optionName: activeSelected.optionName,
+                                buyerName: activeSelected.buyerName,
+                                recipientName: activeSelected.recipientName,
+                                requestedAt: activeSelected.requestedAt,
+                                description: activeInquiryQuestion ?? activeSelected.description,
+                                processingMemo: activeSelected.processingMemo,
+                              },
+                            })
+                          }
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          주문 상세
+                        </Button>
+                      )}
+                    </div>
+                    <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-3">
+                      <div className="min-w-0">
+                        <dt className="text-[11px] font-medium text-gray-500">주문번호</dt>
+                        <dd className="mt-0.5 truncate font-mono text-xs text-gray-900">
+                          {activeSelected.marketplaceOrderId || activeSelected.orderId ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOrderModalTarget({
+                                  orderId: activeSelected.orderId,
+                                  fallback: {
+                                    marketplaceName: activeSelected.marketplaceName,
+                                    marketplaceOrderId: activeSelected.marketplaceOrderId,
+                                    marketplaceReferenceId: activeSelected.marketplaceReferenceId,
+                                    productName: activeSelected.productName,
+                                    optionName: activeSelected.optionName,
+                                    buyerName: activeSelected.buyerName,
+                                    recipientName: activeSelected.recipientName,
+                                    requestedAt: activeSelected.requestedAt,
+                                    description: activeInquiryQuestion ?? activeSelected.description,
+                                    processingMemo: activeSelected.processingMemo,
+                                  },
+                                })
+                              }
+                              className="font-mono text-xs font-medium text-blue-700 underline-offset-2 hover:underline"
+                            >
+                              {activeSelected.marketplaceOrderId ?? '주문 요약 보기'}
+                            </button>
+                          ) : (
+                            <span>-</span>
+                          )}
+                        </dd>
+                      </div>
+                      <div className="min-w-0">
+                        <dt className="text-[11px] font-medium text-gray-500">상품</dt>
+                        <dd data-no-translate className="mt-0.5 break-words text-xs text-gray-900">
+                          {activeSelected.productName ?? '-'}
+                          {activeSelected.optionName && (
+                            <span className="ml-1 text-gray-500">({activeSelected.optionName})</span>
+                          )}
+                        </dd>
+                      </div>
+                      <div className="min-w-0">
+                        <dt className="text-[11px] font-medium text-gray-500">고객</dt>
+                        <dd className="mt-0.5 break-words text-xs text-gray-900">
+                          {activeSelected.buyerName ?? activeSelected.recipientName ?? '-'}
+                        </dd>
+                      </div>
+                    </dl>
+                    {(activeSelected.answeredAt || activeSelected.answerText) && (
+                      <dl className="grid grid-cols-[72px_1fr] gap-y-1.5 border-t border-gray-100 pt-2 text-xs">
+                        {activeSelected.answeredAt && (
+                          <>
+                            <dt className="text-gray-500">답변일시</dt>
+                            <dd className="text-gray-900">{formatDateTime(activeSelected.answeredAt)}</dd>
+                          </>
+                        )}
+                        {activeSelected.answerText && (
+                          <>
+                            <dt className="text-gray-500">답변</dt>
+                            <dd className="whitespace-pre-wrap break-words rounded bg-emerald-50/60 p-2 text-xs text-gray-900">
+                              {activeSelected.answerText}
+                            </dd>
+                          </>
+                        )}
+                      </dl>
+                    )}
+                  </section>
+                ) : (
                 <section className="space-y-2">
                   <div className="text-xs font-semibold text-gray-500">주문 및 고객 정보</div>
                   <dl className="grid grid-cols-[90px_1fr] gap-y-1 text-sm">
@@ -1526,18 +1690,34 @@ export function CsWorkbench({
                     )}
                   </div>
                 </section>
+                )}
 
                 {activeSelected.source === 'inquiry' && (
-                  <section className="space-y-1.5 rounded border border-gray-200 bg-gray-50 p-3">
-                    <div className="flex items-center justify-between text-xs font-semibold text-gray-700">
-                      <span>문의 원문</span>
+                  <section className="space-y-3 rounded-md border border-gray-200 bg-gray-50/80 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-gray-700">
+                      <div className="flex items-center gap-2">
+                        <span>문의 원문</span>
+                        {activeInquiryImages.length > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 ring-1 ring-indigo-200">
+                            <Images className="h-3 w-3" />
+                            첨부 {activeInquiryImages.length}장
+                          </span>
+                        )}
+                      </div>
                       <span className="font-mono text-[11px] font-normal text-gray-400">
                         {activeSelected.marketplaceReferenceId}
                       </span>
                     </div>
-                    <div className="whitespace-pre-wrap text-sm text-gray-900">
-                      {activeSelected.description ?? '-'}
+                    <div
+                      data-testid="inquiry-full-question"
+                      className="whitespace-pre-wrap break-words text-sm leading-relaxed text-gray-900"
+                    >
+                      {activeInquiryQuestion || '-'}
                     </div>
+                    <InquiryAttachmentGallery
+                      inquiryId={activeSelected.id}
+                      images={activeInquiryImages}
+                    />
                   </section>
                 )}
 
@@ -1586,6 +1766,7 @@ export function CsWorkbench({
                     initialInquiryId={initialInquiryDraft?.inquiryId}
                     initialData={!invalidatedBootstrap ? initialInquiryDraft?.data : null}
                     onDirtyChange={setDraftDirty}
+                    onInquiryMetaLoaded={handleInquiryMetaLoaded}
                     onStateSynced={(nextState: InquiryReplyState, nextLabel: string) => {
                       setLocalTicketOverrides((current) => ({
                         ...current,

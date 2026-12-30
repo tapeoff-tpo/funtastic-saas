@@ -671,4 +671,38 @@ describe('/api/cs/inquiries/[id] ORCA_INQUIRY_WEBHOOK_URL non-blocking notificat
       restoreWebhookEnv()
     }
   })
+
+  it('returns full verbatim multiline question and sanitized images from raw_data and question text', async () => {
+    const multilineQuestion = [
+      '■ 요청 사항',
+      '교환 요청드립니다.',
+      '첨부 URL: https://prs.ohouse.com/uploads/inline-check.jpg?w=1080',
+      '■ 확인된 내용',
+      '상세 내용 전문이 절삭 없이 반환되어야 합니다.',
+    ].join('\n')
+
+    await db
+      .update(inquiries)
+      .set({
+        question: multilineQuestion,
+        rawData: {
+          source: 'bot-ingest',
+          images: [
+            'https://prs.ohouse.com/uploads/raw-check.webp',
+            'javascript:alert(1)',
+            'data:image/png;base64,AAAA',
+          ],
+        },
+      })
+      .where(eq(inquiries.id, INQUIRY_ID))
+
+    const res = await GET(getReq(), { params })
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.inquiry.question).toBe(multilineQuestion)
+    expect(json.inquiry.images).toEqual([
+      'https://prs.ohouse.com/uploads/raw-check.webp',
+      'https://prs.ohouse.com/uploads/inline-check.jpg?w=1080',
+    ])
+  })
 })

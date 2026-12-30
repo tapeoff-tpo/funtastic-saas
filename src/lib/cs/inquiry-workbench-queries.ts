@@ -21,6 +21,7 @@ import {
 } from './inquiry-reply'
 import type { CsTicket, CsTicketStats, CsWorkstream } from './queries'
 import { extractInquiryChannelMeta } from './kakaobiz'
+import { extractInquiryImages } from './inquiry-attachments'
 
 export interface InquirySummaryCounts {
   unanswered: number
@@ -246,6 +247,12 @@ async function runInquiryWorkbenchQuery(
     rawSourceUrl: string | null
     rawChatUrl: string | null
     rawUrl: string | null
+    rawImages: unknown
+    rawImageUrls: unknown
+    rawImageUrlsSnake: unknown
+    rawAttachments: unknown
+    rawPhotoUrls: unknown
+    rawPhotos: unknown
     productName: string | null
     systemMarketplaceName: string | null
   }
@@ -312,7 +319,13 @@ async function runInquiryWorkbenchQuery(
         NULLIF(${inquiries.rawData}->>'channel', '') AS "rawChannel",
         NULLIF(${inquiries.rawData}->>'sourceUrl', '') AS "rawSourceUrl",
         NULLIF(${inquiries.rawData}->>'chatUrl', '') AS "rawChatUrl",
-        NULLIF(${inquiries.rawData}->>'url', '') AS "rawUrl"
+        NULLIF(${inquiries.rawData}->>'url', '') AS "rawUrl",
+        ${inquiries.rawData}->'images' AS "rawImages",
+        ${inquiries.rawData}->'imageUrls' AS "rawImageUrls",
+        ${inquiries.rawData}->'image_urls' AS "rawImageUrlsSnake",
+        ${inquiries.rawData}->'attachments' AS "rawAttachments",
+        ${inquiries.rawData}->'photoUrls' AS "rawPhotoUrls",
+        ${inquiries.rawData}->'photos' AS "rawPhotos"
       FROM ${inquiries}
       ${replyJobsJoin}
       LEFT JOIN ${orders} ON ${orders.id} = ${inquiries.orderId} AND ${orders.userId} = ${inquiries.userId}
@@ -350,6 +363,12 @@ async function runInquiryWorkbenchQuery(
         pi."rawSourceUrl",
         pi."rawChatUrl",
         pi."rawUrl",
+        pi."rawImages",
+        pi."rawImageUrls",
+        pi."rawImageUrlsSnake",
+        pi."rawAttachments",
+        pi."rawPhotoUrls",
+        pi."rawPhotos",
         first_item.product_name AS "productName",
         NULLIF(mc.metadata->>'systemMarketplaceName', '') AS "systemMarketplaceName"
       FROM paged_inquiries pi
@@ -489,6 +508,18 @@ async function runInquiryWorkbenchQuery(
       marketplaceInquiryId: row.marketplaceInquiryId,
     })
 
+    const inquiryImages = extractInquiryImages(
+      {
+        images: row.rawImages,
+        imageUrls: row.rawImageUrls,
+        image_urls: row.rawImageUrlsSnake,
+        attachments: row.rawAttachments,
+        photoUrls: row.rawPhotoUrls,
+        photos: row.rawPhotos,
+      },
+      row.question,
+    )
+
     return {
       id: row.id,
       source: 'inquiry',
@@ -519,6 +550,7 @@ async function runInquiryWorkbenchQuery(
       draftAuthorType,
       channelName: channelMeta.channelName,
       sourceUrl: channelMeta.sourceUrl,
+      images: inquiryImages,
     }
   })
 

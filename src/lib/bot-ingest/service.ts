@@ -18,7 +18,12 @@ import {
   extractClaimProcessingMemoFromRawData,
 } from '@/lib/orders/claim-attachments'
 import {
+  extractInquiryImagesFromRawData,
+  mergeInquiryImagesNonDestructively,
+} from '@/lib/cs/inquiry-attachments'
+import {
   normalizeBotIngestEntries,
+  shouldUpgradeInquiryQuestion,
   type BotEntityType,
   type NormalizedBotClaim,
   type NormalizedBotInquiry,
@@ -1001,6 +1006,35 @@ function isActiveProcessingJob(
   return job.leaseExpiresAt.getTime() > now.getTime()
 }
 
+function buildInquiryNonDestructivePatch(
+  existing: {
+    orderId: string | null
+    question: string
+    rawData: Record<string, unknown> | null
+  },
+  inquiry: NormalizedBotInquiry,
+  linkedOrderId: string | null,
+): {
+  hasContentEnrichment: boolean
+  nextQuestion: string | null
+  mergedImages: string[] | null
+  nextOrderId: string | null
+} {
+  const nextQuestion = shouldUpgradeInquiryQuestion(existing.question, inquiry.question)
+    ? inquiry.question.trim()
+    : null
+  const existingImages = extractInquiryImagesFromRawData(existing.rawData)
+  const mergedImages = mergeInquiryImagesNonDestructively(existingImages, inquiry.images)
+  const nextOrderId = !existing.orderId && linkedOrderId ? linkedOrderId : null
+
+  return {
+    hasContentEnrichment: Boolean(nextQuestion || mergedImages),
+    nextQuestion,
+    mergedImages,
+    nextOrderId,
+  }
+}
+
 async function inspectInquiryCandidate(
   userId: string,
   inquiry: NormalizedBotInquiry,
@@ -1010,6 +1044,7 @@ async function inspectInquiryCandidate(
       id: inquiries.id,
       orderId: inquiries.orderId,
       marketplaceOrderId: inquiries.marketplaceOrderId,
+      question: inquiries.question,
       answeredAt: inquiries.answeredAt,
       rawData: inquiries.rawData,
     })
@@ -1042,6 +1077,11 @@ async function inspectInquiryCandidate(
         message: '기존 문의와 동일한 원본 ID이지만 주문번호가 달라 보류했습니다.',
       }
     }
+
+    const linkedOrderId = existing.orderId
+      ? existing.orderId
+      : await resolveLinkedOrderId(userId, inquiry.marketplaceId, inquiry.marketplaceOrderId)
+    const enrichmentPatch = buildInquiryNonDestructivePatch(existing, inquiry, linkedOrderId)
 
     // Non-destructive completion update preview: unanswered -> answered only (never downgrade answered).
     if (existing.answeredAt === null && hasIncomingInquiryCompletion(inquiry)) {
@@ -1088,9 +1128,31 @@ async function inspectInquiryCandidate(
         marketplaceOrderId: inquiry.marketplaceOrderId,
         status: 'would_update',
         recordId: existing.id,
-        linkedOrderId: existing.orderId,
+        linkedOrderId: enrichmentPatch.nextOrderId ?? existing.orderId,
         reasonCode: 'WOULD_MARK_ANSWERED',
-        message: '기존 미답변 문의에 답변 완료(answeredAt/answer)를 비파괴 반영할 예정입니다.',
+        message: enrichmentPatch.hasContentEnrichment
+          ? '기존 미답변 문의에 답변 완료(answeredAt/answer)와 상세 원문·첨부 사진을 비파괴 반영할 예정입니다.'
+          : '기존 미답변 문의에 답변 완료(answeredAt/answer)를 비파괴 반영할 예정입니다.',
+      }
+    }
+
+    if (enrichmentPatch.hasContentEnrichment) {
+      return {
+        index: inquiry.index,
+        entityType: 'inquiry',
+        marketplaceId: inquiry.marketplaceId,
+        externalId: inquiry.marketplaceInquiryId,
+        marketplaceOrderId: inquiry.marketplaceOrderId,
+        status: 'would_update',
+        recordId: existing.id,
+        linkedOrderId: enrichmentPatch.nextOrderId ?? existing.orderId,
+        reasonCode: 'WOULD_ENRICH_INQUIRY',
+        message:
+          enrichmentPatch.nextQuestion && enrichmentPatch.mergedImages
+            ? '기존 문의의 상세 원문과 첨부 사진을 비파괴 보완할 예정입니다.'
+            : enrichmentPatch.nextQuestion
+              ? '기존 문의의 상세 원문을 비파괴 보완할 예정입니다.'
+              : '기존 문의에 첨부 사진을 비파괴 추가할 예정입니다.',
       }
     }
 
@@ -1156,6 +1218,7 @@ async function insertInquiryAtomically(
         id: inquiries.id,
         orderId: inquiries.orderId,
         marketplaceOrderId: inquiries.marketplaceOrderId,
+        question: inquiries.question,
         answeredAt: inquiries.answeredAt,
         rawData: inquiries.rawData,
       })
@@ -1188,6 +1251,25 @@ async function insertInquiryAtomically(
           message: '기존 문의와 동일한 원본 ID이지만 주문번호가 달라 보류했습니다.',
         }
       }
+
+      let linkedOrderId = existing.orderId
+      if (!linkedOrderId && inquiry.marketplaceOrderId) {
+        const [match] = await tx
+          .select({ id: orders.id })
+          .from(orders)
+          .where(
+            and(
+              eq(orders.userId, userId),
+              eq(orders.marketplaceId, inquiry.marketplaceId),
+              eq(orders.marketplaceOrderId, inquiry.marketplaceOrderId),
+              eq(orders.isCopy, false),
+            ),
+          )
+          .limit(1)
+        linkedOrderId = match?.id ?? null
+      }
+
+      const enrichmentPatch = buildInquiryNonDestructivePatch(existing, inquiry, linkedOrderId)
 
       // Non-destructive completion update: unanswered (answered_at IS NULL) -> answered only.
       // Never downgrades or overwrites an already-answered inquiry.
@@ -1258,23 +1340,6 @@ async function insertInquiryAtomically(
           }
         }
 
-        let linkedOrderId = existing.orderId
-        if (!linkedOrderId && inquiry.marketplaceOrderId) {
-          const [match] = await tx
-            .select({ id: orders.id })
-            .from(orders)
-            .where(
-              and(
-                eq(orders.userId, userId),
-                eq(orders.marketplaceId, inquiry.marketplaceId),
-                eq(orders.marketplaceOrderId, inquiry.marketplaceOrderId),
-                eq(orders.isCopy, false),
-              ),
-            )
-            .limit(1)
-          linkedOrderId = match?.id ?? null
-        }
-
         const existingAnswer = readExistingAnswerText(existing.rawData)
         const incomingStatus =
           typeof inquiry.rawData.originalStatus === 'string' && inquiry.rawData.originalStatus.trim()
@@ -1287,6 +1352,14 @@ async function insertInquiryAtomically(
           ...(botId ? { externalSyncedBy: botId } : {}),
           ...(incomingStatus ? { externalStatus: incomingStatus } : {}),
           ...(!existingAnswer && trimmedAnswer ? { answer: trimmedAnswer } : {}),
+          ...(enrichmentPatch.nextQuestion ? { originalText: enrichmentPatch.nextQuestion } : {}),
+          ...(enrichmentPatch.mergedImages ? { images: enrichmentPatch.mergedImages } : {}),
+          ...(enrichmentPatch.hasContentEnrichment
+            ? {
+                contentEnrichedAt: now.toISOString(),
+                ...(botId ? { contentEnrichedBy: botId } : {}),
+              }
+            : {}),
         }
 
         const updatedRows = await tx
@@ -1295,6 +1368,7 @@ async function insertInquiryAtomically(
             orderId: linkedOrderId
               ? sql`COALESCE(${inquiries.orderId}, ${linkedOrderId}::uuid)`
               : sql`${inquiries.orderId}`,
+            ...(enrichmentPatch.nextQuestion ? { question: enrichmentPatch.nextQuestion } : {}),
             answeredAt: sql`COALESCE(${inquiries.answeredAt}, ${effectiveAnsweredAt.toISOString()}::timestamptz)`,
             rawData: sql`COALESCE(${inquiries.rawData}, '{}'::jsonb) || ${JSON.stringify(rawPatch)}::jsonb`,
             updatedAt: now,
@@ -1429,7 +1503,55 @@ async function insertInquiryAtomically(
           recordId: existing.id,
           linkedOrderId: updatedRows[0].orderId,
           reasonCode: 'UPDATED_ANSWERED',
-          message: '기존 미답변 문의에 답변 완료(answeredAt/answer)를 비파괴 반영했습니다.',
+          message: enrichmentPatch.hasContentEnrichment
+            ? '기존 미답변 문의에 답변 완료(answeredAt/answer)와 상세 원문·첨부 사진을 비파괴 반영했습니다.'
+            : '기존 미답변 문의에 답변 완료(answeredAt/answer)를 비파괴 반영했습니다.',
+        }
+      }
+
+      // Non-destructive content & attachment enrichment:
+      // Upgrades short/truncated summary -> full detailed question and appends missing image URLs.
+      // Preserves answeredAt, rawData._csDraft/_botDraft, and inquiry_reply_jobs untouched.
+      if (enrichmentPatch.hasContentEnrichment) {
+        const now = new Date()
+        const rawPatch: Record<string, unknown> = {
+          ...(enrichmentPatch.nextQuestion ? { originalText: enrichmentPatch.nextQuestion } : {}),
+          ...(enrichmentPatch.mergedImages ? { images: enrichmentPatch.mergedImages } : {}),
+          contentEnrichedAt: now.toISOString(),
+          ...(botId ? { contentEnrichedBy: botId } : {}),
+        }
+
+        const [updatedRow] = await tx
+          .update(inquiries)
+          .set({
+            ...(enrichmentPatch.nextOrderId
+              ? { orderId: sql`COALESCE(${inquiries.orderId}, ${enrichmentPatch.nextOrderId}::uuid)` }
+              : {}),
+            ...(enrichmentPatch.nextQuestion ? { question: enrichmentPatch.nextQuestion } : {}),
+            rawData: sql`COALESCE(${inquiries.rawData}, '{}'::jsonb) || ${JSON.stringify(rawPatch)}::jsonb`,
+            updatedAt: now,
+          })
+          .where(and(eq(inquiries.id, existing.id), eq(inquiries.userId, userId)))
+          .returning({ id: inquiries.id, orderId: inquiries.orderId })
+
+        if (updatedRow) {
+          return {
+            index: inquiry.index,
+            entityType: 'inquiry',
+            marketplaceId: inquiry.marketplaceId,
+            externalId: inquiry.marketplaceInquiryId,
+            marketplaceOrderId: inquiry.marketplaceOrderId,
+            status: 'updated',
+            recordId: updatedRow.id,
+            linkedOrderId: updatedRow.orderId,
+            reasonCode: 'UPDATED_INQUIRY_ENRICHED',
+            message:
+              enrichmentPatch.nextQuestion && enrichmentPatch.mergedImages
+                ? '기존 문의의 상세 원문과 첨부 사진을 비파괴 보완했습니다.'
+                : enrichmentPatch.nextQuestion
+                  ? '기존 문의의 상세 원문을 비파괴 보완했습니다.'
+                  : '기존 문의에 첨부 사진을 비파괴 추가했습니다.',
+          }
         }
       }
 

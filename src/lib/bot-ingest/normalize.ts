@@ -9,6 +9,11 @@ import {
   validateAndNormalizeClaimImages,
 } from '@/lib/orders/claim-attachments'
 import {
+  INQUIRY_IMAGE_RAW_KEYS,
+  mergeInquiryImagesNonDestructively,
+  validateAndNormalizeInquiryImages,
+} from '@/lib/cs/inquiry-attachments'
+import {
   extractInquiryChannelName,
   getKakaoBizChannelSlug,
   INQUIRY_CHANNEL_NAME_KEYS,
@@ -130,8 +135,38 @@ export interface NormalizedBotInquiry {
   answeredAt: Date | null
   externalCompleted: boolean
   productName: string | null
+  images: string[]
   rawData: Record<string, unknown>
   missingForInsert?: { reasonCode: string; message: string }
+}
+
+/**
+ * Determines whether an incoming inquiry question text should non-destructively upgrade
+ * an existing stored question (blank -> text, ellipsis summary -> full text, or shorter -> longer).
+ * Never downgrades a longer full question to a shorter summary.
+ */
+export function shouldUpgradeInquiryQuestion(
+  existingQuestion: string | null | undefined,
+  incomingQuestion: string | null | undefined,
+): boolean {
+  const existing = (existingQuestion ?? '').trim()
+  const incoming = (incomingQuestion ?? '').trim()
+  if (!incoming) return false
+  if (existing === incoming) return false
+
+  if (existing.length === 0) return true
+
+  const existingHasEllipsis = /(?:\.{2,}|…)\s*$/.test(existing)
+  const incomingHasEllipsis = /(?:\.{2,}|…)\s*$/.test(incoming)
+  if (existingHasEllipsis && !incomingHasEllipsis) {
+    const existingBase = existing.replace(/(?:\.{2,}|…)+\s*$/, '').trim()
+    if (existingBase.length === 0) return true
+    if (incoming.startsWith(existingBase) && incoming.length >= existingBase.length) {
+      return true
+    }
+  }
+
+  return incoming.length > existing.length
 }
 
 export interface NormalizationErrorEntry {
@@ -1585,9 +1620,69 @@ function normalizeSingleInquiry(
     }
   }
 
+  // Validate optional attachment image URLs (http/https only, max 15, block data:/javascript:)
+  const imageFieldSources: unknown[] = []
+  for (const key of INQUIRY_IMAGE_RAW_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(raw, key) && raw[key] !== undefined && raw[key] !== null) {
+      imageFieldSources.push(raw[key])
+    }
+  }
+  if (questionInfo) {
+    for (const key of INQUIRY_IMAGE_RAW_KEYS) {
+      if (
+        Object.prototype.hasOwnProperty.call(questionInfo, key)
+        && questionInfo[key] !== undefined
+        && questionInfo[key] !== null
+      ) {
+        imageFieldSources.push(questionInfo[key])
+      }
+    }
+  }
+
+  const validatedImagesSet = new Set<string>()
+  const collectedImages: string[] = []
+  for (const source of imageFieldSources) {
+    const validated = validateAndNormalizeInquiryImages(source)
+    if (!validated.ok) {
+      return {
+        ok: false,
+        error: {
+          index: entry.index,
+          entityType: 'inquiry',
+          marketplaceId,
+          externalId: marketplaceInquiryId,
+          marketplaceOrderId,
+          reasonCode: 'INVALID_IMAGE_URL',
+          message: validated.error,
+        },
+      }
+    }
+    for (const url of validated.urls) {
+      if (!validatedImagesSet.has(url)) {
+        validatedImagesSet.add(url)
+        collectedImages.push(url)
+      }
+    }
+  }
+  const mergedImageCheck = validateAndNormalizeInquiryImages(collectedImages)
+  if (!mergedImageCheck.ok) {
+    return {
+      ok: false,
+      error: {
+        index: entry.index,
+        entityType: 'inquiry',
+        marketplaceId,
+        externalId: marketplaceInquiryId,
+        marketplaceOrderId,
+        reasonCode: 'INVALID_IMAGE_URL',
+        message: mergedImageCheck.error,
+      },
+    }
+  }
+
   let missingForInsert: { reasonCode: string; message: string } | undefined
   if (!question) {
-    if (!externalCompleted) {
+    if (!externalCompleted && mergedImageCheck.urls.length === 0) {
       return {
         ok: false,
         error: {
@@ -1606,20 +1701,8 @@ function normalizeSingleInquiry(
       message: '문의 원문(question / originalText / content)이 필요합니다.',
     }
   } else if (!requestedAt) {
-    if (!externalCompleted) {
-      return {
-        ok: false,
-        error: {
-          index: entry.index,
-          entityType: 'inquiry',
-          marketplaceId,
-          externalId: marketplaceInquiryId,
-          marketplaceOrderId,
-          reasonCode: 'MISSING_REQUESTED_AT',
-          message: '유효한 문의 접수일시(requestedAt)가 필요합니다.',
-        },
-      }
-    }
+    // Allow lightweight detail-enrichment / completion updates against existing inquiries
+    // while still rejecting non-existent inserts with MISSING_REQUESTED_AT.
     missingForInsert = {
       reasonCode: 'MISSING_REQUESTED_AT',
       message: '유효한 문의 접수일시(requestedAt)가 필요합니다.',
@@ -1671,6 +1754,11 @@ function normalizeSingleInquiry(
 
   const scrubbedRawSource = scrubDisallowedUrisFromRawData(rawSource)
   const sanitizedRawSource = isRecord(scrubbedRawSource) ? scrubbedRawSource : {}
+  delete sanitizedRawSource.imageUrls
+  delete sanitizedRawSource.image_urls
+  delete sanitizedRawSource.attachments
+  delete sanitizedRawSource.photoUrls
+  delete sanitizedRawSource.photos
 
   return {
     ok: true,
@@ -1687,6 +1775,7 @@ function normalizeSingleInquiry(
       answeredAt,
       externalCompleted,
       productName,
+      images: mergedImageCheck.urls,
       rawData: {
         ...sanitizedRawSource,
         source: 'bot-ingest',
@@ -1694,6 +1783,7 @@ function normalizeSingleInquiry(
         ...(botId ? { botId } : {}),
         marketplaceOrderId,
         ...(question ? { originalText: question } : {}),
+        ...(mergedImageCheck.urls.length > 0 ? { images: mergedImageCheck.urls } : {}),
         answer,
         answeredAt: answeredAt ? answeredAt.toISOString() : null,
         originalStatus: rawStatus ?? (answeredAt ? 'completed' : 'requested'),
@@ -1955,6 +2045,18 @@ export function normalizeBotIngestEntries(params: {
           message: '동일 배치 내 문의 원본 ID가 다른 주문번호와 충돌합니다.',
         })
       } else {
+        if (shouldUpgradeInquiryQuestion(existing.question, result.value.question)) {
+          existing.question = result.value.question
+          existing.rawData.originalText = result.value.question
+        }
+        const mergedInBatchImages = mergeInquiryImagesNonDestructively(
+          existing.images,
+          result.value.images,
+        )
+        if (mergedInBatchImages) {
+          existing.images = mergedInBatchImages
+          existing.rawData.images = mergedInBatchImages
+        }
         inBatchDuplicateSkips.push({
           index: subEntry.index,
           entityType: 'inquiry',

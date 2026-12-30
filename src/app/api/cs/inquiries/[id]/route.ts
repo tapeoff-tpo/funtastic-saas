@@ -15,6 +15,7 @@ import {
 } from '@/lib/cs/inquiry-reply'
 import { loadLatestInquiryEvidence } from '@/lib/cs/inquiry-evidence'
 import { extractInquiryChannelMeta } from '@/lib/cs/kakaobiz'
+import { extractInquiryImages } from '@/lib/cs/inquiry-attachments'
 import { db } from '@/lib/db'
 import {
   inquiries,
@@ -519,6 +520,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     question: row.question,
     marketplaceInquiryId: row.marketplaceInquiryId,
   })
+  const inquiryImages = extractInquiryImages(row.rawData, row.question)
 
   return NextResponse.json({
     canEdit: auth.canEdit,
@@ -532,6 +534,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       answeredAt,
       channelName: channelMeta.channelName,
       sourceUrl: channelMeta.sourceUrl,
+      images: inquiryImages,
     },
     reply,
     events: serializeEvents(eventRows),

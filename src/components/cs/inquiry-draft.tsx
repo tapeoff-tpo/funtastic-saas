@@ -75,8 +75,10 @@ export type InquiryDetailData = {
     id?: string
     marketplaceId?: string
     marketplaceInquiryId?: string
+    question?: string
     channelName?: string | null
     sourceUrl?: string | null
+    images?: string[]
   }
   reply?: ReplySnapshot
   events?: ReplyEvent[]
@@ -236,6 +238,7 @@ export function InquiryDraft({
   initialInquiryId,
   onDirtyChange,
   onStateSynced,
+  onInquiryMetaLoaded,
 }: {
   id: string
   marketplaceId?: string
@@ -245,6 +248,7 @@ export function InquiryDraft({
   initialInquiryId?: string
   onDirtyChange: (dirty: boolean) => void
   onStateSynced?: (nextState: InquiryReplyState, nextLabel: string) => void
+  onInquiryMetaLoaded?: (meta: { id: string; question?: string; images?: string[] }) => void
 }) {
   const bootstrap =
     initialInquiryId === id && initialData?.reply && typeof initialData.canEdit === 'boolean'
@@ -266,7 +270,16 @@ export function InquiryDraft({
     setError('')
     setNotice('')
     setReasonNote('')
-    if (bootstrap) return () => controller.abort()
+    if (bootstrap) {
+      if (bootstrap.inquiry) {
+        onInquiryMetaLoaded?.({
+          id,
+          question: bootstrap.inquiry.question,
+          images: bootstrap.inquiry.images,
+        })
+      }
+      return () => controller.abort()
+    }
     setData(null)
     fetch(`/api/cs/inquiries/${id}`, { signal: controller.signal })
       .then(async (res) => {
@@ -275,6 +288,13 @@ export function InquiryDraft({
       })
       .then((value) => {
         setData(value)
+        if (value.inquiry) {
+          onInquiryMetaLoaded?.({
+            id,
+            question: value.inquiry.question,
+            images: value.inquiry.images,
+          })
+        }
         const reply = deriveFallbackReply(value)
         setText(activeSnapshotText(reply))
         onDirtyChange(false)
@@ -283,7 +303,7 @@ export function InquiryDraft({
         if (e.name !== 'AbortError') setError(e.message)
       })
     return () => controller.abort()
-  }, [id, onDirtyChange, bootstrap])
+  }, [id, onDirtyChange, onInquiryMetaLoaded, bootstrap])
 
   const reply = data ? deriveFallbackReply(data) : null
   const effectiveMarketplaceId = data?.inquiry?.marketplaceId ?? marketplaceId ?? ''
@@ -449,6 +469,13 @@ export function InquiryDraft({
 
       setData(fresh)
       setConflict(null)
+      if (fresh.inquiry) {
+        onInquiryMetaLoaded?.({
+          id,
+          question: fresh.inquiry.question,
+          images: fresh.inquiry.images,
+        })
+      }
 
       if (adoptServerText || freshLocked) {
         setText(serverText)
@@ -481,7 +508,7 @@ export function InquiryDraft({
   const inventoryRows = data.evidence.inventory ?? []
 
   return (
-    <section className="space-y-3 rounded border p-3 text-sm">
+    <section className="space-y-3.5 rounded-md border border-gray-200 bg-white p-4 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <h3 className="font-semibold text-gray-950">최신 주문·배송·재고 및 답변 검수</h3>
@@ -532,7 +559,7 @@ export function InquiryDraft({
       )}
 
       {/* Latest Order / Product / Delivery / Inventory Summary (NO past answers) */}
-      <div className="space-y-1.5 rounded border border-gray-200 bg-gray-50/80 p-2.5 text-xs text-gray-700">
+      <div className="space-y-1.5 rounded-md border border-gray-200 bg-gray-50/80 p-3 text-xs leading-relaxed text-gray-700">
         <div className="font-semibold text-gray-900">최신 주문·배송·재고 요약</div>
         <p>
           주문:{' '}
@@ -720,8 +747,8 @@ export function InquiryDraft({
             setText(nextValue)
             onDirtyChange(nextValue.trim() !== baselineText.trim())
           }}
-          rows={7}
-          className={`w-full rounded border p-2 text-sm ${
+          rows={9}
+          className={`min-h-[220px] w-full resize-y rounded-md border p-3 text-sm leading-relaxed ${
             editorReadOnly
               ? 'bg-gray-50 text-gray-700'
               : needsHumanReview

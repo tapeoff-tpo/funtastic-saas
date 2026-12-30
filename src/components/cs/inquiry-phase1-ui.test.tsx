@@ -1270,4 +1270,181 @@ describe('InquiryDraft & CsWorkbench 3-stage UI', () => {
       '/cs/inquiries?marketplace=ohouse&replyStatus=all&page=1',
     )
   })
+
+  it('uses compact left list (340~360px) with wide right main detail pane, renders full multiline question without clamping, shows safe photo gallery with error fallback, and blocks unsafe URLs', async () => {
+    const longMultilineQuestion = [
+      '■ 요청 사항',
+      '오늘의집 고객센터에서 접수된 파손 교환 요청 건입니다.',
+      '',
+      '■ 확인된 내용',
+      '배송 중 상단 모서리가 파손되어 수령하셨고, 고객님께서 현장 사진을 첨부해 주셨습니다.',
+      '본문 첨부 사진: https://prs.ohouse.com/apne2/any/uploads/inline-photo.webp?w=1080',
+      '차단되어야 하는 위험 링크: javascript:alert(1).jpg data:image/png;base64,AAAA.png',
+      '',
+      '■ 회신 부탁드릴 내용',
+      '재출고 가능 일정과 회수 택배사 접수 여부를 상세히 회신 부탁드립니다.',
+    ].join('\n')
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            canEdit: true,
+            inquiry: {
+              id: 'inq-ohouse-long',
+              marketplaceId: 'ohouse',
+              marketplaceInquiryId: 'OH-CS-99100',
+              question: longMultilineQuestion,
+              images: [
+                'https://prs.ohouse.com/apne2/any/uploads/raw-photo-1.jpg',
+                'javascript:alert(1)',
+                'data:image/png;base64,iVBORw0KGgo=',
+              ],
+            },
+            answeredAt: null,
+            draft: null,
+            reply: {
+              state: 'drafted',
+              draftText: '안녕하세요. 파손 사진 확인 후 신속히 교환 출고 도와드리겠습니다.',
+              draftVersion: 1,
+              authorType: 'bot',
+              authorId: null,
+              needsHumanReview: false,
+              reviewReason: null,
+              draftUpdatedAt: '2026-12-30T02:00:00.000Z',
+              approvedText: null,
+              approvedVersion: null,
+              approvedRevision: null,
+              approvedBy: null,
+              approvedAt: null,
+              holdReason: null,
+              completionSource: null,
+              completedAt: null,
+              claimed: false,
+              lastErrorCode: null,
+              lastErrorSummary: null,
+            },
+            events: [],
+            evidence: {
+              orderId: null,
+              orderStatus: null,
+              collectedAt: null,
+              orderUpdatedAt: null,
+              marketplaceOrderId: 'OH-ORD-99100',
+              order: null,
+              items: [],
+              masterProducts: [],
+              delivery: [],
+              inventory: [],
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+    )
+
+    const tickets: SerializableCsTicket[] = [
+      {
+        id: 'inq-ohouse-long',
+        source: 'inquiry',
+        workstream: 'cs',
+        title: '고객문의',
+        description: longMultilineQuestion,
+        answerText: null,
+        answeredAt: null,
+        status: 'drafted',
+        statusLabel: '초안 준비',
+        type: 'callcenter',
+        typeLabel: '고객문의',
+        marketplaceId: 'ohouse',
+        marketplaceName: '오늘의집',
+        marketplaceReferenceId: 'OH-CS-99100',
+        orderId: null,
+        internalNo: null,
+        marketplaceOrderId: 'OH-ORD-99100',
+        buyerName: '가명고객',
+        recipientName: null,
+        productName: '원목 수납장',
+        requestedAt: '2026-12-30T01:00:00.000Z',
+        updatedAt: '2026-12-30T01:00:00.000Z',
+        needsLogistics: false,
+        needsMarketplaceReply: true,
+        draftAuthorType: 'bot',
+        images: [
+          'https://prs.ohouse.com/apne2/any/uploads/raw-photo-1.jpg',
+          'javascript:alert(1)',
+          'data:image/png;base64,iVBORw0KGgo=',
+        ],
+      },
+    ]
+
+    render(
+      <CsWorkbench
+        tickets={tickets}
+        stats={{ total: 1, open: 1, logistics: 0, marketplaceReply: 1, completed: 0 }}
+        total={1}
+        marketplaces={[{ value: 'ohouse', label: '오늘의집' }]}
+        page={1}
+        pageSize={15}
+        basePath="/cs/inquiries"
+        fixedSource="inquiry"
+        title="문의"
+        showBarcodeLookup={false}
+        showInspectionTools={false}
+        inquirySummary={SAMPLE_SUMMARY}
+        replyStatus="active"
+        filters={{
+          source: 'inquiry',
+          workstream: 'all',
+          marketplace: 'ohouse',
+          status: 'active',
+          search: '',
+        }}
+      />,
+    )
+
+    // 1. Split layout: compact left (340px / 360px) + main right (minmax(0,1fr))
+    const splitLayout = screen.getByTestId('inquiry-split-layout')
+    expect(splitLayout.className).toContain('lg:grid-cols-[340px_minmax(0,1fr)]')
+    expect(splitLayout.className).toContain('xl:grid-cols-[360px_minmax(0,1fr)]')
+    expect(screen.getByTestId('inquiry-list-pane')).toBeInTheDocument()
+    expect(screen.getByTestId('inquiry-detail-pane')).toBeInTheDocument()
+
+    // 2. Full multiline inquiry question rendered verbatim with whitespace-pre-wrap & zero clamping
+    const fullQuestionEl = screen.getByTestId('inquiry-full-question')
+    expect(fullQuestionEl.className).toContain('whitespace-pre-wrap')
+    expect(fullQuestionEl.className).toContain('break-words')
+    expect(fullQuestionEl.className).not.toContain('line-clamp')
+    expect(fullQuestionEl.className).not.toContain('truncate')
+    expect(fullQuestionEl.className).not.toContain('max-h-')
+    expect(fullQuestionEl.textContent).toBe(longMultilineQuestion)
+
+    // 3. Draft editor textarea has generous min-h-[220px] + resize-y
+    const textarea = (await screen.findByLabelText('문의 답변 초안')) as HTMLTextAreaElement
+    expect(textarea.className).toContain('min-h-[220px]')
+    expect(textarea.className).toContain('resize-y')
+
+    // 4. Attachment photo gallery renders both raw_data image and inline question image, blocking javascript:/data:
+    const gallery = await screen.findByTestId('inquiry-attachment-gallery')
+    expect(screen.getByTestId('inquiry-attachment-count')).toHaveTextContent('2장')
+
+    const links = gallery.querySelectorAll('a')
+    expect(links).toHaveLength(2)
+    expect(links[0].getAttribute('href')).toBe('https://prs.ohouse.com/apne2/any/uploads/raw-photo-1.jpg')
+    expect(links[0].getAttribute('target')).toBe('_blank')
+    expect(links[0].getAttribute('rel')).toBe('noopener noreferrer')
+    expect(links[1].getAttribute('href')).toBe('https://prs.ohouse.com/apne2/any/uploads/inline-photo.webp?w=1080')
+    expect(links[1].getAttribute('target')).toBe('_blank')
+    expect(links[1].getAttribute('rel')).toBe('noopener noreferrer')
+    expect(gallery.innerHTML).not.toContain('javascript:')
+    expect(gallery.innerHTML).not.toContain('data:image')
+
+    // 5. Image load failure renders safe fallback link opening original in new tab
+    const firstImg = gallery.querySelector('img') as HTMLImageElement
+    expect(firstImg).toBeTruthy()
+    fireEvent.error(firstImg)
+    expect(screen.getByText('미리보기 불가')).toBeInTheDocument()
+    expect(screen.getByText('원본 새 탭 열기')).toBeInTheDocument()
+  })
 })

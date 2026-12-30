@@ -37,6 +37,7 @@ vi.mock('@/lib/admin-accounts/queries', () => ({
   getWorkspaceUserId: async () => state.workspace,
 }))
 
+import { revalidatePath } from 'next/cache'
 import { GET as getBotIndex } from '@/app/api/bot/inquiries/route'
 import { GET as getDraftTargets } from '@/app/api/bot/inquiries/draft-targets/route'
 import { POST as postBotDraft } from '@/app/api/bot/inquiries/[id]/draft/route'
@@ -1416,5 +1417,241 @@ describe('3-stage Bot Inquiry Workflow (Stage 1 ingest/draft + Stage 2 approve +
       .where(eq(schema.inquiries.id, byExtId['OH-SYNC-HELD'].id))
     expect(heldAfterDowngrade.answeredAt).not.toBeNull()
     expect(heldAfterDowngrade.rawData.answer).toBe('보류 건 외부 답변')
+  })
+
+  it('non-destructively upgrades short inquiry summaries to full multiline text & images via POST /api/bot/ingest/inquiries, blocks downgrades & unsafe URLs, and preserves reply jobs', async () => {
+    vi.mocked(revalidatePath).mockClear()
+
+    // 1. Reject unsafe image URLs (base64 & javascript:) and >15 images with 0 DB writes
+    const unsafeRes = await postBotIngestInquiries(
+      new NextRequest('http://localhost/api/bot/ingest/inquiries', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'ohouse-detail-bot'),
+        body: JSON.stringify({
+          marketplaceId: 'ohouse',
+          inquiries: [
+            {
+              inquiryId: 'OH-BAD-IMG-1',
+              question: '사진 첨부 문의',
+              requestedAt: '2026-12-30T01:00:00Z',
+              images: ['data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=='],
+            },
+            {
+              inquiryId: 'OH-BAD-IMG-2',
+              question: '사진 첨부 문의 2',
+              requestedAt: '2026-12-30T01:05:00Z',
+              imageUrls: ['javascript:alert(1)'],
+            },
+          ],
+        }),
+      }),
+    )
+    expect(unsafeRes.status).toBe(200)
+    const unsafeJson = await unsafeRes.json()
+    expect(unsafeJson.summary).toMatchObject({ received: 2, inserted: 0, error: 2 })
+    expect(unsafeJson.results.every((r: { reasonCode: string }) => r.reasonCode === 'INVALID_IMAGE_URL')).toBe(true)
+
+    // 2. Seed initial inquiry with short 50-char summary + active drafted reply job with needsHumanReview
+    const shortSummary = '■ 요청 사항: 오늘의집 고객센터 파손 교환 요청드립니다. 상세 확인 필요...'
+    const initialRes = await postBotIngestInquiries(
+      new NextRequest('http://localhost/api/bot/ingest/inquiries', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'ohouse-list-bot'),
+        body: JSON.stringify({
+          marketplaceId: 'ohouse',
+          inquiries: [
+            {
+              inquiryId: 'OH-ENRICH-100',
+              inquiryType: 'callcenter',
+              question: shortSummary,
+              requestedAt: '2026-12-30T01:00:00Z',
+              status: 'unanswered',
+            },
+          ],
+        }),
+      }),
+    )
+    expect(initialRes.status).toBe(200)
+    const initialJson = await initialRes.json()
+    expect(initialJson.summary.inserted).toBe(1)
+    const inquiryId = initialJson.results[0].recordId as string
+
+    // Create an existing bot draft + approved job state to verify 100% preservation
+    await db.insert(schema.inquiryReplyJobs).values({
+      inquiryId,
+      workspaceId: WORKSPACE,
+      marketplaceId: 'ohouse',
+      state: 'approved',
+      draftText: '기존 승인된 답변 초안 본문',
+      approvedText: '기존 승인된 답변 초안 본문',
+      draftVersion: 2,
+      approvedVersion: 2,
+      authorType: 'manual',
+      needsHumanReview: true,
+      reviewReason: '파손 사진 재확인 필요',
+    })
+
+    const fullDetailedQuestion = [
+      '■ 요청 사항',
+      '오늘의집 고객센터 파손 교환 요청드립니다.',
+      '■ 확인된 내용',
+      '수령 직후 개봉 시 모서리 깨짐 발견되어 사진 2장 첨부했습니다.',
+      '■ 회신 부탁드릴 내용',
+      '교환 출고 가능 일정과 회수 진행 방법 회신 부탁드립니다.',
+    ].join('\n')
+    const img1 = 'https://prs.ohouse.com/uploads/cs-100-1.jpg'
+    const img2 = 'https://prs.ohouse.com/uploads/cs-100-2.webp'
+
+    const enrichPayload = {
+      marketplaceId: 'ohouse',
+      inquiries: [
+        {
+          inquiryId: 'OH-ENRICH-100',
+          content: fullDetailedQuestion,
+          attachments: [img1, { url: img2 }],
+        },
+      ],
+    }
+
+    // 3. dryRun preview -> would_update (WOULD_ENRICH_INQUIRY) with 0 DB mutations
+    const dryRes = await postBotIngestInquiries(
+      new NextRequest('http://localhost/api/bot/ingest/inquiries?dryRun=true', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'ohouse-detail-bot'),
+        body: JSON.stringify(enrichPayload),
+      }),
+    )
+    expect(dryRes.status).toBe(200)
+    const dryJson = await dryRes.json()
+    expect(dryJson.summary).toMatchObject({ received: 1, wouldUpdate: 1, updated: 0, skippedDuplicate: 0, error: 0 })
+    expect(dryJson.results[0]).toMatchObject({
+      status: 'would_update',
+      reasonCode: 'WOULD_ENRICH_INQUIRY',
+      recordId: inquiryId,
+    })
+
+    const [beforeCommit] = await db
+      .select()
+      .from(schema.inquiries)
+      .where(eq(schema.inquiries.id, inquiryId))
+    expect(beforeCommit.question).toBe(shortSummary)
+
+    // 4. Live commit -> updated (UPDATED_INQUIRY_ENRICHED), revalidates /cs/inquiries, preserves reply job & answeredAt!
+    vi.mocked(revalidatePath).mockClear()
+    const liveRes = await postBotIngestInquiries(
+      new NextRequest('http://localhost/api/bot/ingest/inquiries', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'ohouse-detail-bot'),
+        body: JSON.stringify(enrichPayload),
+      }),
+    )
+    expect(liveRes.status).toBe(200)
+    const liveJson = await liveRes.json()
+    expect(liveJson.summary).toMatchObject({ received: 1, updated: 1, inserted: 0, skippedDuplicate: 0, error: 0 })
+    expect(liveJson.results[0]).toMatchObject({
+      status: 'updated',
+      reasonCode: 'UPDATED_INQUIRY_ENRICHED',
+      recordId: inquiryId,
+    })
+    expect(revalidatePath).toHaveBeenCalledWith('/cs/inquiries')
+
+    const [afterCommit] = await db
+      .select()
+      .from(schema.inquiries)
+      .where(eq(schema.inquiries.id, inquiryId))
+    expect(afterCommit.question).toBe(fullDetailedQuestion)
+    expect(afterCommit.answeredAt).toBeNull()
+    expect(afterCommit.rawData.images).toEqual([img1, img2])
+
+    // Verify inquiry_reply_jobs untouched (state, draftText, approvedText, needsHumanReview)
+    const [jobAfterCommit] = await db
+      .select()
+      .from(schema.inquiryReplyJobs)
+      .where(eq(schema.inquiryReplyJobs.inquiryId, inquiryId))
+    expect(jobAfterCommit).toMatchObject({
+      state: 'approved',
+      draftText: '기존 승인된 답변 초안 본문',
+      approvedText: '기존 승인된 답변 초안 본문',
+      draftVersion: 2,
+      needsHumanReview: true,
+      reviewReason: '파손 사진 재확인 필요',
+    })
+
+    // 5. Anti-downgrade: re-sending short summary MUST be skipped_duplicate and NEVER overwrite full text or images
+    const downgradeRes = await postBotIngestInquiries(
+      new NextRequest('http://localhost/api/bot/ingest/inquiries', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'ohouse-list-bot'),
+        body: JSON.stringify({
+          marketplaceId: 'ohouse',
+          inquiries: [
+            {
+              inquiryId: 'OH-ENRICH-100',
+              question: shortSummary,
+              requestedAt: '2026-12-30T01:00:00Z',
+              images: [img1],
+            },
+          ],
+        }),
+      }),
+    )
+    expect(downgradeRes.status).toBe(200)
+    const downgradeJson = await downgradeRes.json()
+    expect(downgradeJson.summary).toMatchObject({ received: 1, updated: 0, skippedDuplicate: 1, error: 0 })
+    expect(downgradeJson.results[0]).toMatchObject({
+      status: 'skipped_duplicate',
+      reasonCode: 'DUPLICATE_INQUIRY',
+    })
+
+    const [afterDowngrade] = await db
+      .select()
+      .from(schema.inquiries)
+      .where(eq(schema.inquiries.id, inquiryId))
+    expect(afterDowngrade.question).toBe(fullDetailedQuestion)
+    expect(afterDowngrade.rawData.images).toEqual([img1, img2])
+
+    // 6. Additional photo + external answered completion together -> merges photo + marks answered
+    const img3 = 'https://prs.ohouse.com/uploads/cs-100-3.png'
+    const combinedRes = await postBotIngestInquiries(
+      new NextRequest('http://localhost/api/bot/ingest/inquiries', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'ohouse-detail-bot'),
+        body: JSON.stringify({
+          marketplaceId: 'ohouse',
+          inquiries: [
+            {
+              inquiryId: 'OH-ENRICH-100',
+              status: 'answered',
+              answer: '교환 출고 안내드렸습니다.',
+              photos: [img2, img3],
+            },
+          ],
+        }),
+      }),
+    )
+    expect(combinedRes.status).toBe(200)
+    const combinedJson = await combinedRes.json()
+    expect(combinedJson.results[0]).toMatchObject({
+      status: 'updated',
+      reasonCode: 'UPDATED_ANSWERED',
+    })
+
+    const [afterCombined] = await db
+      .select()
+      .from(schema.inquiries)
+      .where(eq(schema.inquiries.id, inquiryId))
+    expect(afterCombined.question).toBe(fullDetailedQuestion)
+    expect(afterCombined.answeredAt).not.toBeNull()
+    expect(afterCombined.rawData.images).toEqual([img1, img2, img3])
+    expect(afterCombined.rawData.answer).toBe('교환 출고 안내드렸습니다.')
+
+    // Verify workbench query surfaces full question and all 3 images cleanly
+    const workbench = await getInquiryWorkbenchData(WORKSPACE, {
+      marketplace: 'ohouse',
+      replyStatus: 'completed',
+    })
+    const enrichedTicket = workbench.tickets.find((t) => t.id === inquiryId)
+    expect(enrichedTicket?.description).toBe(fullDetailedQuestion)
+    expect(enrichedTicket?.images).toEqual([img1, img2, img3])
   })
 })

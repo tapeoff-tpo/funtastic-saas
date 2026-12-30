@@ -2,11 +2,11 @@ import ExcelJS from 'exceljs'
 import { describe, expect, it, vi } from 'vitest'
 import {
   applyBulkPaymentOverride,
-  applyManualUrgentRequest,
+  applyManualUrgencyOverride,
   applyPurchasePriceComparison,
   classifyEcountPurchasingUpload,
   collectBulkPaymentOverrides,
-  collectManualUrgentRequests,
+  collectManualUrgencyOverrides,
   collectPurchasePriceComparisons,
   excludeSaasChinaProtectedSnapshotItems,
   getEcountChinaInventorySnapshotDate,
@@ -20,14 +20,16 @@ import {
   type EcountPurchasingUpload,
 } from './ecount-purchasing-sync'
 
-it('preserves manual urgency on a refreshed request with the same purchase identity', () => {
+it('preserves either manual priority on a refreshed request with the same purchase identity', () => {
   const stored = { status: 'purchased' as const, sku: 'SKU-A', purchaseManagementCode: 'PM-001', rawData: { manualUrgent: true } }
-  const urgent = collectManualUrgentRequests([stored])
+  const urgent = collectManualUrgencyOverrides([stored])
   const next = { ...stored, userId: 'owner', rowNumber: 1, productName: '상품', rawData: { source: 'refreshed' } }
-  expect(applyManualUrgentRequest(next, urgent).rawData).toEqual({ source: 'refreshed', manualUrgent: true })
-  expect(applyManualUrgentRequest({ ...next, sku: 'SKU-B' }, urgent).rawData).toEqual(next.rawData)
-  expect(applyManualUrgentRequest({ ...next, status: 'purchase_completed' }, urgent).rawData).toEqual(next.rawData)
-  expect(applyManualUrgentRequest(next, collectManualUrgentRequests([{ ...stored, rawData: { manualUrgent: false } }])).rawData)
+  expect(applyManualUrgencyOverride(next, urgent).rawData).toEqual({ source: 'refreshed', manualUrgent: true })
+  expect(applyManualUrgencyOverride({ ...next, sku: 'SKU-B' }, urgent).rawData).toEqual(next.rawData)
+  expect(applyManualUrgencyOverride({ ...next, status: 'purchase_completed' }, urgent).rawData).toEqual(next.rawData)
+  expect(applyManualUrgencyOverride(next, collectManualUrgencyOverrides([{ ...stored, rawData: { manualUrgent: false } }])).rawData)
+    .toEqual({ source: 'refreshed', manualUrgent: false })
+  expect(applyManualUrgencyOverride(next, collectManualUrgencyOverrides([{ ...stored, rawData: {} }])).rawData)
     .toEqual(next.rawData)
 })
 

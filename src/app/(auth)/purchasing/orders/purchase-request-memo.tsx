@@ -9,18 +9,18 @@ export function PurchaseRequestMemo({ id, label, memo, productName, completed = 
   id: string
   label: string
   completed?: boolean
-  urgency?: { automatic: boolean; manual: boolean; editable: boolean }
+  urgency?: { automatic: boolean; manual: boolean | null; editable: boolean }
   memo: string | null
   productName: string
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [savedMemo, setSavedMemo] = useState(memo?.trim() ?? '')
   const [draft, setDraft] = useState(savedMemo)
-  const [manualUrgent, setManualUrgent] = useState(urgency?.manual ?? false)
+  const [manualUrgent, setManualUrgent] = useState(urgency?.manual ?? null)
   const [draftUrgent, setDraftUrgent] = useState(manualUrgent)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const isUrgent = Boolean(urgency && (urgency.automatic || manualUrgent))
+  const isUrgent = manualUrgent ?? urgency?.automatic ?? false
   const statusLabel = isUrgent ? PURCHASE_URGENCY_STATUS_LABELS.urgent : label
   const memoChanged = draft.trim() !== savedMemo
   const urgencyChanged = urgency?.editable === true && draftUrgent !== manualUrgent
@@ -88,11 +88,19 @@ export function PurchaseRequestMemo({ id, label, memo, productName, completed = 
         </div>
         {urgency?.editable && (
           <div className="space-y-1 rounded-md border p-3">
-            <label className="flex items-center gap-2 text-sm font-medium">
-              <input type="checkbox" checked={draftUrgent} disabled={saving} onChange={(event) => setDraftUrgent(event.target.checked)} />
-              긴급구매로 지정
+            <label className="block space-y-1 text-sm font-medium">
+              <span>구매 우선순위</span>
+              <select value={String(draftUrgent)} disabled={saving}
+                onChange={(event) => {
+                  const value = event.target.value
+                  setDraftUrgent(value === 'null' ? null : value === 'true')
+                }}
+                className="block h-8 w-full rounded-md border bg-background px-2 text-sm">
+                <option value="null">자동 판정 ({urgency.automatic ? '긴급구매' : '일반 발주요청'})</option>
+                <option value="true">긴급구매</option>
+                <option value="false">일반 발주요청</option>
+              </select>
             </label>
-            {urgency.automatic && <p className="text-xs text-muted-foreground">자동 기준에 해당해 수동 지정을 해제해도 긴급구매로 표시됩니다.</p>}
           </div>
         )}
         <label className="block space-y-1 text-sm font-medium">

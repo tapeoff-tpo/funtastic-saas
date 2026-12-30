@@ -103,7 +103,7 @@ describe('PATCH /api/purchasing/purchase-requests/[id]', () => {
     const { PATCH } = await import('./route')
     const params = { params: Promise.resolve({ id: 'purchase-item' }) }
 
-    for (const manualUrgent of [true, false]) {
+    for (const manualUrgent of [true, false, null]) {
       expect((await PATCH(patchRequest({ manualUrgent }) as never, params)).status).toBe(200)
       expect(mocks.updatePurchaseRequestPlanFields).toHaveBeenLastCalledWith({
         userId: 'workspace-user', id: 'purchase-item', manualUrgent,
@@ -111,7 +111,7 @@ describe('PATCH /api/purchasing/purchase-requests/[id]', () => {
     }
     mocks.getUserMenuAccess.mockResolvedValue({ allowedMenus: ['/purchasing/orders'], readOnlyMenus: ['/purchasing/orders'] })
     expect((await PATCH(patchRequest({ manualUrgent: true }) as never, params)).status).toBe(403)
-    expect(mocks.updatePurchaseRequestPlanFields).toHaveBeenCalledTimes(2)
+    expect(mocks.updatePurchaseRequestPlanFields).toHaveBeenCalledTimes(3)
   })
 
   it('returns a linked SaaS purchase deletion rule as 409', async () => {

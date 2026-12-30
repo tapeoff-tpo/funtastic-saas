@@ -19,7 +19,7 @@ const price = z.number().min(0).max(999_999_999)
 
 export const purchaseRequestPlanFieldsBodySchema = z.object({
   memo: z.string().trim().max(1_000).nullable().optional(),
-  manualUrgent: z.boolean().optional(),
+  manualUrgent: z.boolean().nullable().optional(),
   requestedQuantity: z.number().int().min(1).max(1_000_000).optional(),
   actualPurchaseQuantity: z.number().int().min(0).max(1_000_000).optional(),
   chinaReceivedQuantity: z.number().int().min(0).max(1_000_000).optional(),

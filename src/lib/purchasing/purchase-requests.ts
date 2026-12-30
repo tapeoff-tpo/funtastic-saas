@@ -2484,7 +2484,7 @@ export async function updatePurchaseRequestPlanFields(input: {
   userId: string
   id: string
   memo?: string | null
-  manualUrgent?: boolean
+  manualUrgent?: boolean | null
   requestDate?: string | null
   requestedQuantity?: number
   actualPurchaseQuantity?: number | null
@@ -2687,8 +2687,8 @@ export async function updatePurchaseRequestPlanFields(input: {
         ...(input.arrivalWarehouseCode ? { arrivalWarehouseCode: input.arrivalWarehouseCode } : {}),
         ...(outboundRequestedQuantity !== undefined ? { outboundRequestedQuantity } : {}),
       }
-      if (input.manualUrgent === true) values.rawData.manualUrgent = true
-      if (input.manualUrgent === false) delete values.rawData.manualUrgent
+      if (typeof input.manualUrgent === 'boolean') values.rawData.manualUrgent = input.manualUrgent
+      if (input.manualUrgent === null) delete values.rawData.manualUrgent
     }
     if (chinaReceivedQuantity !== undefined) {
       if (saasChinaMode) {

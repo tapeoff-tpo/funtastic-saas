@@ -2080,7 +2080,7 @@ export async function syncEcountPurchasingSnapshot(input: {
     const replaceableRowsToDelete = replaceableRows.filter((row) => !isSaasChinaMode(row.rawData))
     const bulkPaymentOverrides = collectBulkPaymentOverrides(replaceableRowsToDelete)
     const purchasePriceComparisons = collectPurchasePriceComparisons(replaceableRowsToDelete)
-    const manualUrgentRequests = collectManualUrgentRequests(replaceableRowsToDelete)
+    const manualUrgencyOverrides = collectManualUrgencyOverrides(replaceableRowsToDelete)
     if (replaceableRowsToDelete.length > 0) {
       await tx.delete(purchaseRequestItems).where(inArray(
         purchaseRequestItems.id,
@@ -2274,9 +2274,9 @@ export async function syncEcountPurchasingSnapshot(input: {
       ...chinaArrivedRows,
       ...outboundRows,
       ...outboundCompletedRows,
-    ].map((row) => applyManualUrgentRequest(
+    ].map((row) => applyManualUrgencyOverride(
       applyPurchasePriceComparison(applyBulkPaymentOverride(row, bulkPaymentOverrides), purchasePriceComparisons),
-      manualUrgentRequests,
+      manualUrgencyOverrides,
     ))
     for (const rows of chunks(rowsToInsert, 500)) {
       await tx.insert(purchaseRequestItems).values(rows)
@@ -2571,18 +2571,21 @@ function manualUrgentIdentity(row: Parameters<typeof purchasePriceIdentity>[0] &
     : null
 }
 
-export function collectManualUrgentRequests(rows: ReadonlyArray<Parameters<typeof manualUrgentIdentity>[0] & { status: string }>) {
-  return new Set(rows.flatMap((row) => {
-    if (row.status !== 'purchased' || row.rawData?.manualUrgent !== true) return []
+export function collectManualUrgencyOverrides(rows: ReadonlyArray<Parameters<typeof manualUrgentIdentity>[0] & { status: string }>) {
+  const overrides = new Map<string, boolean>()
+  for (const row of rows) {
+    if (row.status !== 'purchased' || typeof row.rawData?.manualUrgent !== 'boolean') continue
     const key = manualUrgentIdentity(row)
-    return key ? [key] : []
-  }))
+    if (key && !overrides.has(key)) overrides.set(key, row.rawData.manualUrgent)
+  }
+  return overrides
 }
 
-export function applyManualUrgentRequest(row: PurchaseRequestItemInsert, urgentRequests: ReadonlySet<string>): PurchaseRequestItemInsert {
+export function applyManualUrgencyOverride(row: PurchaseRequestItemInsert, overrides: ReadonlyMap<string, boolean>): PurchaseRequestItemInsert {
   if (row.status !== 'purchased') return row
   const key = manualUrgentIdentity(row)
-  return key && urgentRequests.has(key) ? { ...row, rawData: { ...row.rawData, manualUrgent: true } } : row
+  const manualUrgent = key ? overrides.get(key) : undefined
+  return manualUrgent === undefined ? row : { ...row, rawData: { ...row.rawData, manualUrgent } }
 }
 
 export function collectPurchasePriceComparisons(rows: ReadonlyArray<BulkPaymentIdentity & { rawData: Record<string, unknown> }>) {

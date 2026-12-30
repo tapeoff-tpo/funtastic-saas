@@ -942,7 +942,7 @@ export async function PurchasingOrdersView({
                       )
                       : null
                     const showRequestUrgency = isMainOrders && item.status === 'purchased'
-                    const manualUrgent = item.rawData.manualUrgent === true
+                    const manualUrgent = typeof item.rawData.manualUrgent === 'boolean' ? item.rawData.manualUrgent : null
                     const displayStatusLabel = isPurchaseReviewList && item.reviewStatus
                       ? PURCHASE_REVIEW_LIST_STATUS_LABELS[item.reviewStatus]
                       : PURCHASE_REQUEST_STATUS_LABELS[item.status]

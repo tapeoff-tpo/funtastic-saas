@@ -247,6 +247,7 @@ export async function PurchasingOrdersView({
   const nextStatus = getNextPurchaseStatus(status)
   const quantityColumn = getStageQuantityColumn(status)
   const isRequestedStatus = status === 'requested'
+  const showRequestDateSort = isMainOrders && status === 'purchased'
   const showPriceComparison = isMainOrders && status === 'purchase_completed'
   const isSsj = authorization?.email?.trim().toLowerCase().split('@')[0] === 'ssj'
   const showPaymentControls = !isSsj && (status === 'purchased' || status === 'purchase_completed')
@@ -854,15 +855,13 @@ export async function PurchasingOrdersView({
                   )}
                   {isRequestedStatus ? null : (
                     <th data-purchase-column="purchase-info" className="min-w-[450px] whitespace-nowrap px-3 py-2 font-medium"
-                      aria-sort={isMainOrders && status === 'purchased' && sort === 'requestDate' ? (order === 'asc' ? 'ascending' : 'descending') : undefined}>
-                      <div className="flex items-center gap-3">
-                        <span>구매 정보</span>
-                        {isMainOrders && status === 'purchased' && (
-                          <div className="border-l pl-3">
-                            <SortHeader label="발주요청 날짜" column="requestDate" {...sortHeaderProps} />
-                          </div>
-                        )}
-                      </div>
+                      aria-sort={showRequestDateSort && sort === 'requestDate' ? (order === 'asc' ? 'ascending' : 'descending') : undefined}>
+                      {showRequestDateSort ? (
+                        <div className={tableSpacing.requestPurchaseFields}>
+                          <span>구매 정보</span>
+                          <SortHeader label="발주요청 날짜" column="requestDate" {...sortHeaderProps} align="center" />
+                        </div>
+                      ) : '구매 정보'}
                     </th>
                   )}
                   {showPurchaseDateColumn && <th data-purchase-column="purchase-date" className="whitespace-nowrap px-3 py-2 text-center font-medium">구매날짜</th>}
@@ -1153,6 +1152,7 @@ export async function PurchasingOrdersView({
                                     ? '출고날짜'
                                     : '구매날짜'}
                                 dateColumn={item.status === 'purchase_completed' || item.status === 'inspecting' ? 'purchase-date' : undefined}
+                                fieldLayoutClassName={showRequestDateSort ? tableSpacing.requestPurchaseFields : undefined}
                                 afterFields={item.status === 'china_arrived' ? <PurchaseInspectionButton id={item.id} productName={item.productName} /> : undefined}
                               />
                             </>

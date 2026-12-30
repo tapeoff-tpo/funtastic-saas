@@ -2761,6 +2761,7 @@ export function PurchasePlanFieldsV2({
   dateField,
   dateLabel,
   dateColumn,
+  fieldLayoutClassName,
   afterFields,
   trackingSaveMode = 'plan',
 }: {
@@ -2772,6 +2773,7 @@ export function PurchasePlanFieldsV2({
   dateField: 'requestDate' | 'outboundExpectedDate'
   dateLabel: string
   dateColumn?: string
+  fieldLayoutClassName?: string
   afterFields?: ReactNode
   /** Inspection rows update their primary parcel through the inspection API. */
   trackingSaveMode?: 'plan' | 'inspection'
@@ -2880,7 +2882,7 @@ export function PurchasePlanFieldsV2({
       onSubmit={save}
       className="min-w-max"
     >
-      <div className="flex flex-nowrap items-end gap-1.5">
+      <div className={`items-end ${fieldLayoutClassName ?? 'flex flex-nowrap gap-1.5'}`}>
         <label className="w-48 shrink-0 space-y-1">
           <span className="flex h-5 items-center whitespace-nowrap text-[11px] font-medium text-muted-foreground">주문서번호</span>
           <Input

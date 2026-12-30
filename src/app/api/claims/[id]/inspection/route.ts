@@ -93,6 +93,8 @@ export async function POST(
       inspection: result.inspection,
       inventoryReflectedNow: result.inventoryReflectedNow,
       inventoryAlreadyReflected: result.inventoryAlreadyReflected,
+      reshipDeductedNow: result.reshipDeductedNow,
+      reshipAlreadyDeducted: result.reshipAlreadyDeducted,
       orderlessNotice: result.orderlessNotice,
     },
     { headers: { 'Cache-Control': 'no-store' } },

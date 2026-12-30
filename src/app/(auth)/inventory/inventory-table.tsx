@@ -99,6 +99,7 @@ export function InventoryTable({
     sku?: string
     productName?: string
     currentStock?: number
+    warehouseStocks?: Record<string, number>
   }>({ open: false, mode: 'set' })
   const [historyDialog, setHistoryDialog] = useState<{
     open: boolean
@@ -364,7 +365,12 @@ export function InventoryTable({
                 inventoryId: row.id,
                 sku: row.sku,
                 productName: row.productName,
-                currentStock: row.primaryTotalStock,
+                currentStock: row.oneWarehouseStock,
+                warehouseStocks: {
+                  '1창고': row.oneWarehouseStock,
+                  '2창고': row.twoWarehouseStock,
+                  '쿠팡': row.coupangWarehouseStock,
+                },
               })}
               className="rounded border px-2 py-1 text-xs hover:bg-muted"
             >
@@ -386,6 +392,7 @@ export function InventoryTable({
   const visibleColumns = historical ? columns.filter((column) => column.id !== 'actions') : columns
   const pageCount = Math.ceil(total / pageSize)
   const [columnSizing, setColumnSizing] = useColumnSizing('inventory-table-v3')
+  // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable({
     data,
     columns: visibleColumns,
@@ -747,7 +754,12 @@ export function InventoryTable({
                       inventoryId: mobileDetailRow.id,
                       sku: mobileDetailRow.sku,
                       productName: mobileDetailRow.productName,
-                      currentStock: mobileDetailRow.primaryTotalStock,
+                      currentStock: mobileDetailRow.oneWarehouseStock,
+                      warehouseStocks: {
+                        '1창고': mobileDetailRow.oneWarehouseStock,
+                        '2창고': mobileDetailRow.twoWarehouseStock,
+                        '쿠팡': mobileDetailRow.coupangWarehouseStock,
+                      },
                     })
                   }}
                   className="rounded-md border px-3 py-2 text-sm font-medium hover:bg-muted"
@@ -777,6 +789,8 @@ export function InventoryTable({
           sku={adjustDialog.sku}
           productName={adjustDialog.productName}
           currentStock={adjustDialog.currentStock}
+          warehouseStocks={adjustDialog.warehouseStocks}
+          warehouseZones={warehouseZones}
           onClose={() => setAdjustDialog({ open: false, mode: 'set' })}
         />
       )}

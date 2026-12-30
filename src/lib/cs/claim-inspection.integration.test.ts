@@ -459,4 +459,205 @@ describe('orderless claim inspection, idempotent inventory reflection, and compl
     expect(allowedReturn.status).toBe(200)
     expect((await allowedReturn.json()).claim.claimStatus).toBe('completed')
   })
+
+  it('deducts 1창고 stock once for linked exchange direct reship alongside defective restock and strictly blocks duplicate deduction on re-save', async () => {
+    // 1st save: defective restock (+1 defective) AND direct reship outbound deduction (-1 from 1창고)
+    const firstRes = await postInspectionRoute(
+      new NextRequest(`http://localhost/api/claims/${CLAIM_LINKED_EXCHANGE_ID}/inspection`, {
+        method: 'POST',
+        body: JSON.stringify({
+          verdict: 'damaged',
+          faultParty: 'carrier',
+          memo: '파손품 불용 입고 + 새 상품 직접 재발송',
+          photos: [],
+          inventoryAction: 'restock_defective',
+          warehouseZone: '1창고',
+          quantities: [
+            { sku: 'SKU-MIRROR-1', warehouseZone: '1창고', availableQuantity: 0, defectiveQuantity: 1 },
+          ],
+          reshipDeduction: {
+            enabled: true,
+            warehouseZone: '1창고',
+            trackingNumber: '6985-1111-2222',
+            items: [{ sku: 'SKU-MIRROR-1', quantity: 1 }],
+          },
+        }),
+      }),
+      { params: Promise.resolve({ id: CLAIM_LINKED_EXCHANGE_ID }) },
+    )
+    expect(firstRes.status).toBe(200)
+    const firstBody = await firstRes.json()
+    expect(firstBody.inventoryReflectedNow).toBe(true)
+    expect(firstBody.reshipDeductedNow).toBe(true)
+    expect(firstBody.reshipAlreadyDeducted).toBe(false)
+    expect(firstBody.inspection.reshipDeduction).toMatchObject({
+      warehouseId: '1창고',
+      warehouseName: '1창고',
+      trackingNumber: '6985-1111-2222',
+      source: 'cs_direct_reship',
+      items: [{ sku: 'SKU-MIRROR-1', quantity: 1 }],
+    })
+    expect(firstBody.inspection.reshipDeduction.deductedAt).toBeTruthy()
+
+    // Initial stock: total=10, available=10, defective=0
+    // After +1 defective restock -> total=11, available=10, defective=1
+    // After -1 direct reship deduction -> total=10, available=9, defective=1
+    const invAfterFirst = await client.query<{ total_stock: number; available_stock: number; defective_stock: number }>(
+      `SELECT total_stock, available_stock, defective_stock FROM inventory WHERE sku = 'SKU-MIRROR-1'`,
+    )
+    expect(invAfterFirst.rows[0]).toEqual({ total_stock: 10, available_stock: 9, defective_stock: 1 })
+
+    const historyRows = await client.query<{ adjustment_reason: string; delta: number; note: string; order_id: string | null }>(
+      `SELECT adjustment_reason, delta, note, order_id FROM inventory_history ORDER BY created_at ASC`,
+    )
+    expect(historyRows.rows).toHaveLength(2)
+    expect(historyRows.rows[1]).toMatchObject({
+      adjustment_reason: 'order_ship',
+      delta: -1,
+      order_id: ORDER_ID,
+    })
+    expect(historyRows.rows[1].note).toContain('CS 교환/무상 직접 재발송 출고 차감 (사방넷 미경유)')
+    expect(historyRows.rows[1].note).toContain(CLAIM_LINKED_EXCHANGE_ID)
+
+    // 2nd save: edit memo while sending reshipDeduction.enabled=true again -> MUST NOT deduct twice!
+    const secondRes = await postInspectionRoute(
+      new NextRequest(`http://localhost/api/claims/${CLAIM_LINKED_EXCHANGE_ID}/inspection`, {
+        method: 'POST',
+        body: JSON.stringify({
+          verdict: 'damaged',
+          faultParty: 'carrier',
+          memo: '메모 재수정 — 중복 차감 금지',
+          photos: [],
+          inventoryAction: 'restock_defective',
+          reshipDeduction: {
+            enabled: true,
+            warehouseZone: '1창고',
+            trackingNumber: '9999-0000-0000',
+            items: [{ sku: 'SKU-MIRROR-1', quantity: 3 }],
+          },
+        }),
+      }),
+      { params: Promise.resolve({ id: CLAIM_LINKED_EXCHANGE_ID }) },
+    )
+    expect(secondRes.status).toBe(200)
+    const secondBody = await secondRes.json()
+    expect(secondBody.reshipDeductedNow).toBe(false)
+    expect(secondBody.reshipAlreadyDeducted).toBe(true)
+    expect(secondBody.inspection.reshipDeduction.trackingNumber).toBe('6985-1111-2222')
+    expect(secondBody.inspection.reshipDeduction.items).toEqual([{ sku: 'SKU-MIRROR-1', quantity: 1 }])
+
+    const historyAfterSecond = await client.query<{ cnt: number }>(`SELECT COUNT(*)::int AS cnt FROM inventory_history`)
+    expect(historyAfterSecond.rows[0].cnt).toBe(2)
+  })
+
+  it('deducts 1창고 stock once on orderless claim (order_id IS NULL) and prevents duplicate deduction on re-save', async () => {
+    const firstRes = await postInspectionRoute(
+      new NextRequest(`http://localhost/api/claims/${CLAIM_ORDERLESS_ID}/inspection`, {
+        method: 'POST',
+        body: JSON.stringify({
+          verdict: 'defective',
+          faultParty: 'seller',
+          memo: '원주문 미연동 무상 재발송 직접 출고',
+          photos: [],
+          inventoryAction: 'no_inventory',
+          reshipDeduction: {
+            enabled: true,
+            warehouseZone: '1창고',
+            trackingNumber: '7777-8888-9999',
+            items: [{ sku: 'SKU-MIRROR-1', quantity: 2 }],
+          },
+        }),
+      }),
+      { params: Promise.resolve({ id: CLAIM_ORDERLESS_ID }) },
+    )
+    expect(firstRes.status).toBe(200)
+    const firstBody = await firstRes.json()
+    expect(firstBody.reshipDeductedNow).toBe(true)
+    expect(firstBody.reshipAlreadyDeducted).toBe(false)
+    expect(firstBody.inspection.inventoryAction).toBe('no_inventory')
+    expect(firstBody.inspection.reshipDeduction).toMatchObject({
+      warehouseId: '1창고',
+      warehouseName: '1창고',
+      trackingNumber: '7777-8888-9999',
+      source: 'cs_direct_reship',
+      items: [{ sku: 'SKU-MIRROR-1', quantity: 2 }],
+    })
+
+    const invAfterFirst = await client.query<{ total_stock: number; available_stock: number }>(
+      `SELECT total_stock, available_stock FROM inventory WHERE sku = 'SKU-MIRROR-1'`,
+    )
+    expect(invAfterFirst.rows[0]).toEqual({ total_stock: 8, available_stock: 8 })
+
+    const hist = await client.query<{ delta: number; previous_total: number; new_total: number; order_id: string | null; note: string }>(
+      `SELECT delta, previous_total, new_total, order_id, note FROM inventory_history`,
+    )
+    expect(hist.rows).toHaveLength(1)
+    expect(hist.rows[0]).toMatchObject({
+      delta: -2,
+      previous_total: 10,
+      new_total: 8,
+      order_id: null,
+    })
+    expect(hist.rows[0].note).toContain('CS 교환/무상 직접 재발송 출고 차감 (사방넷 미경유)')
+    expect(hist.rows[0].note).toContain(CLAIM_ORDERLESS_ID)
+
+    // 2nd save -> strictly idempotent, stock stays at 8
+    const secondRes = await postInspectionRoute(
+      new NextRequest(`http://localhost/api/claims/${CLAIM_ORDERLESS_ID}/inspection`, {
+        method: 'POST',
+        body: JSON.stringify({
+          verdict: 'defective',
+          faultParty: 'seller',
+          memo: '메모 보완 (재차감 금지)',
+          photos: [],
+          inventoryAction: 'no_inventory',
+          reshipDeduction: {
+            enabled: true,
+            warehouseZone: '1창고',
+            items: [{ sku: 'SKU-MIRROR-1', quantity: 2 }],
+          },
+        }),
+      }),
+      { params: Promise.resolve({ id: CLAIM_ORDERLESS_ID }) },
+    )
+    expect(secondRes.status).toBe(200)
+    const secondBody = await secondRes.json()
+    expect(secondBody.reshipDeductedNow).toBe(false)
+    expect(secondBody.reshipAlreadyDeducted).toBe(true)
+
+    const invAfterSecond = await client.query<{ total_stock: number; available_stock: number }>(
+      `SELECT total_stock, available_stock FROM inventory WHERE sku = 'SKU-MIRROR-1'`,
+    )
+    expect(invAfterSecond.rows[0]).toEqual({ total_stock: 8, available_stock: 8 })
+  })
+
+  it('rolls back atomically when one of multiple direct reship SKUs is missing in the target warehouse', async () => {
+    const res = await postInspectionRoute(
+      new NextRequest(`http://localhost/api/claims/${CLAIM_ORDERLESS_ID}/inspection`, {
+        method: 'POST',
+        body: JSON.stringify({
+          verdict: 'defective',
+          faultParty: 'seller',
+          memo: '다중 SKU 롤백 테스트',
+          photos: [],
+          inventoryAction: 'no_inventory',
+          reshipDeduction: {
+            enabled: true,
+            warehouseZone: '1창고',
+            items: [
+              { sku: 'SKU-MIRROR-1', quantity: 1 },
+              { sku: 'SKU-NON-EXISTENT', quantity: 1 },
+            ],
+          },
+        }),
+      }),
+      { params: Promise.resolve({ id: CLAIM_ORDERLESS_ID }) },
+    )
+    expect(res.status).toBe(400)
+
+    const invAfter = await client.query<{ total_stock: number; available_stock: number }>(
+      `SELECT total_stock, available_stock FROM inventory WHERE sku = 'SKU-MIRROR-1'`,
+    )
+    expect(invAfter.rows[0]).toEqual({ total_stock: 10, available_stock: 10 })
+  })
 })

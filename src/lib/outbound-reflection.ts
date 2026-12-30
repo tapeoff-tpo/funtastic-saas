@@ -17,8 +17,17 @@ export type OutboundReflectionIssueCode =
   | 'duplicate_in_file'
   | 'already_reflected'
   | 'legacy_order_exists'
+  | 'cs_reship_already_deducted'
   | 'sku_unmatched'
   | 'quantity_invalid'
+
+export const CS_RESHIP_ALREADY_DEDUCTED_MESSAGE =
+  'CS 교환 직접 재발송 기차감 완료 — 이중 차감 방지'
+
+export type CsDirectReshipDeductionIndex = {
+  orderSkuKeys: Set<string>
+  trackingSkuKeys: Set<string>
+}
 
 export type OutboundReflectionBatch = {
   id: string
@@ -82,9 +91,10 @@ export type OutboundReflectionSalesAggregate = {
 
 type RawExcelRow = Record<string, string>
 
-const ORDER_STATUS_HEADERS = ['주문상태', '상태', 'CS상태', '클레임상태', '처리상태']
+const ORDER_STATUS_HEADERS = ['주문상태', '주문상태코드', '상태코드', '상태', 'CS상태', '클레임상태', '처리상태']
 const MARKETPLACE_HEADERS = ['쇼핑몰명', '마켓명', '쇼핑몰', '마켓', '사이트명', '판매처']
 const SABANGNET_ORDER_NUMBER_HEADERS = ['사방넷 주문번호', '사방넷주문번호']
+const MARKETPLACE_ORDER_NUMBER_HEADERS = ['쇼핑몰 주문번호', '쇼핑몰주문번호', '마켓 주문번호', '마켓주문번호', '원주문번호', '주문번호']
 const SABANGNET_SKU_HEADERS = ['사방넷 상품코드', '사방넷상품코드']
 const SHIPMENT_DATE_HEADERS = ['출고완료일자', '출고완료 날짜', '출고일자', '출고일']
 // `결제금액 수수료` is a payment-difference field and becomes negative when
@@ -239,7 +249,7 @@ export async function importOutboundReflectionBatch(input: {
     return { batchId: null, skipped: false, totalRows: 0, readyRows: 0, blockedRows: 0, errors }
   }
 
-  const [connections, productSkuRows, variantSkuRows, appliedKeys, legacyKeys] = await Promise.all([
+  const [connections, productSkuRows, variantSkuRows, appliedKeys, legacyKeys, csReshipIndex] = await Promise.all([
     db.select({
       id: marketplaceConnections.id,
       marketplaceId: marketplaceConnections.marketplaceId,
@@ -257,6 +267,7 @@ export async function importOutboundReflectionBatch(input: {
       .where(sql`${products.userId} = ${input.userId} AND ${products.status} <> 'deleted' AND ${productVariants.isActive} = true`),
     getAppliedSourceKeys(input.userId),
     getLegacyConfirmedSourceKeys(input.userId),
+    getCsDirectReshipDeductionIndex(db, input.userId),
   ])
 
   const skuSet = new Set([
@@ -274,12 +285,16 @@ export async function importOutboundReflectionBatch(input: {
       connection?.marketplaceId ?? input.fallbackMarketplaceId ?? null,
     )
     const sourceOrderNumber = pickByHeaders(raw, SABANGNET_ORDER_NUMBER_HEADERS) || row.orderNumber
+    const candidateOrderNumbers = collectCandidateOrderNumbers(raw, [sourceOrderNumber, row.orderNumber])
+    const trackingNumber = pickByHeaders(raw, TRACKING_NUMBER_HEADERS)
     const sourceSku = pickByHeaders(raw, SABANGNET_SKU_HEADERS) || row.sku || ''
     return {
       row,
       raw,
       rowNumber: index + 1,
       sourceOrderNumber,
+      candidateOrderNumbers,
+      trackingNumber,
       sourceKey: createSourceKey(sourceOrderNumber, sourceSku || row.sku || `row-${index + 1}`),
       shipmentDate: formatShipmentDate(pickByHeaders(raw, SHIPMENT_DATE_HEADERS) || row.orderedAt),
       marketplaceName: reportingMarketplace.name ?? '',
@@ -292,35 +307,53 @@ export async function importOutboundReflectionBatch(input: {
     sourceKeyCounts.set(line.sourceKey, (sourceKeyCounts.get(line.sourceKey) ?? 0) + 1)
   }
 
-  const mappedLines = pendingLines.map((line) => ({
-    ...buildOutboundLine({
-      rowNumber: line.rowNumber,
-      sourceOrderNumber: line.sourceOrderNumber,
-      sourceKey: line.sourceKey,
-      shipmentDate: line.shipmentDate,
-      marketplaceName: line.marketplaceName,
-      marketplaceId: line.marketplaceId,
-      sku: line.row.sku?.trim() || pickByHeaders(line.raw, SABANGNET_SKU_HEADERS) || null,
-      productName: line.row.productName || null,
-      optionText: line.row.optionText || null,
-      quantity: line.row.quantity,
-      salesAmount: resolveOutboundSalesAmount({
-        parsedAmount: line.row.totalAmount,
-        raw: line.raw,
+  const mappedLines = pendingLines.map((line) => {
+    const resolvedSku = line.row.sku?.trim() || pickByHeaders(line.raw, SABANGNET_SKU_HEADERS) || null
+    const resolvedClaimType = resolveClaimTypeFromRawRow(line.raw)
+    const csReshipAlreadyDeducted = matchesCsDirectReshipDeduction(csReshipIndex, {
+      claimType: resolvedClaimType,
+      sku: resolvedSku,
+      orderNumbers: line.candidateOrderNumbers,
+      trackingNumber: line.trackingNumber,
+    })
+
+    return {
+      ...buildOutboundLine({
+        rowNumber: line.rowNumber,
+        sourceOrderNumber: line.sourceOrderNumber,
+        sourceKey: line.sourceKey,
+        shipmentDate: line.shipmentDate,
         marketplaceName: line.marketplaceName,
         marketplaceId: line.marketplaceId,
+        sku: resolvedSku,
+        productName: line.row.productName || null,
+        optionText: line.row.optionText || null,
+        quantity: line.row.quantity,
+        salesAmount: resolveOutboundSalesAmount({
+          parsedAmount: line.row.totalAmount,
+          raw: line.raw,
+          marketplaceName: line.marketplaceName,
+          marketplaceId: line.marketplaceId,
+        }),
+        shippingFee: line.row.shippingFee ?? null,
+        marketplaceFee: outboundMarketplaceFee(line.raw, line.marketplaceName),
+        profitAmount: parseCurrency(pickByHeaders(line.raw, PROFIT_HEADERS)),
+        claimType: resolvedClaimType,
+        duplicateInFile: (sourceKeyCounts.get(line.sourceKey) ?? 0) > 1,
+        alreadyApplied: appliedKeys.has(line.sourceKey),
+        legacyConfirmed: legacyKeys.has(line.sourceKey),
+        csReshipAlreadyDeducted,
+        skuSet,
       }),
-      shippingFee: line.row.shippingFee ?? null,
-      marketplaceFee: outboundMarketplaceFee(line.raw, line.marketplaceName),
-      profitAmount: parseCurrency(pickByHeaders(line.raw, PROFIT_HEADERS)),
-      claimType: claimTypeFromText(pickByHeaders(line.raw, ORDER_STATUS_HEADERS)),
-      duplicateInFile: (sourceKeyCounts.get(line.sourceKey) ?? 0) > 1,
-      alreadyApplied: appliedKeys.has(line.sourceKey),
-      legacyConfirmed: legacyKeys.has(line.sourceKey),
-      skuSet,
-    }),
-    rawData: buildMinimalOutboundRawData(line.raw),
-  }))
+      rawData: {
+        ...buildMinimalOutboundRawData(line.raw),
+        ...(resolvedClaimType === 'exchange'
+          && line.candidateOrderNumbers.find((candidate) => candidate !== line.sourceOrderNumber)
+          ? { 원주문번호: line.candidateOrderNumbers.find((candidate) => candidate !== line.sourceOrderNumber)! }
+          : {}),
+      },
+    }
+  })
 
   const readyRows = mappedLines.filter((line) => line.reflectionStatus === 'ready').length
   const blockedRows = mappedLines.filter((line) => line.reflectionStatus === 'blocked').length
@@ -522,7 +555,7 @@ export async function updateOutboundReflectionLine(
   `))
   if (!current) throw new Error('이미 반영됐거나 수정할 수 없는 출고 행입니다.')
 
-  const [productSkuRows, variantSkuRows, appliedKeys, legacyKeys] = await Promise.all([
+  const [productSkuRows, variantSkuRows, appliedKeys, legacyKeys, csReshipIndex] = await Promise.all([
     db.select({ sku: products.internalSku }).from(products).where(sql`${products.userId} = ${userId} AND ${products.status} <> 'deleted'`),
     db.select({ sku: productVariants.sku })
       .from(productVariants)
@@ -530,11 +563,14 @@ export async function updateOutboundReflectionLine(
       .where(sql`${products.userId} = ${userId} AND ${products.status} <> 'deleted' AND ${productVariants.isActive} = true`),
     getAppliedSourceKeys(userId),
     getLegacyConfirmedSourceKeys(userId),
+    getCsDirectReshipDeductionIndex(db, userId),
   ])
   const skuSet = new Set([
     ...productSkuRows.map((row) => row.sku).filter(Boolean),
     ...variantSkuRows.map((row) => row.sku).filter(Boolean),
   ])
+  const nextSku = cleanOptionalString(patch.sku) ?? current.sku
+  const normalizedClaimType = normalizeClaimType(current.claimType)
   const line = buildOutboundLine({
     rowNumber: 0,
     sourceOrderNumber: current.sourceOrderNumber,
@@ -542,7 +578,7 @@ export async function updateOutboundReflectionLine(
     shipmentDate: current.shipmentDate,
     marketplaceName: current.marketplaceName ?? '',
     marketplaceId: current.marketplaceId,
-    sku: cleanOptionalString(patch.sku) ?? current.sku,
+    sku: nextSku,
     productName: cleanOptionalString(patch.productName) ?? current.productName,
     optionText: cleanOptionalString(patch.optionText) ?? current.optionText,
     quantity: positiveInteger(patch.quantity, toNumber(current.quantity)),
@@ -550,10 +586,15 @@ export async function updateOutboundReflectionLine(
     shippingFee: current.shippingFee == null ? null : toNumber(current.shippingFee),
     marketplaceFee: current.marketplaceFee == null ? null : toNumber(current.marketplaceFee),
     profitAmount: current.profitAmount == null ? null : toNumber(current.profitAmount),
-    claimType: normalizeClaimType(current.claimType),
+    claimType: normalizedClaimType,
     duplicateInFile: false,
     alreadyApplied: appliedKeys.has(current.sourceKey),
     legacyConfirmed: legacyKeys.has(current.sourceKey),
+    csReshipAlreadyDeducted: matchesCsDirectReshipDeduction(csReshipIndex, {
+      claimType: normalizedClaimType,
+      sku: nextSku,
+      orderNumbers: [current.sourceOrderNumber],
+    }),
     skuSet,
   })
 
@@ -604,6 +645,8 @@ export async function applyOutboundReflectionBatch(
       marketplaceId: string | null
       marketplaceName: string | null
       sourceOrderNumber: string
+      originalOrderNumber: string | null
+      trackingNumber: string | null
     }>(await tx.execute(sql`
       SELECT
         id,
@@ -613,7 +656,13 @@ export async function applyOutboundReflectionBatch(
         claim_type AS "claimType",
         marketplace_id AS "marketplaceId",
         marketplace_name AS "marketplaceName",
-        source_order_number AS "sourceOrderNumber"
+        source_order_number AS "sourceOrderNumber",
+        NULLIF(BTRIM(raw_data->>'원주문번호'), '') AS "originalOrderNumber",
+        COALESCE(
+          NULLIF(BTRIM(raw_data->>'송장번호'), ''),
+          NULLIF(BTRIM(raw_data->>'운송장번호'), ''),
+          NULLIF(BTRIM(raw_data->>'운송장 번호'), '')
+        ) AS "trackingNumber"
       FROM outbound_reflection_lines
       WHERE user_id = ${userId}::uuid
         AND batch_id = ${batchId}::uuid
@@ -629,14 +678,18 @@ export async function applyOutboundReflectionBatch(
     }
 
     const sourceKeys = lines.map((line) => line.sourceKey)
-    const alreadyApplied = new Set(resultRows<{ sourceKey: string }>(await tx.execute(sql`
-      SELECT source_key AS "sourceKey"
-      FROM outbound_reflection_lines
-      WHERE user_id = ${userId}::uuid
-        AND reflection_status = 'applied'
-        AND source_key IN (${sql.join(sourceKeys.map((key) => sql`${key}`), sql`, `)})
-      FOR UPDATE
-    `)).map((row) => row.sourceKey))
+    const [alreadyAppliedRows, csReshipIndex] = await Promise.all([
+      tx.execute(sql`
+        SELECT source_key AS "sourceKey"
+        FROM outbound_reflection_lines
+        WHERE user_id = ${userId}::uuid
+          AND reflection_status = 'applied'
+          AND source_key IN (${sql.join(sourceKeys.map((key) => sql`${key}`), sql`, `)})
+        FOR UPDATE
+      `),
+      getCsDirectReshipDeductionIndex(tx, userId),
+    ])
+    const alreadyApplied = new Set(resultRows<{ sourceKey: string }>(alreadyAppliedRows).map((row) => row.sourceKey))
 
     let applied = 0
     let excluded = 0
@@ -654,6 +707,27 @@ export async function applyOutboundReflectionBatch(
         continue
       }
 
+      const claimType = normalizeClaimType(line.claimType)
+      if (
+        matchesCsDirectReshipDeduction(csReshipIndex, {
+          claimType,
+          sku: line.sku,
+          orderNumbers: [line.sourceOrderNumber, line.originalOrderNumber],
+          trackingNumber: line.trackingNumber,
+        })
+      ) {
+        await tx.execute(sql`
+          UPDATE outbound_reflection_lines
+          SET reflection_status = 'excluded',
+              issue_codes = '["cs_reship_already_deducted"]'::jsonb,
+              issue_messages = ${JSON.stringify([CS_RESHIP_ALREADY_DEDUCTED_MESSAGE])}::jsonb,
+              updated_at = NOW()
+          WHERE id = ${line.id}::uuid
+        `)
+        excluded += 1
+        continue
+      }
+
       const quantity = toNumber(line.quantity)
       if (!Number.isInteger(quantity) || quantity <= 0) throw new Error(`출고 수량이 올바르지 않습니다: ${line.sku ?? line.sourceOrderNumber}`)
 
@@ -661,7 +735,6 @@ export async function applyOutboundReflectionBatch(
         const sku = line.sku?.trim()
         if (!sku) throw new Error(`재고 반영 SKU가 없습니다: ${line.sourceOrderNumber}`)
 
-        const claimType = normalizeClaimType(line.claimType)
         const inventoryDelta = claimType === 'return' ? quantity : -quantity
         const adjustmentReason = claimType === 'return' ? 'return' : 'order_ship'
         const result = await adjustStockInTransaction(
@@ -944,24 +1017,28 @@ function buildOutboundLine(input: {
   duplicateInFile: boolean
   alreadyApplied: boolean
   legacyConfirmed: boolean
+  csReshipAlreadyDeducted?: boolean
   skuSet: Set<string>
 }) {
   const issueCodes: OutboundReflectionIssueCode[] = []
   const issueMessages: string[] = []
   const sku = input.sku?.trim() || null
   const isCancel = input.claimType === 'cancel'
+  const csReshipAlreadyDeducted = Boolean(input.csReshipAlreadyDeducted)
 
   pushIssue(input.duplicateInFile, 'duplicate_in_file', '파일 안에 동일한 사방넷 주문번호와 SKU가 중복되었습니다.')
   pushIssue(input.alreadyApplied, 'already_reflected', '다른 출고반영 파일에서 이미 처리된 출고 행입니다.')
   pushIssue(input.legacyConfirmed, 'legacy_order_exists', '기존 사방넷 검수에서 주문으로 확정된 행입니다.')
+  pushIssue(csReshipAlreadyDeducted, 'cs_reship_already_deducted', CS_RESHIP_ALREADY_DEDUCTED_MESSAGE)
   pushIssue(!sku || !input.skuSet.has(sku), 'sku_unmatched', '품목 SKU를 찾지 못했습니다.')
   pushIssue(!Number.isInteger(input.quantity) || input.quantity <= 0, 'quantity_invalid', '출고 수량이 올바르지 않습니다.')
 
-  const reflectionStatus: OutboundReflectionStatus = isCancel || input.alreadyApplied || input.legacyConfirmed
-    ? 'excluded'
-    : issueCodes.length === 0
-      ? 'ready'
-      : 'blocked'
+  const reflectionStatus: OutboundReflectionStatus =
+    isCancel || input.alreadyApplied || input.legacyConfirmed || csReshipAlreadyDeducted
+      ? 'excluded'
+      : issueCodes.length === 0
+        ? 'ready'
+        : 'blocked'
 
   return {
     ...input,
@@ -1113,12 +1190,178 @@ function pickByHeaders(row: RawExcelRow, candidates: string[]): string {
   return ''
 }
 
-function claimTypeFromText(value: string): OutboundClaimType {
+function collectCandidateOrderNumbers(
+  row: RawExcelRow,
+  extra: Array<string | null | undefined>,
+): string[] {
+  const seen = new Set<string>()
+  const values: string[] = []
+  const add = (value: string | null | undefined) => {
+    const trimmed = value?.trim() ?? ''
+    if (!trimmed || seen.has(trimmed)) return
+    seen.add(trimmed)
+    values.push(trimmed)
+  }
+
+  for (const item of extra) add(item)
+  for (const [header, value] of Object.entries(row)) {
+    const normalizedHeader = normalizeKey(header)
+    if (
+      MARKETPLACE_ORDER_NUMBER_HEADERS.some((candidate) =>
+        normalizedHeader.includes(normalizeKey(candidate)),
+      )
+    ) {
+      add(value)
+    }
+  }
+  return values
+}
+
+function resolveClaimTypeFromRawRow(row: RawExcelRow): OutboundClaimType {
+  for (const [header, value] of Object.entries(row)) {
+    const normalizedHeader = normalizeKey(header)
+    if (
+      ORDER_STATUS_HEADERS.some((candidate) =>
+        normalizedHeader.includes(normalizeKey(candidate)),
+      )
+    ) {
+      const parsed = claimTypeFromText(value ?? '')
+      if (parsed) return parsed
+    }
+  }
+  return null
+}
+
+async function getCsDirectReshipDeductionIndex(
+  executor: Pick<typeof db, 'execute'>,
+  userId: string,
+): Promise<CsDirectReshipDeductionIndex> {
+  const orderSkuKeys = new Set<string>()
+  const trackingSkuKeys = new Set<string>()
+
+  try {
+    const rows = resultRows<{
+      claimRawData: Record<string, unknown> | null
+      orderMarketplaceOrderId: string | null
+      orderInternalNo: string | null
+      orderRawData: Record<string, unknown> | null
+    }>(await executor.execute(sql`
+      SELECT
+        c.raw_data AS "claimRawData",
+        o.marketplace_order_id AS "orderMarketplaceOrderId",
+        o.internal_no AS "orderInternalNo",
+        o.raw_data AS "orderRawData"
+      FROM claims c
+      LEFT JOIN orders o
+        ON o.id = c.order_id
+       AND o.user_id = c.user_id
+      WHERE c.user_id = ${userId}::uuid
+        AND NULLIF(BTRIM(COALESCE(c.raw_data->'_inspection'->'reshipDeduction'->>'deductedAt', '')), '') IS NOT NULL
+    `))
+
+    for (const row of rows) {
+      const claimRaw = row.claimRawData && typeof row.claimRawData === 'object' ? row.claimRawData : null
+      const inspection = claimRaw && typeof claimRaw._inspection === 'object' && claimRaw._inspection !== null
+        ? (claimRaw._inspection as Record<string, unknown>)
+        : null
+      const reship = inspection && typeof inspection.reshipDeduction === 'object' && inspection.reshipDeduction !== null
+        ? (inspection.reshipDeduction as Record<string, unknown>)
+        : null
+      if (!reship || typeof reship.deductedAt !== 'string' || !reship.deductedAt.trim()) continue
+
+      const items = Array.isArray(reship.items) ? reship.items : []
+      const skus = items
+        .map((item) => (item && typeof item === 'object' && typeof (item as { sku?: unknown }).sku === 'string'
+          ? (item as { sku: string }).sku.trim()
+          : ''))
+        .filter(Boolean)
+      if (skus.length === 0) continue
+
+      const trackingNumber = typeof reship.trackingNumber === 'string' ? reship.trackingNumber.trim() : ''
+      const orderRaw = row.orderRawData && typeof row.orderRawData === 'object' ? row.orderRawData : null
+      const orderNumbers = [
+        row.orderMarketplaceOrderId,
+        row.orderInternalNo,
+        readStringField(claimRaw, 'marketplaceOrderId'),
+        readStringField(claimRaw, 'orderNumber'),
+        readStringField(claimRaw, 'sabangnetOrderId'),
+        readStringField(claimRaw, '사방넷주문번호'),
+        readStringField(claimRaw, '사방넷 주문번호'),
+        readStringField(orderRaw, 'sabangnetOrderId'),
+        readStringField(orderRaw, '사방넷주문번호'),
+        readStringField(orderRaw, '사방넷 주문번호'),
+      ].filter((value): value is string => Boolean(value && value.trim()))
+
+      for (const sku of skus) {
+        if (trackingNumber) {
+          const trackingKey = createTrackingSkuKey(trackingNumber, sku)
+          if (trackingKey) trackingSkuKeys.add(trackingKey)
+        }
+        for (const orderNumber of orderNumbers) {
+          const orderKey = createSourceKey(orderNumber, sku)
+          if (orderKey) orderSkuKeys.add(orderKey)
+        }
+      }
+    }
+  } catch {
+    return { orderSkuKeys, trackingSkuKeys }
+  }
+
+  return { orderSkuKeys, trackingSkuKeys }
+}
+
+export function matchesCsDirectReshipDeduction(
+  index: CsDirectReshipDeductionIndex,
+  input: {
+    claimType: OutboundClaimType
+    sku: string | null | undefined
+    orderNumbers: Array<string | null | undefined>
+    trackingNumber?: string | null
+  },
+): boolean {
+  const sku = input.sku?.trim()
+  if (!sku) return false
+
+  const trackingKey = createTrackingSkuKey(input.trackingNumber, sku)
+  if (trackingKey && index.trackingSkuKeys.has(trackingKey)) {
+    return true
+  }
+
+  if (input.claimType === 'exchange') {
+    for (const orderNumber of input.orderNumbers) {
+      if (!orderNumber?.trim()) continue
+      const orderKey = createSourceKey(orderNumber, sku)
+      if (orderKey && index.orderSkuKeys.has(orderKey)) {
+        return true
+      }
+    }
+  }
+
+  return false
+}
+
+function readStringField(record: Record<string, unknown> | null, key: string): string | null {
+  if (!record) return null
+  const value = record[key]
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
+function normalizeTrackingKey(value: string | null | undefined): string {
+  return (value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '')
+}
+
+function createTrackingSkuKey(trackingNumber: string | null | undefined, sku: string | null | undefined): string {
+  const trackingKey = normalizeTrackingKey(trackingNumber)
+  const skuKey = normalizeKey(sku ?? '')
+  return trackingKey && skuKey ? `${trackingKey}::${skuKey}` : ''
+}
+
+export function claimTypeFromText(value: string): OutboundClaimType {
   const text = value.replace(/\s+/g, '')
   if (!text) return null
   if (text.includes('취소')) return 'cancel'
   if (text.includes('반품')) return 'return'
-  if (text.includes('교환')) return 'exchange'
+  if (text.includes('교환') || /(?:^|[\[(:/-])022(?:$|[\]):/-])/.test(text)) return 'exchange'
   return null
 }
 

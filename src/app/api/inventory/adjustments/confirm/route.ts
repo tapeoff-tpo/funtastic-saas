@@ -102,7 +102,7 @@ export async function POST(req: NextRequest) {
 
         const previousTotal = record.totalStock
         const newTotal = previousTotal + slip.delta
-        const newAvailable = newTotal - record.reservedStock
+        const newAvailable = record.availableStock + slip.delta
         if (newTotal < 0 || newAvailable < 0) {
           errors.push({ sku: slip.sku, error: `재고가 음수가 됩니다. 현재고 ${previousTotal}, 변동 ${slip.delta}` })
           continue

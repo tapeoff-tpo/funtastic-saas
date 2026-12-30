@@ -75,13 +75,14 @@ export async function adjustStockInTransaction(
   // regular orders retain the existing main-warehouse preference.
   const [record] = opts?.warehouseZone
     ? await baseQuery
-      .orderBy(desc(inventory.availableStock), asc(inventory.createdAt))
+      .orderBy(desc(inventory.availableStock), desc(inventory.totalStock), asc(inventory.createdAt))
       .limit(1)
       .for('update')
     : await baseQuery
     .orderBy(
       sql`CASE WHEN ${inventory.warehouseZone} = '1창고' THEN 0 WHEN ${inventory.warehouseZone} IS NULL THEN 1 ELSE 2 END`,
       desc(inventory.availableStock),
+      desc(inventory.totalStock),
       asc(inventory.createdAt),
     )
     .limit(1)
@@ -93,7 +94,7 @@ export async function adjustStockInTransaction(
 
   const previousTotal = record.totalStock
   const newTotal = previousTotal + delta
-  const newAvailable = newTotal - record.reservedStock
+  const newAvailable = record.availableStock + delta
 
   await tx
     .update(inventory)

@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { claims, inventory, inventoryHistory, orderMemos } from '@/lib/db/schema'
 import {
+  adjustStockInTransaction,
   expandOrderItemsForDeduction,
   type InventoryTransaction,
 } from '@/lib/inventory/actions'
@@ -15,8 +16,17 @@ import {
   type ClaimInspectionInventoryReflectionItem,
   type ClaimInspectionInventoryReflectionSummary,
   type ClaimInspectionRecord,
+  type ClaimInspectionReshipDeductionRecord,
   type ValidatedClaimInspectionInput,
 } from './claim-inspection'
+
+class ClaimInspectionTransactionError extends Error {
+  status: 400 | 404 | 409
+  constructor(status: 400 | 404 | 409, message: string) {
+    super(message)
+    this.status = status
+  }
+}
 
 export interface ClaimInspectionContext {
   claimId: string
@@ -36,6 +46,8 @@ export type SaveClaimInspectionResult =
       inspection: ClaimInspectionRecord
       inventoryReflectedNow: boolean
       inventoryAlreadyReflected: boolean
+      reshipDeductedNow: boolean
+      reshipAlreadyDeducted: boolean
       orderlessNotice: string | null
     }
   | {
@@ -120,9 +132,12 @@ export async function getClaimInspectionContext(
       .orderBy(inventory.warehouseZone),
   ])
 
-  const warehouseZones = warehouseRows
+  const rawZones = warehouseRows
     .map((row) => row.warehouseZone)
     .filter((zone): zone is string => Boolean(zone))
+  const warehouseZones = rawZones.includes('1창고')
+    ? ['1창고', ...rawZones.filter((zone) => zone !== '1창고')]
+    : ['1창고', ...rawZones]
 
   return {
     claimId: claim.id,
@@ -143,7 +158,8 @@ export async function saveClaimInspection(params: {
 }): Promise<SaveClaimInspectionResult> {
   const { workspaceUserId, actorId, claimId, input } = params
 
-  return db.transaction(async (tx) => {
+  try {
+    return await db.transaction(async (tx) => {
     const [claim] = await tx
       .select({
         id: claims.id,
@@ -394,6 +410,54 @@ export async function saveClaimInspection(params: {
       }
     }
 
+    const reshipAlreadyDeducted = Boolean(existingInspection?.reshipDeduction?.deductedAt)
+    let reshipDeductedNow = false
+    let nextReshipDeduction: ClaimInspectionReshipDeductionRecord | null =
+      existingInspection?.reshipDeduction ?? null
+
+    if (!reshipAlreadyDeducted && input.reshipDeduction?.enabled) {
+      const targetWarehouseZone = input.reshipDeduction.warehouseZone?.trim() || '1창고'
+      const trackingNumber = input.reshipDeduction.trackingNumber?.trim() || null
+      const noteParts = [
+        'CS 교환/무상 직접 재발송 출고 차감 (사방넷 미경유)',
+        trackingNumber ? `송장:${trackingNumber}` : null,
+        `claimId:${claim.id}`,
+      ].filter(Boolean)
+      const deductionNote = noteParts.join(' · ')
+
+      for (const item of input.reshipDeduction.items) {
+        const result = await adjustStockInTransaction(
+          tx,
+          workspaceUserId,
+          item.sku,
+          -item.quantity,
+          'order_ship',
+          {
+            orderId: claim.orderId ?? undefined,
+            warehouseZone: targetWarehouseZone,
+            note: deductionNote,
+          },
+        )
+        if (!result.success) {
+          throw new ClaimInspectionTransactionError(
+            400,
+            `${targetWarehouseZone}에서 재발송 출고 차감 대상 SKU(${item.sku})의 재고를 찾을 수 없습니다.`,
+          )
+        }
+      }
+
+      nextReshipDeduction = {
+        deductedAt: nowIso,
+        deductedBy: actorId,
+        warehouseId: targetWarehouseZone,
+        warehouseName: targetWarehouseZone,
+        items: input.reshipDeduction.items,
+        trackingNumber,
+        source: 'cs_direct_reship',
+      }
+      reshipDeductedNow = true
+    }
+
     const nextInspection: ClaimInspectionRecord = {
       status: 'done',
       verdict: input.verdict,
@@ -403,6 +467,7 @@ export async function saveClaimInspection(params: {
       inventoryAction: effectiveInventoryAction,
       inventoryReflectedAt,
       inventoryReflectionSummary,
+      reshipDeduction: nextReshipDeduction,
       inspectedAt: nowIso,
       inspectedBy: actorId,
     }
@@ -450,6 +515,9 @@ export async function saveClaimInspection(params: {
         `판정: ${CLAIM_INSPECTION_VERDICT_LABELS[nextInspection.verdict]}`,
         `귀책: ${CLAIM_INSPECTION_FAULT_LABELS[nextInspection.faultParty]}`,
         `재고처리: ${CLAIM_INSPECTION_INVENTORY_ACTION_LABELS[nextInspection.inventoryAction]}`,
+        reshipDeductedNow && nextReshipDeduction
+          ? `직접 재발송 출고 차감: ${nextReshipDeduction.warehouseName} · ${nextReshipDeduction.items.map((item) => `${item.sku} x${item.quantity}`).join(', ')}${nextReshipDeduction.trackingNumber ? ` (송장:${nextReshipDeduction.trackingNumber})` : ''}`
+          : null,
         nextInspection.memo ? `메모: ${nextInspection.memo}` : null,
         nextInspection.photos.length > 0 ? `검수 사진 URL ${nextInspection.photos.length}건` : null,
       ].filter(Boolean)
@@ -470,7 +538,15 @@ export async function saveClaimInspection(params: {
       inspection: nextInspection,
       inventoryReflectedNow,
       inventoryAlreadyReflected,
+      reshipDeductedNow,
+      reshipAlreadyDeducted,
       orderlessNotice,
     }
-  })
+    })
+  } catch (error) {
+    if (error instanceof ClaimInspectionTransactionError) {
+      return { ok: false, status: error.status, error: error.message }
+    }
+    throw error
+  }
 }

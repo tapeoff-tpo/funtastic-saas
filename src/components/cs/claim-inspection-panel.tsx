@@ -8,8 +8,11 @@ import {
   ImagePlus,
   Lock,
   PackageCheck,
+  Plus,
+  Search,
   ShieldCheck,
   Trash2,
+  Truck,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -55,6 +58,19 @@ interface ClaimInspectionPanelProps {
 interface ReturnableItem {
   sku: string
   quantity: number
+}
+
+interface ReshipItemDraft {
+  sku: string
+  quantity: number
+}
+
+interface ProductSearchResult {
+  id: string
+  internalSku: string
+  name: string
+  optionName: string | null
+  availableStock: number
 }
 
 function formatDateTimeKst(value: string | null | undefined) {
@@ -161,6 +177,16 @@ export function ClaimInspectionPanel({
   const [warehouseZone, setWarehouseZone] = useState('1창고')
   const [availableQuantities, setAvailableQuantities] = useState<Record<string, number>>({})
   const [defectiveQuantities, setDefectiveQuantities] = useState<Record<string, number>>({})
+  const [reshipEnabled, setReshipEnabled] = useState(false)
+  const [reshipWarehouseZone, setReshipWarehouseZone] = useState('1창고')
+  const [reshipTrackingNumber, setReshipTrackingNumber] = useState('')
+  const [reshipItems, setReshipItems] = useState<ReshipItemDraft[]>([])
+  const [reshipSkuInput, setReshipSkuInput] = useState('')
+  const [reshipQtyInput, setReshipQtyInput] = useState('1')
+  const [skuSearchQuery, setSkuSearchQuery] = useState('')
+  const [skuSearchResults, setSkuSearchResults] = useState<ProductSearchResult[]>([])
+  const [skuSearching, setSkuSearching] = useState(false)
+  const [reshipError, setReshipError] = useState<string | null>(null)
   const [loadedClaimId, setLoadedClaimId] = useState<string | null>(null)
   const [message, setMessage] = useState<{ tone: 'info' | 'success' | 'error'; text: string } | null>(
     null,
@@ -169,6 +195,7 @@ export function ClaimInspectionPanel({
   const loadingContext = loadedClaimId !== claimId
 
   const isInventoryLocked = Boolean(savedInspection?.inventoryReflectedAt)
+  const isReshipLocked = Boolean(savedInspection?.reshipDeduction?.deductedAt)
   const isInspectionDone = savedInspection?.status === 'done'
   const requiresInspection = claimType === 'return' || claimType === 'exchange'
   const isCompleteBlocked = requiresInspection && !isInspectionDone
@@ -208,11 +235,16 @@ export function ClaimInspectionPanel({
         const items = data.returnableItems ?? []
         const zones = data.warehouseZones ?? []
         const defaultZone = zones.includes('1창고') ? '1창고' : (zones[0] ?? '1창고')
+        const normalizedZones = zones.includes('1창고')
+          ? ['1창고', ...zones.filter((zone) => zone !== '1창고')]
+          : ['1창고', ...zones]
         setReturnableItems(items)
-        setWarehouseZones(zones.length > 0 ? zones : ['1창고'])
+        setWarehouseZones(normalizedZones)
         setWarehouseZone(defaultZone)
+        setReshipWarehouseZone(defaultZone)
         setAvailableQuantities(Object.fromEntries(items.map((item) => [item.sku, item.quantity])))
         setDefectiveQuantities(Object.fromEntries(items.map((item) => [item.sku, 0])))
+        setReshipItems((prev) => (prev.length > 0 ? prev : items.map((item) => ({ sku: item.sku, quantity: item.quantity }))))
       })
       .catch(() => {
         // Keep SSR initialInspection if client refresh fails transiently.
@@ -260,8 +292,68 @@ export function ClaimInspectionPanel({
     setPhotoError(null)
   }
 
+  function addReshipItem(skuRaw: string, qtyRaw: number) {
+    const sku = skuRaw.trim()
+    const quantity = Math.floor(qtyRaw)
+    if (!sku) {
+      setReshipError('차감할 SKU를 입력해주세요.')
+      return
+    }
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      setReshipError('차감 수량은 1 이상의 정수로 입력해주세요.')
+      return
+    }
+    setReshipError(null)
+    setReshipItems((prev) => {
+      const existingIndex = prev.findIndex((item) => item.sku === sku)
+      if (existingIndex >= 0) {
+        return prev.map((item, idx) =>
+          idx === existingIndex ? { ...item, quantity: item.quantity + quantity } : item,
+        )
+      }
+      return [...prev, { sku, quantity }]
+    })
+  }
+
+  function updateReshipItemQuantity(sku: string, nextQuantity: number) {
+    const safeQuantity = Number.isFinite(nextQuantity) ? Math.max(1, Math.floor(nextQuantity)) : 1
+    setReshipItems((prev) =>
+      prev.map((item) => (item.sku === sku ? { ...item, quantity: safeQuantity } : item)),
+    )
+  }
+
+  function removeReshipItem(sku: string) {
+    setReshipItems((prev) => prev.filter((item) => item.sku !== sku))
+  }
+
+  async function handleSkuSearch() {
+    const q = skuSearchQuery.trim()
+    if (!q) {
+      setSkuSearchResults([])
+      return
+    }
+    setSkuSearching(true)
+    setReshipError(null)
+    try {
+      const res = await fetch(`/api/products/search?q=${encodeURIComponent(q)}&mode=option`, {
+        cache: 'no-store',
+      })
+      if (!res.ok) {
+        setSkuSearchResults([])
+        return
+      }
+      const data = (await res.json()) as { results?: ProductSearchResult[] }
+      setSkuSearchResults(Array.isArray(data.results) ? data.results.slice(0, 10) : [])
+    } catch {
+      setSkuSearchResults([])
+    } finally {
+      setSkuSearching(false)
+    }
+  }
+
   function saveInspection() {
     setPhotoError(null)
+    setReshipError(null)
     setMessage(null)
 
     const effectivePhotos = [...photos]
@@ -274,6 +366,16 @@ export function ClaimInspectionPanel({
       effectivePhotos.splice(0, effectivePhotos.length, ...check.urls)
       setPhotos(check.urls)
       setPhotoUrlInput('')
+    }
+
+    const shouldSendReshipDeduction = !isReshipLocked && reshipEnabled
+    const effectiveReshipItems = reshipItems
+      .map((item) => ({ sku: item.sku.trim(), quantity: Math.floor(Number(item.quantity)) }))
+      .filter((item) => item.sku && Number.isInteger(item.quantity) && item.quantity > 0)
+
+    if (shouldSendReshipDeduction && effectiveReshipItems.length === 0) {
+      setReshipError('직접 재발송 출고 차감할 SKU와 1 이상의 수량을 추가해주세요.')
+      return
     }
 
     const effectiveAction: ClaimInspectionInventoryAction =
@@ -304,6 +406,14 @@ export function ClaimInspectionPanel({
                   defectiveQuantity: Number(defectiveQuantities[item.sku] ?? 0),
                 }))
               : [],
+            reshipDeduction: shouldSendReshipDeduction
+              ? {
+                  enabled: true,
+                  warehouseZone: reshipWarehouseZone || '1창고',
+                  trackingNumber: reshipTrackingNumber.trim() || null,
+                  items: effectiveReshipItems,
+                }
+              : null,
           }),
         })
         const data = (await res.json().catch(() => null)) as {
@@ -313,6 +423,8 @@ export function ClaimInspectionPanel({
           inspection?: ClaimInspectionRecord
           inventoryReflectedNow?: boolean
           inventoryAlreadyReflected?: boolean
+          reshipDeductedNow?: boolean
+          reshipAlreadyDeducted?: boolean
           orderlessNotice?: string | null
         } | null
 
@@ -325,6 +437,9 @@ export function ClaimInspectionPanel({
         if (data.claimStatus) setCurrentStatus(data.claimStatus)
         setPhotos(data.inspection.photos)
         setInventoryAction(data.inspection.inventoryAction)
+        if (data.inspection.reshipDeduction?.deductedAt) {
+          setReshipEnabled(false)
+        }
 
         const notes = ['물류 상품검수 결과가 저장되었습니다.']
         if (data.inventoryReflectedNow) {
@@ -333,6 +448,11 @@ export function ClaimInspectionPanel({
           notes.push('기존 재고 반영 이력이 유지되어 중복 재입고가 방지되었습니다.')
         } else if (data.orderlessNotice) {
           notes.push(data.orderlessNotice)
+        }
+        if (data.reshipDeductedNow) {
+          notes.push('직접 재발송 출고 재고가 1회 차감되었습니다.')
+        } else if (data.reshipAlreadyDeducted) {
+          notes.push('기존 재발송 출고 차감 이력이 유지되어 중복 차감이 방지되었습니다.')
         }
         setMessage({ tone: 'success', text: notes.join(' ') })
         onInspectionSaved?.({
@@ -640,6 +760,260 @@ export function ClaimInspectionPanel({
           </>
         )}
       </div>
+
+      {/* 6. 직접 재발송 출고 차감 (사방넷 미경유, 교환·무상 재발송 1회 멱등 가드) */}
+      {requiresInspection && (
+        <div className="space-y-2 rounded border border-indigo-200 bg-white p-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-950">
+              <Truck className="h-3.5 w-3.5 text-indigo-600" />
+              직접 재발송 출고 차감 (사방넷 미경유)
+            </span>
+            {isReshipLocked && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
+                <ShieldCheck className="h-3 w-3" />
+                재발송 출고 차감 완료(1회 제한·중복 방지됨)
+              </span>
+            )}
+          </div>
+
+          {isReshipLocked && savedInspection?.reshipDeduction ? (
+            <div className="rounded bg-indigo-50/70 px-2 py-1.5 text-[11px] text-indigo-950">
+              <div>
+                출고 창고: <strong>{savedInspection.reshipDeduction.warehouseName}</strong>
+                {' · '}
+                {formatDateTimeKst(savedInspection.reshipDeduction.deductedAt)}
+              </div>
+              <div className="mt-0.5 space-y-0.5">
+                {savedInspection.reshipDeduction.items.map((item) => (
+                  <div key={item.sku} className="font-mono text-[11px]">
+                    <span data-no-translate>{item.sku}</span> -{item.quantity}개
+                  </div>
+                ))}
+              </div>
+              {savedInspection.reshipDeduction.trackingNumber && (
+                <div className="mt-0.5 text-[11px]">
+                  재발송 송장번호:{' '}
+                  <span data-no-translate className="font-mono font-medium">
+                    {savedInspection.reshipDeduction.trackingNumber}
+                  </span>
+                </div>
+              )}
+              <div className="mt-0.5 text-[10px] text-indigo-700">
+                검수 판정·메모·사진을 다시 수정 저장해도 재발송 출고 재고는 중복 차감되지 않습니다.
+              </div>
+            </div>
+          ) : (
+            <>
+              <label className="flex cursor-pointer items-start gap-2 text-xs text-gray-800">
+                <input
+                  type="checkbox"
+                  aria-label="직접 재발송 출고 차감 적용"
+                  checked={reshipEnabled}
+                  onChange={(e) => {
+                    setReshipEnabled(e.target.checked)
+                    setReshipError(null)
+                  }}
+                  disabled={isPending}
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-gray-300 accent-indigo-600"
+                />
+                <span>
+                  사방넷을 거치지 않고 직접 송장을 발번해 출고한 교환·무상 재발송 건의 재고를 1회 차감합니다.
+                </span>
+              </label>
+
+              {reshipEnabled && (
+                <div className="space-y-2 border-t pt-2">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <label className="block text-[11px] font-medium text-gray-600">
+                      출고 창고
+                      <select
+                        aria-label="재발송 출고 창고"
+                        value={reshipWarehouseZone}
+                        onChange={(e) => setReshipWarehouseZone(e.target.value)}
+                        disabled={isPending}
+                        className="mt-1 h-7 w-full rounded border bg-white px-2 text-xs text-gray-900"
+                      >
+                        {(warehouseZones.length > 0 ? warehouseZones : ['1창고']).map((zone) => (
+                          <option key={zone} value={zone}>
+                            {zone}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="block text-[11px] font-medium text-gray-600">
+                      재발송 송장번호 (선택)
+                      <input
+                        type="text"
+                        aria-label="재발송 송장번호"
+                        value={reshipTrackingNumber}
+                        onChange={(e) => setReshipTrackingNumber(e.target.value)}
+                        disabled={isPending}
+                        placeholder="사방넷 이중 차감 대조용"
+                        className="mt-1 h-7 w-full rounded border bg-white px-2 text-xs text-gray-900"
+                      />
+                    </label>
+                  </div>
+
+                  {/* SKU 검색 (원주문 미연동 또는 타 옵션 교환 시) */}
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-medium text-gray-600">
+                      품목(SKU) 검색 추가
+                    </div>
+                    <div className="flex gap-1">
+                      <Input
+                        value={skuSearchQuery}
+                        onChange={(e) => setSkuSearchQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            void handleSkuSearch()
+                          }
+                        }}
+                        placeholder="상품명 또는 SKU 검색"
+                        disabled={isPending || skuSearching}
+                        className="h-7 bg-white text-xs"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void handleSkuSearch()}
+                        disabled={isPending || skuSearching || !skuSearchQuery.trim()}
+                        className="h-7 shrink-0 px-2 text-xs"
+                      >
+                        <Search className="h-3 w-3" />
+                        검색
+                      </Button>
+                    </div>
+                    {skuSearchResults.length > 0 && (
+                      <div className="max-h-28 space-y-1 overflow-y-auto rounded border bg-gray-50 p-1">
+                        {skuSearchResults.map((result) => (
+                          <button
+                            key={`${result.id}-${result.internalSku}`}
+                            type="button"
+                            onClick={() => {
+                              addReshipItem(result.internalSku, 1)
+                              setSkuSearchResults([])
+                              setSkuSearchQuery('')
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded px-1.5 py-1 text-left text-[11px] hover:bg-indigo-50"
+                          >
+                            <span className="min-w-0 truncate">
+                              <span data-no-translate className="font-mono font-medium text-gray-900">
+                                {result.internalSku}
+                              </span>
+                              {' · '}
+                              <span data-no-translate className="text-gray-700">{result.name}</span>
+                              {result.optionName ? (
+                                <span data-no-translate className="text-gray-500"> ({result.optionName})</span>
+                              ) : null}
+                            </span>
+                            <span className="shrink-0 text-[10px] text-gray-500">
+                              재고 {result.availableStock}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* SKU 직접 입력 */}
+                  <div className="grid grid-cols-[1fr_64px_auto] items-end gap-1.5">
+                    <label className="text-[11px] font-medium text-gray-600">
+                      SKU 직접 입력
+                      <input
+                        type="text"
+                        aria-label="재발송 SKU 입력"
+                        value={reshipSkuInput}
+                        onChange={(e) => setReshipSkuInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            addReshipItem(reshipSkuInput, Number(reshipQtyInput))
+                            setReshipSkuInput('')
+                            setReshipQtyInput('1')
+                          }
+                        }}
+                        disabled={isPending}
+                        placeholder="예: 112226-0001"
+                        className="mt-0.5 h-7 w-full rounded border bg-white px-2 font-mono text-xs text-gray-900"
+                      />
+                    </label>
+                    <label className="text-[11px] font-medium text-gray-600">
+                      수량
+                      <input
+                        type="number"
+                        aria-label="재발송 추가 수량"
+                        min={1}
+                        value={reshipQtyInput}
+                        onChange={(e) => setReshipQtyInput(e.target.value)}
+                        disabled={isPending}
+                        className="mt-0.5 h-7 w-full rounded border bg-white px-1.5 text-right text-xs text-gray-900"
+                      />
+                    </label>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        addReshipItem(reshipSkuInput, Number(reshipQtyInput))
+                        setReshipSkuInput('')
+                        setReshipQtyInput('1')
+                      }}
+                      disabled={isPending || !reshipSkuInput.trim()}
+                      className="h-7 px-2 text-xs"
+                    >
+                      <Plus className="h-3 w-3" />
+                      추가
+                    </Button>
+                  </div>
+
+                  {/* 선택된 차감 품목 리스트 */}
+                  {reshipItems.length === 0 ? (
+                    <p className="text-[11px] text-amber-700">
+                      차감할 품목(SKU)을 검색하거나 직접 입력해주세요.
+                    </p>
+                  ) : (
+                    <div className="max-h-36 space-y-1.5 overflow-y-auto">
+                      {reshipItems.map((item) => (
+                        <div
+                          key={item.sku}
+                          className="grid grid-cols-[1fr_64px_auto] items-center gap-1.5 rounded border bg-indigo-50/40 p-1.5"
+                        >
+                          <div data-no-translate className="truncate font-mono text-[11px] font-medium text-gray-900">
+                            {item.sku}
+                          </div>
+                          <input
+                            type="number"
+                            aria-label={`${item.sku} 재발송 수량`}
+                            min={1}
+                            value={item.quantity}
+                            onChange={(e) => updateReshipItemQuantity(item.sku, Number(e.target.value))}
+                            disabled={isPending}
+                            className="h-7 w-full rounded border bg-white px-1.5 text-right text-xs text-gray-900"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeReshipItem(item.sku)}
+                            aria-label={`${item.sku} 재발송 품목 삭제`}
+                            className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {reshipError && <p className="text-[11px] font-medium text-red-600">{reshipError}</p>}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       {/* Save button */}
       <div className="flex items-center justify-between gap-2">

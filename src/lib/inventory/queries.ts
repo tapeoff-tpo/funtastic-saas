@@ -66,8 +66,8 @@ export const getInventoryList = cache(async function getInventoryList(
   const primaryOrderSql = sql`CASE ${stock.warehouseZone} WHEN '1창고' THEN 0 WHEN '쿠팡창고' THEN 1 WHEN '쿠팡' THEN 1 WHEN '2창고' THEN 2 ELSE 3 END`
 
   const pageQuery = db.select({
-    id: sql<string>`(ARRAY_AGG(${stock.id} ORDER BY ${primaryOrderSql}, ${stock.createdAt} ASC))[1]`,
-    inventoryId: sql<string>`(ARRAY_AGG(${stock.id} ORDER BY ${primaryOrderSql}, ${stock.createdAt} ASC))[1]`,
+    id: sql<string>`(ARRAY_AGG(${stock.id} ORDER BY ${primaryOrderSql}, ${stock.availableStock} DESC, ${stock.totalStock} DESC, ${stock.createdAt} ASC))[1]`,
+    inventoryId: sql<string>`(ARRAY_AGG(${stock.id} ORDER BY ${primaryOrderSql}, ${stock.availableStock} DESC, ${stock.totalStock} DESC, ${stock.createdAt} ASC))[1]`,
     sku: stock.sku,
     productName: sql<string>`MAX(${stock.productName})`,
     optionName: sql<string | null>`MAX(${stock.optionName})`,
@@ -77,7 +77,7 @@ export const getInventoryList = cache(async function getInventoryList(
     oneWarehouseStock: sql<number>`COALESCE(SUM(CASE WHEN ${stock.warehouseZone} = '1창고' THEN ${stock.availableStock} ELSE 0 END), 0)::int`,
     coupangWarehouseStock: sql<number>`COALESCE(SUM(CASE WHEN ${stock.warehouseZone} IN ('쿠팡창고', '쿠팡') THEN ${stock.availableStock} ELSE 0 END), 0)::int`,
     twoWarehouseStock: sql<number>`COALESCE(SUM(CASE WHEN ${stock.warehouseZone} = '2창고' THEN ${stock.availableStock} ELSE 0 END), 0)::int`,
-    primaryTotalStock: sql<number>`(ARRAY_AGG(${stock.totalStock} ORDER BY ${primaryOrderSql}, ${stock.createdAt} ASC))[1]::int`,
+    primaryTotalStock: sql<number>`(ARRAY_AGG(${stock.totalStock} ORDER BY ${primaryOrderSql}, ${stock.availableStock} DESC, ${stock.totalStock} DESC, ${stock.createdAt} ASC))[1]::int`,
     updatedAt: sql<Date>`MAX(${stock.updatedAt})`,
   }).from(stock).where(whereClause).groupBy(stock.sku).$dynamic()
 
@@ -109,6 +109,73 @@ export const getInventoryList = cache(async function getInventoryList(
     total: Number(countRow?.total ?? 0),
   }
 })
+
+export interface SkuWarehouseStockSummary {
+  warehouseZone: string
+  primaryInventoryId: string
+  availableStock: number
+  totalStock: number
+  reservedStock: number
+}
+
+function normalizeDisplayWarehouseZone(zone: string | null | undefined): string {
+  const trimmed = zone?.trim() ?? ''
+  if (!trimmed) return '미지정'
+  if (trimmed === '쿠팡창고') return '쿠팡'
+  return trimmed
+}
+
+/**
+ * Get per-warehouse real stock summary for a SKU (aligned with InventoryTable columns).
+ * Merges multiple sector rows in the same warehouse and selects the active row
+ * (availableStock DESC, totalStock DESC, createdAt ASC) as primaryInventoryId.
+ */
+export async function getSkuWarehouseStocks(
+  userId: string,
+  sku: string,
+): Promise<SkuWarehouseStockSummary[]> {
+  const trimmedSku = sku.trim()
+  if (!trimmedSku) return []
+
+  const rows = await db
+    .select({
+      id: inventory.id,
+      warehouseZone: inventory.warehouseZone,
+      availableStock: inventory.availableStock,
+      totalStock: inventory.totalStock,
+      reservedStock: inventory.reservedStock,
+      createdAt: inventory.createdAt,
+    })
+    .from(inventory)
+    .where(and(eq(inventory.userId, userId), eq(inventory.sku, trimmedSku)))
+    .orderBy(
+      sql`CASE ${inventory.warehouseZone} WHEN '1창고' THEN 0 WHEN '2창고' THEN 1 WHEN '쿠팡' THEN 2 WHEN '쿠팡창고' THEN 3 ELSE 4 END`,
+      desc(inventory.availableStock),
+      desc(inventory.totalStock),
+      asc(inventory.createdAt),
+    )
+
+  const grouped = new Map<string, SkuWarehouseStockSummary>()
+  for (const row of rows) {
+    const key = normalizeDisplayWarehouseZone(row.warehouseZone)
+    const existing = grouped.get(key)
+    if (!existing) {
+      grouped.set(key, {
+        warehouseZone: key,
+        primaryInventoryId: row.id,
+        availableStock: row.availableStock,
+        totalStock: row.totalStock,
+        reservedStock: row.reservedStock,
+      })
+    } else {
+      existing.availableStock += row.availableStock
+      existing.totalStock += row.totalStock
+      existing.reservedStock += row.reservedStock
+    }
+  }
+
+  return Array.from(grouped.values())
+}
 
 /**
  * Get a single inventory record by SKU for a user.

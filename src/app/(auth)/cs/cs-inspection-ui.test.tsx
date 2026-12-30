@@ -199,4 +199,103 @@ describe('/cs separation and inspection UI gate', () => {
     })
     expect(screen.getByText(/물류 상품검수 결과가 저장되었습니다/)).toBeInTheDocument()
   })
+
+  it('supports direct reship deduction on orderless claims and locks into read-only completed badge after save', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        const payload = JSON.parse(String(init.body)) as {
+          reshipDeduction?: {
+            enabled: boolean
+            warehouseZone: string
+            trackingNumber: string | null
+            items: Array<{ sku: string; quantity: number }>
+          }
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            claimId: 'claim-orderless-reship',
+            claimStatus: 'processing',
+            inventoryReflectedNow: false,
+            inventoryAlreadyReflected: false,
+            reshipDeductedNow: true,
+            reshipAlreadyDeducted: false,
+            orderlessNotice: null,
+            inspection: {
+              status: 'done',
+              verdict: 'defective',
+              faultParty: 'seller',
+              memo: '무상 재발송 완료',
+              photos: [],
+              inventoryAction: 'no_inventory',
+              inventoryReflectedAt: null,
+              inventoryReflectionSummary: null,
+              reshipDeduction: {
+                deductedAt: '2026-12-30T04:00:00.000Z',
+                deductedBy: 'actor-1',
+                warehouseId: payload.reshipDeduction?.warehouseZone ?? '1창고',
+                warehouseName: payload.reshipDeduction?.warehouseZone ?? '1창고',
+                items: payload.reshipDeduction?.items ?? [],
+                trackingNumber: payload.reshipDeduction?.trackingNumber ?? null,
+                source: 'cs_direct_reship',
+              },
+              inspectedAt: '2026-12-30T04:00:00.000Z',
+              inspectedBy: 'actor-1',
+            },
+          }),
+        }
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          claimId: 'claim-orderless-reship',
+          orderId: null,
+          claimType: 'exchange',
+          claimStatus: 'requested',
+          inspection: null,
+          returnableItems: [],
+          warehouseZones: ['1창고', '2창고'],
+        }),
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(
+      <ClaimInspectionPanel
+        claimId="claim-orderless-reship"
+        claimType="exchange"
+        claimStatus="requested"
+        orderId={null}
+        initialInspection={null}
+      />,
+    )
+
+    fireEvent.click(screen.getByLabelText('직접 재발송 출고 차감 적용'))
+    expect((screen.getByLabelText('재발송 출고 창고') as HTMLSelectElement).value).toBe('1창고')
+
+    fireEvent.change(screen.getByLabelText('재발송 송장번호'), { target: { value: '6985-1561-2840' } })
+    fireEvent.change(screen.getByLabelText('재발송 SKU 입력'), { target: { value: 'SKU-MIRROR-1' } })
+    fireEvent.change(screen.getByLabelText('재발송 추가 수량'), { target: { value: '2' } })
+    const addButtons = screen.getAllByRole('button', { name: /추가/ })
+    fireEvent.click(addButtons[addButtons.length - 1])
+
+    fireEvent.click(screen.getByRole('button', { name: '물류 검수 완료 저장' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('재발송 출고 차감 완료(1회 제한·중복 방지됨)')).toBeInTheDocument()
+    })
+    expect(screen.getByText(/6985-1561-2840/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('직접 재발송 출고 차감 적용')).toBeNull()
+
+    const postCall = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')
+    expect(postCall).toBeDefined()
+    const sentBody = JSON.parse(String(postCall![1]?.body))
+    expect(sentBody.reshipDeduction).toEqual({
+      enabled: true,
+      warehouseZone: '1창고',
+      trackingNumber: '6985-1561-2840',
+      items: [{ sku: 'SKU-MIRROR-1', quantity: 2 }],
+    })
+  })
 })

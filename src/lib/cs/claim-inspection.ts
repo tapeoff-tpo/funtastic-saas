@@ -51,6 +51,28 @@ export interface ClaimInspectionInventoryReflectionSummary {
   items: ClaimInspectionInventoryReflectionItem[]
 }
 
+export interface ClaimInspectionReshipDeductionItem {
+  sku: string
+  quantity: number
+}
+
+export interface ClaimInspectionReshipDeductionRecord {
+  deductedAt: string
+  deductedBy: string | null
+  warehouseId: string
+  warehouseName: string
+  items: ClaimInspectionReshipDeductionItem[]
+  trackingNumber: string | null
+  source: 'cs_direct_reship'
+}
+
+export interface ClaimInspectionReshipDeductionInput {
+  enabled: boolean
+  warehouseZone: string | null
+  trackingNumber: string | null
+  items: ClaimInspectionReshipDeductionItem[]
+}
+
 export interface ClaimInspectionRecord {
   status: ClaimInspectionStatus
   verdict: ClaimInspectionVerdict
@@ -60,6 +82,7 @@ export interface ClaimInspectionRecord {
   inventoryAction: ClaimInspectionInventoryAction
   inventoryReflectedAt: string | null
   inventoryReflectionSummary: ClaimInspectionInventoryReflectionSummary | null
+  reshipDeduction?: ClaimInspectionReshipDeductionRecord | null
   inspectedAt: string | null
   inspectedBy: string | null
 }
@@ -79,6 +102,7 @@ export interface ValidatedClaimInspectionInput {
   inventoryAction: ClaimInspectionInventoryAction
   warehouseZone: string | null
   quantities: ClaimInspectionQuantityInput[]
+  reshipDeduction: ClaimInspectionReshipDeductionInput | null
 }
 
 export const CLAIM_INSPECTION_VERDICT_LABELS: Record<ClaimInspectionVerdict, string> = {
@@ -161,6 +185,57 @@ function parseInventoryReflectionSummary(
   }
 }
 
+function parseReshipDeductionRecord(
+  value: unknown,
+): ClaimInspectionReshipDeductionRecord | null {
+  if (!isPlainRecord(value)) return null
+  const deductedAt =
+    typeof value.deductedAt === 'string' && value.deductedAt.trim()
+      ? value.deductedAt.trim()
+      : null
+  if (!deductedAt) return null
+
+  const warehouseName =
+    typeof value.warehouseName === 'string' && value.warehouseName.trim()
+      ? value.warehouseName.trim()
+      : typeof value.warehouseId === 'string' && value.warehouseId.trim()
+        ? value.warehouseId.trim()
+        : '1창고'
+  const warehouseId =
+    typeof value.warehouseId === 'string' && value.warehouseId.trim()
+      ? value.warehouseId.trim()
+      : warehouseName
+
+  const rawItems = Array.isArray(value.items) ? value.items : []
+  const items: ClaimInspectionReshipDeductionItem[] = []
+  for (const entry of rawItems) {
+    if (!isPlainRecord(entry)) continue
+    const sku = typeof entry.sku === 'string' ? entry.sku.trim() : ''
+    const quantity = Number(entry.quantity ?? 0)
+    if (!sku || !Number.isFinite(quantity) || quantity <= 0) continue
+    items.push({ sku, quantity: Math.floor(quantity) })
+  }
+
+  const trackingNumber =
+    typeof value.trackingNumber === 'string' && value.trackingNumber.trim()
+      ? value.trackingNumber.trim().slice(0, 100)
+      : null
+  const deductedBy =
+    typeof value.deductedBy === 'string' && value.deductedBy.trim()
+      ? value.deductedBy.trim()
+      : null
+
+  return {
+    deductedAt,
+    deductedBy,
+    warehouseId,
+    warehouseName,
+    items,
+    trackingNumber,
+    source: 'cs_direct_reship',
+  }
+}
+
 export function extractClaimInspectionFromRawData(
   rawData: unknown,
 ): ClaimInspectionRecord | null {
@@ -214,6 +289,8 @@ export function extractClaimInspectionFromRawData(
     rawInspection.inventoryReflectionSummary,
   )
 
+  const reshipDeduction = parseReshipDeductionRecord(rawInspection.reshipDeduction)
+
   const inspectedAt =
     typeof rawInspection.inspectedAt === 'string' && rawInspection.inspectedAt.trim()
       ? rawInspection.inspectedAt.trim()
@@ -233,6 +310,7 @@ export function extractClaimInspectionFromRawData(
     inventoryAction,
     inventoryReflectedAt,
     inventoryReflectionSummary,
+    reshipDeduction,
     inspectedAt,
     inspectedBy,
   }
@@ -330,6 +408,53 @@ export function validateClaimInspectionInput(
     }
   }
 
+  let reshipDeduction: ClaimInspectionReshipDeductionInput | null = null
+  if (body.reshipDeduction !== undefined && body.reshipDeduction !== null) {
+    if (!isPlainRecord(body.reshipDeduction)) {
+      return { ok: false, error: '재발송 출고 차감 입력 형식이 올바르지 않습니다.' }
+    }
+    if (body.reshipDeduction.enabled === true) {
+      const reshipWarehouseZone =
+        typeof body.reshipDeduction.warehouseZone === 'string' && body.reshipDeduction.warehouseZone.trim()
+          ? body.reshipDeduction.warehouseZone.trim()
+          : '1창고'
+      const rawTracking = body.reshipDeduction.trackingNumber
+      if (rawTracking !== undefined && rawTracking !== null && typeof rawTracking !== 'string') {
+        return { ok: false, error: '재발송 송장번호는 문자열이어야 합니다.' }
+      }
+      const trackingNumber = typeof rawTracking === 'string' && rawTracking.trim()
+        ? rawTracking.trim()
+        : null
+      if (trackingNumber && trackingNumber.length > 100) {
+        return { ok: false, error: '재발송 송장번호는 최대 100자까지 입력할 수 있습니다.' }
+      }
+
+      if (!Array.isArray(body.reshipDeduction.items) || body.reshipDeduction.items.length === 0) {
+        return { ok: false, error: '재발송 출고 차감할 SKU와 1 이상의 수량을 입력해주세요.' }
+      }
+
+      const mergedItems = new Map<string, number>()
+      for (const entry of body.reshipDeduction.items) {
+        if (!isPlainRecord(entry)) {
+          return { ok: false, error: '재발송 출고 차감 품목 형식이 올바르지 않습니다.' }
+        }
+        const sku = typeof entry.sku === 'string' ? entry.sku.trim() : ''
+        const quantity = Number(entry.quantity)
+        if (!sku || !Number.isInteger(quantity) || quantity <= 0) {
+          return { ok: false, error: '재발송 출고 차감 SKU와 수량(1 이상의 정수)을 올바르게 입력해주세요.' }
+        }
+        mergedItems.set(sku, (mergedItems.get(sku) ?? 0) + quantity)
+      }
+
+      reshipDeduction = {
+        enabled: true,
+        warehouseZone: reshipWarehouseZone,
+        trackingNumber,
+        items: Array.from(mergedItems.entries()).map(([sku, quantity]) => ({ sku, quantity })),
+      }
+    }
+  }
+
   return {
     ok: true,
     value: {
@@ -340,6 +465,7 @@ export function validateClaimInspectionInput(
       inventoryAction: rawInventoryAction as ClaimInspectionInventoryAction,
       warehouseZone,
       quantities,
+      reshipDeduction,
     },
   }
 }

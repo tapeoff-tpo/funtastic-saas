@@ -8,12 +8,14 @@ import { DEFAULT_ORDER_IMPORT_TEMPLATES } from '@/lib/orders/default-import-temp
 import { OutboundReflectionActions } from '../../outbound-reflection/outbound-reflection-actions'
 import { ActualShippingCostUpload } from '../actual-shipping-cost-upload'
 import { ChannelSalesActions } from '../rocket-outbound/channel-sales-actions'
+import MarketSettingsPage from '../../settings/market-settings/page'
 
 const tabs = [
   { id: 'sabangnet', label: '사방넷' },
   { id: 'shipping', label: '배송비' },
   { id: 'bulk', label: '대량' },
   { id: 'coupang', label: '쿠팡' },
+  { id: 'fees', label: '수수료 설정' },
 ] as const
 
 export default async function DataUploadsPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
@@ -34,5 +36,6 @@ export default async function DataUploadsPage({ searchParams }: { searchParams: 
     {tab === 'shipping' && <ActualShippingCostUpload />}
     {tab === 'bulk' && <ChannelSalesActions defaultChannel="bulk" fixedChannel />}
     {tab === 'coupang' && <><ChannelSalesActions defaultChannel="rocket" fixedChannel /><div className="border-t py-3 text-sm text-muted-foreground">쿠팡 물류센터 입고배송비 파일은 별도 매칭 기능을 준비 중입니다.</div></>}
+    {tab === 'fees' && <MarketSettingsPage />}
   </div>
 }

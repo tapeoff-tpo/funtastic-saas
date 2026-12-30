@@ -309,6 +309,124 @@ export async function authenticateBotInquiryRequest(
   }
 }
 
+export type BotOrderBulkIdentityResult =
+  | {
+      ok: true
+      authType: 'bot_token'
+      workspaceUserId: string
+      actorUserId: null
+      botId: string
+      allowedMarketplaces: string[] | null
+    }
+  | {
+      ok: true
+      authType: 'session'
+      sessionUserId: string
+      botId: null
+      allowedMarketplaces: null
+    }
+  | { ok: false; status: 401 | 503; error: string }
+
+/**
+ * Verifies caller identity for `/api/orders/bulk/mark-external-shipped` before body parsing,
+ * so unauthenticated requests always receive HTTP 401 JSON regardless of payload.
+ * Session callers must still pass menu permission checks (`/orders`) once `dryRun` is known.
+ */
+export async function authenticateBotOrderBulkIdentity(
+  request: Request,
+): Promise<BotOrderBulkIdentityResult> {
+  const providedToken = readBotTokenFromRequest(request)
+  if (providedToken) {
+    const configuredTokens = loadConfiguredBotTokens()
+    if (configuredTokens.length === 0) {
+      return {
+        ok: false,
+        status: 503,
+        error: '봇 API 토큰(BOT_INGEST_API_TOKEN)이 서버에 설정되지 않았습니다.',
+      }
+    }
+
+    const matched = configuredTokens.find((entry) => constantTimeEquals(providedToken, entry.token))
+    if (!matched) {
+      return {
+        ok: false,
+        status: 401,
+        error: '유효하지 않은 봇 인증 토큰입니다.',
+      }
+    }
+
+    const workspaceUserId = await resolveBotWorkspaceUserId()
+    if (!workspaceUserId) {
+      return {
+        ok: false,
+        status: 503,
+        error: '워크스페이스 소유자(admin123)를 확인할 수 없습니다.',
+      }
+    }
+
+    const requestedBotId = request.headers.get('x-bot-id')?.trim().slice(0, 80)
+    return {
+      ok: true,
+      authType: 'bot_token',
+      workspaceUserId,
+      actorUserId: null,
+      botId: requestedBotId || matched.botId,
+      allowedMarketplaces: matched.allowedMarketplaces,
+    }
+  }
+
+  const supabase = await createClient()
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser()
+
+  if (authError || !user) {
+    return {
+      ok: false,
+      status: 401,
+      error: '인증이 필요합니다. Authorization: Bearer <token>, X-Bot-Token 또는 로그인 세션을 사용하세요.',
+    }
+  }
+
+  return {
+    ok: true,
+    authType: 'session',
+    sessionUserId: user.id,
+    botId: null,
+    allowedMarketplaces: null,
+  }
+}
+
+export async function authorizeOrdersBulkSessionUser(
+  sessionUserId: string,
+  options: { dryRun: boolean },
+): Promise<
+  | { ok: true; workspaceUserId: string; actorUserId: string }
+  | { ok: false; status: 403; error: string }
+> {
+  try {
+    if (options.dryRun) {
+      await assertMenuAccess('/orders')
+    } else {
+      await assertMenuEdit('/orders')
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      status: 403,
+      error: error instanceof Error ? error.message : '주문 메뉴 권한이 없습니다.',
+    }
+  }
+
+  const workspaceUserId = await getWorkspaceUserId(sessionUserId)
+  return {
+    ok: true,
+    workspaceUserId,
+    actorUserId: sessionUserId,
+  }
+}
+
 export async function findActiveOwnerForTestOrScriptFallback(): Promise<string | null> {
   const [owner] = await db
     .select({ id: userProfiles.id })

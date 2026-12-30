@@ -86,6 +86,17 @@ describe('menu authorization policy', () => {
     expect(canAccessApi({ superAdmin: false, allowedMenus: ['/orders'] }, '/api/orders/naver-safe-import', 'POST')).toBe(false)
     expect(canAccessApi({ superAdmin: false, allowedMenus: ['/dashboard'] }, '/api/orders/naver-safe-import', 'POST')).toBe(false)
   })
+  it('restricts /api/orders/bulk/mark-external-shipped to editable /orders menu', () => {
+    const path = '/api/orders/bulk/mark-external-shipped'
+    expect(canAccessApi({ superAdmin: false, allowedMenus: ['/orders'] }, path, 'POST')).toBe(true)
+    expect(
+      canAccessApi({ superAdmin: false, allowedMenus: ['/orders'], readOnlyMenus: ['/orders'] }, path, 'POST'),
+    ).toBe(false)
+    expect(canAccessApi({ superAdmin: false, allowedMenus: ['/orders/collect'] }, path, 'POST')).toBe(false)
+    expect(canAccessApi({ superAdmin: false, allowedMenus: ['/orders/import'] }, path, 'POST')).toBe(false)
+    expect(canAccessApi({ superAdmin: false, allowedMenus: ['/purchasing/orders'] }, path, 'POST')).toBe(false)
+    expect(canAccessApi({ superAdmin: true, allowedMenus: [] }, path, 'POST')).toBe(true)
+  })
   it('preserves existing admin business access and reserves account administration for super admins', () => {
     expect(MENU_PATHS.every((path) => canAccessPage({ superAdmin: false, allowedMenus: null }, path))).toBe(true)
     expect(canAccessPage({ superAdmin: false, allowedMenus: null }, '/admin/accounts')).toBe(false)

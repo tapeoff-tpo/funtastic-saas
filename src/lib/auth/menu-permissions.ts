@@ -141,6 +141,7 @@ const API_MENU_RULES: Array<[string, string[]]> = [
   ['/api/orders/apply-mappings', ['/orders', '/orders/collect', '/products/mapping']],
   ['/api/orders/unapply-mappings', ['/orders', '/products/mapping']],
   ['/api/orders/lookup', ['/orders', '/products/mapping']],
+  ['/api/orders/bulk/mark-external-shipped', ['/orders']],
   ['/api/orders/naver-safe-import', ['/orders/import', '/orders/claims', '/cs/inquiries']],
   ['/api/analytics/channel-sales', ['/analytics/rocket-outbound', '/analytics/data-uploads']],
   ['/api/analytics/shipping-costs', ['/analytics', '/analytics/data-uploads']], ['/api/analytics/product-costs', ['/analytics']],

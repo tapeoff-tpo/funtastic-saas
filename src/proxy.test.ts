@@ -72,6 +72,49 @@ describe('request menu authorization', () => {
     const forbiddenSessionRes = await proxy(request('/api/bot/inquiries/draft-targets', 'GET'))
     expect(forbiddenSessionRes.status).toBe(403)
   })
+  it('exempts /api/orders/bulk/mark-external-shipped from login redirect for bot-token and unauthenticated JSON auth while enforcing /orders edit permission for session cookies', async () => {
+    const path = '/api/orders/bulk/mark-external-shipped'
+    const noCookieRes = await proxy(new NextRequest(`https://app.example${path}`, { method: 'POST' }))
+    expect(noCookieRes.headers.get('x-middleware-next')).toBe('1')
+    expect(noCookieRes.headers.get('location')).toBeNull()
+
+    const bearerRes = await proxy(
+      new NextRequest(`https://app.example${path}`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer bot-secret' },
+      }),
+    )
+    expect(bearerRes.headers.get('x-middleware-next')).toBe('1')
+    expect(bearerRes.headers.get('location')).toBeNull()
+
+    const xBotTokenRes = await proxy(
+      new NextRequest(`https://app.example${path}`, {
+        method: 'POST',
+        headers: { 'x-bot-token': 'bot-secret', 'x-bot-id': 'sabangnet-sync-bot' },
+      }),
+    )
+    expect(xBotTokenRes.headers.get('x-middleware-next')).toBe('1')
+    expect(xBotTokenRes.headers.get('location')).toBeNull()
+    expect(mocks.user).not.toHaveBeenCalled()
+
+    // Session cookie without /orders permission is blocked with 403
+    const forbiddenSessionRes = await proxy(request(path, 'POST'))
+    expect(forbiddenSessionRes.status).toBe(403)
+
+    // Session cookie with editable /orders permission is allowed
+    mocks.access.mockResolvedValueOnce({ superAdmin: false, allowedMenus: ['/orders'] })
+    const allowedSessionRes = await proxy(request(path, 'POST'))
+    expect(allowedSessionRes.headers.get('x-middleware-next')).toBe('1')
+
+    // Session cookie with read-only /orders permission is blocked on POST
+    mocks.access.mockResolvedValueOnce({
+      superAdmin: false,
+      allowedMenus: ['/orders'],
+      readOnlyMenus: ['/orders'],
+    })
+    const readOnlySessionRes = await proxy(request(path, 'POST'))
+    expect(readOnlySessionRes.status).toBe(403)
+  })
   it('clears any residual proxy snapshot cookie when visiting /login', async () => {
     const req = new NextRequest('https://app.example/login', {
       headers: { cookie: 'funtastic_session=revoked; funtastic_proxy_session=stale.sig' },

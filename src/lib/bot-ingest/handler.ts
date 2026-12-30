@@ -102,7 +102,10 @@ export async function handleBotIngestPost(
     })
 
     if (!dryRun && (report.summary.inserted > 0 || report.summary.updated > 0)) {
-      if (report.summary.byEntity.order.inserted > 0) {
+      if (
+        report.summary.byEntity.order.inserted > 0
+        || report.summary.byEntity.order.updated > 0
+      ) {
         revalidatePath('/orders')
         revalidateTag('orders', 'max')
       }

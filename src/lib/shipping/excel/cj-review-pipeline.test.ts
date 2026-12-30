@@ -24,7 +24,11 @@ describe('CJ review pipeline', () => {
     expect(main.getCell('L4').value).toContain('품절')
     expect(main.getCell('Z2').value).toMatchObject({ formula: expect.stringContaining('COUNTIF'), result: 3 })
     expect(main.getCell('A2').fill).toMatchObject({ fgColor: { argb: 'FFD9EAF7' } })
-    expect(workbook.getWorksheet('품절')!.rowCount).toBe(2)
+    const out = workbook.getWorksheet('품절')!
+    expect(out.rowCount).toBe(4)
+    expect(String(out.getCell('L2').value)).not.toContain('품절')
+    expect(String(out.getCell('L3').value)).not.toContain('품절')
+    expect(String(out.getCell('L4').value)).toContain('품절')
     expect(workbook.getWorksheet('중복 주소지')!.rowCount).toBe(4)
     expect(JSON.stringify(input.orders)).toBe(original)
   })

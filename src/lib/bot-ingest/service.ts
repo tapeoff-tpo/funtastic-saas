@@ -139,11 +139,168 @@ async function resolveConnectionIdForOrder(
   return resolved
 }
 
+type ExistingOrderRecipientRow = {
+  id: string
+  userId: string
+  isCopy: boolean
+  buyerName: string | null
+  recipientName: string | null
+  recipientPhone: string | null
+  recipientPhone2: string | null
+  shippingAddress: { zipCode?: string; address1?: string; address2?: string } | null
+}
+
+function hasMaskCharacter(value: string | null | undefined): boolean {
+  return typeof value === 'string' && value.includes('*')
+}
+
+function isBlankOrPlaceholderText(value: string | null | undefined): boolean {
+  if (typeof value !== 'string') return true
+  const trimmed = value.trim()
+  return trimmed.length === 0 || trimmed === '-'
+}
+
+function isUsableUnmaskedText(value: string | null | undefined): value is string {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  return trimmed.length > 0 && trimmed !== '-' && !trimmed.includes('*')
+}
+
+function readExistingShippingAddress(
+  value: ExistingOrderRecipientRow['shippingAddress'],
+): { zipCode: string; address1: string; address2: string } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return { zipCode: '', address1: '', address2: '' }
+  }
+  return {
+    zipCode: typeof value.zipCode === 'string' ? value.zipCode.trim() : '',
+    address1: typeof value.address1 === 'string' ? value.address1.trim() : '',
+    address2: typeof value.address2 === 'string' ? value.address2.trim() : '',
+  }
+}
+
+function buildOrderUnmaskPatch(
+  existing: ExistingOrderRecipientRow,
+  incoming: NormalizedBotOrder,
+): {
+  hasChanges: boolean
+  changedFields: string[]
+  updates: Partial<{
+    buyerName: string
+    recipientName: string
+    recipientPhone: string | null
+    recipientPhone2: string | null
+    shippingAddress: { zipCode: string; address1: string; address2?: string }
+  }>
+} {
+  const updates: Partial<{
+    buyerName: string
+    recipientName: string
+    recipientPhone: string | null
+    recipientPhone2: string | null
+    shippingAddress: { zipCode: string; address1: string; address2?: string }
+  }> = {}
+  const changedFields: string[] = []
+
+  // Never downgrade an already-unmasked real name; only upgrade masked ('*') or blank values.
+  if (
+    incoming.hasExplicitRecipientName
+    && (hasMaskCharacter(existing.recipientName) || isBlankOrPlaceholderText(existing.recipientName))
+    && isUsableUnmaskedText(incoming.recipientName)
+  ) {
+    updates.recipientName = incoming.recipientName.trim()
+    changedFields.push('recipientName')
+  }
+
+  if (
+    incoming.hasExplicitBuyerName
+    && (hasMaskCharacter(existing.buyerName) || isBlankOrPlaceholderText(existing.buyerName))
+    && isUsableUnmaskedText(incoming.buyerName)
+  ) {
+    updates.buyerName = incoming.buyerName.trim()
+    changedFields.push('buyerName')
+  }
+
+  // Non-destructive phone unmasking: never overwrite an existing unmasked phone.
+  const existingPhone1Unmasked = isUsableUnmaskedText(existing.recipientPhone)
+  const existingPhone2Unmasked = isUsableUnmaskedText(existing.recipientPhone2)
+  const existingPhone1Masked = hasMaskCharacter(existing.recipientPhone)
+  const existingPhone2Masked = hasMaskCharacter(existing.recipientPhone2)
+  const incomingPhone1 = isUsableUnmaskedText(incoming.recipientPhone) ? incoming.recipientPhone.trim() : null
+  const incomingPhone2 = isUsableUnmaskedText(incoming.recipientPhone2) ? incoming.recipientPhone2.trim() : null
+
+  if (!existingPhone1Unmasked && !existingPhone2Unmasked) {
+    if (incomingPhone1 || incomingPhone2) {
+      if (incomingPhone1) {
+        updates.recipientPhone = incomingPhone1
+        changedFields.push('recipientPhone')
+      } else if (existingPhone1Masked) {
+        updates.recipientPhone = null
+      }
+      if (incomingPhone2) {
+        updates.recipientPhone2 = incomingPhone2
+        changedFields.push('recipientPhone2')
+      } else if (existingPhone2Masked) {
+        updates.recipientPhone2 = null
+      }
+    }
+  } else {
+    if (existingPhone1Masked && incomingPhone1 && incomingPhone1 !== existing.recipientPhone2?.trim()) {
+      updates.recipientPhone = incomingPhone1
+      changedFields.push('recipientPhone')
+    }
+    if (existingPhone2Masked && incomingPhone2 && incomingPhone2 !== existing.recipientPhone?.trim()) {
+      updates.recipientPhone2 = incomingPhone2
+      changedFields.push('recipientPhone2')
+    }
+  }
+
+  // Non-destructive address unmasking: upgrade masked ('*') or blank sub-fields only,
+  // avoiding appending address2 onto an already-complete single-line unmasked address1.
+  const existingAddr = readExistingShippingAddress(existing.shippingAddress)
+  const incomingZip = isUsableUnmaskedText(incoming.shippingAddress.zipCode) ? incoming.shippingAddress.zipCode.trim() : null
+  const incomingAddr1 = isUsableUnmaskedText(incoming.shippingAddress.address1) ? incoming.shippingAddress.address1.trim() : null
+  const incomingAddr2 = isUsableUnmaskedText(incoming.shippingAddress.address2) ? incoming.shippingAddress.address2.trim() : null
+
+  const existingAddr1NeedsUpgrade = hasMaskCharacter(existingAddr.address1) || isBlankOrPlaceholderText(existingAddr.address1)
+  const nextZip = (hasMaskCharacter(existingAddr.zipCode) || isBlankOrPlaceholderText(existingAddr.zipCode)) && incomingZip
+    ? incomingZip
+    : existingAddr.zipCode
+  const nextAddr1 = existingAddr1NeedsUpgrade && incomingAddr1
+    ? incomingAddr1
+    : existingAddr.address1
+  const nextAddr2 = (
+    hasMaskCharacter(existingAddr.address2)
+    || (isBlankOrPlaceholderText(existingAddr.address2) && existingAddr1NeedsUpgrade)
+  ) && incomingAddr2
+    ? incomingAddr2
+    : existingAddr.address2
+
+  if (
+    nextZip !== existingAddr.zipCode
+    || nextAddr1 !== existingAddr.address1
+    || nextAddr2 !== existingAddr.address2
+  ) {
+    updates.shippingAddress = {
+      zipCode: nextZip,
+      address1: nextAddr1,
+      ...(nextAddr2 ? { address2: nextAddr2 } : {}),
+    }
+    changedFields.push('shippingAddress')
+  }
+
+  return {
+    hasChanges: changedFields.length > 0,
+    changedFields,
+    updates,
+  }
+}
+
 async function inspectOrderCandidate(
   userId: string,
   order: NormalizedBotOrder,
 ): Promise<{
-  status: 'ready' | 'skipped_duplicate' | 'conflict'
+  status: 'ready' | 'would_update' | 'skipped_duplicate' | 'conflict' | 'error'
   existingOrderId: string | null
   reasonCode: string
   message: string
@@ -152,6 +309,12 @@ async function inspectOrderCandidate(
     .select({
       id: orders.id,
       userId: orders.userId,
+      isCopy: orders.isCopy,
+      buyerName: orders.buyerName,
+      recipientName: orders.recipientName,
+      recipientPhone: orders.recipientPhone,
+      recipientPhone2: orders.recipientPhone2,
+      shippingAddress: orders.shippingAddress,
     })
     .from(orders)
     .where(
@@ -160,11 +323,9 @@ async function inspectOrderCandidate(
         eq(orders.marketplaceOrderId, order.marketplaceOrderId),
       ),
     )
-    .limit(1)
 
   if (existingOrders.length > 0) {
-    const existing = existingOrders[0]
-    if (existing.userId !== userId) {
+    if (existingOrders.some((row) => row.userId !== userId)) {
       return {
         status: 'conflict',
         existingOrderId: null,
@@ -172,11 +333,43 @@ async function inspectOrderCandidate(
         message: '동일 주문번호가 다른 워크스페이스에 등록되어 있어 건너뛰었습니다.',
       }
     }
+
+    const sortedRows = [...existingOrders].sort((a, b) => Number(a.isCopy) - Number(b.isCopy))
+    const primaryOrderId = sortedRows[0].id
+    const changedFieldSet = new Set<string>()
+    let updateRowCount = 0
+
+    for (const row of sortedRows) {
+      const patch = buildOrderUnmaskPatch(row, order)
+      if (patch.hasChanges) {
+        updateRowCount += 1
+        for (const field of patch.changedFields) changedFieldSet.add(field)
+      }
+    }
+
+    if (updateRowCount > 0) {
+      return {
+        status: 'would_update',
+        existingOrderId: primaryOrderId,
+        reasonCode: 'WOULD_UNMASK_ORDER_RECIPIENT',
+        message: `기존 주문(${updateRowCount}행)의 마스킹된 수령인/배송지 정보(${[...changedFieldSet].join(', ')})를 비파괴 갱신할 예정입니다.`,
+      }
+    }
+
     return {
       status: 'skipped_duplicate',
-      existingOrderId: existing.id,
+      existingOrderId: primaryOrderId,
       reasonCode: 'DUPLICATE_ORDER',
       message: '이미 등록된 주문입니다. 기존 주문과 재고는 변경하지 않았습니다.',
+    }
+  }
+
+  if (order.missingForInsert || !order.orderedAt || order.items.length === 0) {
+    return {
+      status: 'error',
+      existingOrderId: null,
+      reasonCode: order.missingForInsert?.reasonCode ?? 'INVALID_ORDER_ITEMS',
+      message: order.missingForInsert?.message ?? '신규 주문 등록에 필요한 필수 필드가 누락되었습니다.',
     }
   }
 
@@ -230,8 +423,7 @@ async function insertOrderAtomically(
     const existingOrders = await lockAndFindMarketplaceOrder(tx, order.marketplaceId, order.marketplaceOrderId)
 
     if (existingOrders.length > 0) {
-      const existing = existingOrders[0]
-      if (existing.userId !== userId) {
+      if (existingOrders.some((row) => row.userId !== userId)) {
         return {
           status: 'conflict' as const,
           recordId: null,
@@ -239,11 +431,65 @@ async function insertOrderAtomically(
           message: '동일 주문번호가 다른 워크스페이스에 등록되어 있어 건너뛰었습니다.',
         }
       }
+
+      const existingIds = existingOrders.map((row) => row.id)
+      const lockedRows = await tx
+        .select({
+          id: orders.id,
+          userId: orders.userId,
+          isCopy: orders.isCopy,
+          buyerName: orders.buyerName,
+          recipientName: orders.recipientName,
+          recipientPhone: orders.recipientPhone,
+          recipientPhone2: orders.recipientPhone2,
+          shippingAddress: orders.shippingAddress,
+        })
+        .from(orders)
+        .where(and(eq(orders.userId, userId), inArray(orders.id, existingIds)))
+
+      const sortedRows = [...lockedRows].sort((a, b) => Number(a.isCopy) - Number(b.isCopy))
+      const primaryOrderId = sortedRows[0]?.id ?? existingOrders[0].id
+      const now = new Date()
+      const changedFieldSet = new Set<string>()
+      let updatedRowCount = 0
+
+      for (const row of sortedRows) {
+        const patch = buildOrderUnmaskPatch(row, order)
+        if (!patch.hasChanges) continue
+        await tx
+          .update(orders)
+          .set({
+            ...patch.updates,
+            updatedAt: now,
+          })
+          .where(and(eq(orders.id, row.id), eq(orders.userId, userId)))
+        updatedRowCount += 1
+        for (const field of patch.changedFields) changedFieldSet.add(field)
+      }
+
+      if (updatedRowCount > 0) {
+        return {
+          status: 'updated' as const,
+          recordId: primaryOrderId,
+          reasonCode: 'UPDATED_ORDER_RECIPIENT',
+          message: `기존 주문(${updatedRowCount}행)의 마스킹된 수령인/배송지 정보(${[...changedFieldSet].join(', ')})를 비파괴 갱신했습니다.`,
+        }
+      }
+
       return {
         status: 'skipped_duplicate' as const,
-        recordId: existing.id,
+        recordId: primaryOrderId,
         reasonCode: 'DUPLICATE_ORDER',
         message: '이미 등록된 주문입니다. 기존 주문과 재고는 변경하지 않았습니다.',
+      }
+    }
+
+    if (order.missingForInsert || !order.orderedAt || order.items.length === 0) {
+      return {
+        status: 'error' as const,
+        recordId: null,
+        reasonCode: order.missingForInsert?.reasonCode ?? 'INVALID_ORDER_ITEMS',
+        message: order.missingForInsert?.message ?? '신규 주문 등록에 필요한 필수 필드가 누락되었습니다.',
       }
     }
 

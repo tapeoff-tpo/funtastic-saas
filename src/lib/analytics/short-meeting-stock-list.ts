@@ -22,7 +22,9 @@ export function parseShortMeetingStockList(csv: string): Map<string, string> {
   for (const row of rows.slice(headerIndex + 1)) {
     const sku = String(row[4] ?? '').trim()
     if (!sku) continue
-    const details = [String(row[0] ?? '').trim(), String(row[5] ?? '').trim()].filter(Boolean).join(' ')
+    const soldOutDate = String(row[0] ?? '').replace(/\s+/g, ' ').trim()
+    const restockSchedule = String(row[5] ?? '').replace(/\s+/g, ' ').trim()
+    const details = [soldOutDate, restockSchedule].filter(Boolean).join(' ')
     const previous = result.get(sku)
     if (!previous) result.set(sku, details || '품절')
     else if (details && !previous.split(' / ').includes(details)) result.set(sku, `${previous} / ${details}`)

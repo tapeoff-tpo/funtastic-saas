@@ -70,11 +70,13 @@ export interface NormalizedBotOrder {
   marketplaceOrderId: string
   connectionId: string | null
   storeAlias: string | null
-  orderedAt: Date
+  orderedAt: Date | null
   buyerName: string
+  hasExplicitBuyerName: boolean
   buyerPhone: string | null
   buyerPhone2: string | null
   recipientName: string
+  hasExplicitRecipientName: boolean
   recipientPhone: string | null
   recipientPhone2: string | null
   shippingAddress: { zipCode: string; address1: string; address2?: string }
@@ -86,6 +88,7 @@ export interface NormalizedBotOrder {
   marketplaceCollectionStatus: string | null
   items: NormalizedBotOrderItem[]
   rawData: Record<string, unknown>
+  missingForInsert?: { reasonCode: string; message: string }
 }
 
 export interface NormalizedBotClaim {
@@ -861,71 +864,24 @@ function normalizeSingleOrder(
     'createdAt',
     '주문일시',
   ])
-  if (!orderedAt) {
-    return {
-      ok: false,
-      error: {
-        index: entry.index,
-        entityType: 'order',
-        marketplaceId,
-        externalId: marketplaceOrderId,
-        marketplaceOrderId,
-        reasonCode: 'MISSING_ORDERED_AT',
-        message: '유효한 주문일시(orderedAt)가 필요합니다.',
-      },
-    }
-  }
 
   const itemExtraction = extractOrderItemsFromRaw(raw)
-  if (itemExtraction.error || itemExtraction.items.length === 0) {
-    return {
-      ok: false,
-      error: {
-        index: entry.index,
-        entityType: 'order',
-        marketplaceId,
-        externalId: marketplaceOrderId,
-        marketplaceOrderId,
-        reasonCode: 'INVALID_ORDER_ITEMS',
-        message: itemExtraction.error ?? '주문 상품(items)이 필요합니다.',
-      },
-    }
-  }
-
-  const buyerName =
-    readText(raw, [
-      'buyerName',
-      'buyer_name',
-      'ordererName',
-      'userName',
-      'buyName',
-      '주문자명',
-      '구매자명',
-    ])
-    ?? readText(raw, ['recipientName', 'recipient_name', 'receiverName', 'receiveName', '수령인명'])
-
-  if (!buyerName) {
-    return {
-      ok: false,
-      error: {
-        index: entry.index,
-        entityType: 'order',
-        marketplaceId,
-        externalId: marketplaceOrderId,
-        marketplaceOrderId,
-        reasonCode: 'MISSING_BUYER_NAME',
-        message: '주문자명(buyerName)이 필요합니다.',
-      },
-    }
-  }
 
   const addressInfo = isRecord(raw.addressInfo) ? raw.addressInfo : null
   const shippingAddrObj = isRecord(raw.shippingAddress) ? raw.shippingAddress : null
 
-  const recipientName =
+  const explicitBuyerName = readText(raw, [
+    'buyerName',
+    'buyer_name',
+    'ordererName',
+    'userName',
+    'buyName',
+    '주문자명',
+    '구매자명',
+  ])
+  const explicitRecipientName =
     readText(raw, ['recipientName', 'recipient_name', 'receiverName', 'receiveName', '수령인명'])
     ?? (addressInfo ? readText(addressInfo, ['recipient']) : null)
-    ?? buyerName
 
   const buyerPhonePair = splitPhonePair(
     readText(raw, ['buyerPhone', 'buyer_phone', 'ordererPhone', 'buyer_tel', 'buyMobile', '구매자연락처']),
@@ -954,6 +910,83 @@ function normalizeSingleOrder(
       ?? readText(raw, ['address2', 'detailAddress', '상세주소'])
       ?? undefined,
   })
+
+  const isUnmaskedText = (value: string | null | undefined) =>
+    typeof value === 'string' && value.trim().length > 0 && value.trim() !== '-' && !value.includes('*')
+  const hasUnmaskedRecipientUpdate = Boolean(
+    isUnmaskedText(explicitRecipientName)
+    || isUnmaskedText(explicitBuyerName)
+    || isUnmaskedText(recipientPhonePair.phone1)
+    || isUnmaskedText(recipientPhonePair.phone2)
+    || isUnmaskedText(shippingAddress.zipCode)
+    || isUnmaskedText(shippingAddress.address1)
+    || isUnmaskedText(shippingAddress.address2),
+  )
+
+  let missingForInsert: { reasonCode: string; message: string } | undefined
+  if (!orderedAt) {
+    if (!hasUnmaskedRecipientUpdate) {
+      return {
+        ok: false,
+        error: {
+          index: entry.index,
+          entityType: 'order',
+          marketplaceId,
+          externalId: marketplaceOrderId,
+          marketplaceOrderId,
+          reasonCode: 'MISSING_ORDERED_AT',
+          message: '유효한 주문일시(orderedAt)가 필요합니다.',
+        },
+      }
+    }
+    missingForInsert = {
+      reasonCode: 'MISSING_ORDERED_AT',
+      message: '유효한 주문일시(orderedAt)가 필요합니다.',
+    }
+  } else if (itemExtraction.error || itemExtraction.items.length === 0) {
+    if (!hasUnmaskedRecipientUpdate) {
+      return {
+        ok: false,
+        error: {
+          index: entry.index,
+          entityType: 'order',
+          marketplaceId,
+          externalId: marketplaceOrderId,
+          marketplaceOrderId,
+          reasonCode: 'INVALID_ORDER_ITEMS',
+          message: itemExtraction.error ?? '주문 상품(items)이 필요합니다.',
+        },
+      }
+    }
+    missingForInsert = {
+      reasonCode: 'INVALID_ORDER_ITEMS',
+      message: itemExtraction.error ?? '주문 상품(items)이 필요합니다.',
+    }
+  }
+
+  const buyerName = explicitBuyerName ?? explicitRecipientName ?? ''
+  if (!buyerName && !missingForInsert) {
+    if (!hasUnmaskedRecipientUpdate) {
+      return {
+        ok: false,
+        error: {
+          index: entry.index,
+          entityType: 'order',
+          marketplaceId,
+          externalId: marketplaceOrderId,
+          marketplaceOrderId,
+          reasonCode: 'MISSING_BUYER_NAME',
+          message: '주문자명(buyerName)이 필요합니다.',
+        },
+      }
+    }
+    missingForInsert = {
+      reasonCode: 'MISSING_BUYER_NAME',
+      message: '주문자명(buyerName)이 필요합니다.',
+    }
+  }
+
+  const recipientName = explicitRecipientName ?? buyerName
 
   const itemsTotal = itemExtraction.items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
   const totalAmount =
@@ -999,9 +1032,11 @@ function normalizeSingleOrder(
       storeAlias,
       orderedAt,
       buyerName,
+      hasExplicitBuyerName: Boolean(explicitBuyerName),
       buyerPhone: buyerPhonePair.phone1,
       buyerPhone2: buyerPhonePair.phone2,
       recipientName,
+      hasExplicitRecipientName: Boolean(explicitRecipientName),
       recipientPhone: recipientPhonePair.phone1,
       recipientPhone2: recipientPhonePair.phone2,
       shippingAddress,
@@ -1020,6 +1055,7 @@ function normalizeSingleOrder(
         ...(storeAlias ? { storeAlias } : {}),
         ingestedAt: new Date().toISOString(),
       },
+      ...(missingForInsert ? { missingForInsert } : {}),
     },
   }
 }
@@ -1594,6 +1630,57 @@ export function normalizeBotIngestEntries(params: {
         if (!existing) {
           ordersByKey.set(key, result.value)
         } else {
+          // Prefer non-masked recipient/shipping values when combining rows of the same order in a batch.
+          const isUnmasked = (v: string | null | undefined) =>
+            typeof v === 'string' && v.trim().length > 0 && v.trim() !== '-' && !v.includes('*')
+          if (
+            result.value.hasExplicitRecipientName
+            && isUnmasked(result.value.recipientName)
+            && (!existing.hasExplicitRecipientName || !isUnmasked(existing.recipientName))
+          ) {
+            existing.recipientName = result.value.recipientName
+            existing.hasExplicitRecipientName = true
+          }
+          if (
+            result.value.hasExplicitBuyerName
+            && isUnmasked(result.value.buyerName)
+            && (!existing.hasExplicitBuyerName || !isUnmasked(existing.buyerName))
+          ) {
+            existing.buyerName = result.value.buyerName
+            existing.hasExplicitBuyerName = true
+          }
+          if (isUnmasked(result.value.recipientPhone) && !isUnmasked(existing.recipientPhone)) {
+            existing.recipientPhone = result.value.recipientPhone
+          }
+          if (isUnmasked(result.value.recipientPhone2) && !isUnmasked(existing.recipientPhone2)) {
+            existing.recipientPhone2 = result.value.recipientPhone2
+          }
+          if (isUnmasked(result.value.shippingAddress.zipCode) && !isUnmasked(existing.shippingAddress.zipCode)) {
+            existing.shippingAddress.zipCode = result.value.shippingAddress.zipCode
+          }
+          if (isUnmasked(result.value.shippingAddress.address1) && !isUnmasked(existing.shippingAddress.address1)) {
+            existing.shippingAddress.address1 = result.value.shippingAddress.address1
+          }
+          if (isUnmasked(result.value.shippingAddress.address2) && !isUnmasked(existing.shippingAddress.address2)) {
+            existing.shippingAddress.address2 = result.value.shippingAddress.address2
+          }
+          if (existing.missingForInsert && !result.value.missingForInsert && result.value.orderedAt) {
+            existing.orderedAt = result.value.orderedAt
+            existing.missingForInsert = undefined
+          }
+
+          if (result.value.items.length === 0) {
+            inBatchDuplicateSkips.push({
+              index: subEntry.index,
+              entityType: 'order',
+              marketplaceId,
+              externalId: result.value.marketplaceOrderId,
+              marketplaceOrderId: result.value.marketplaceOrderId,
+              message: '동일 배치 내 중복 주문 라인을 건너뛰었습니다.',
+            })
+            continue
+          }
+
           // Merge distinct order lines within the same batch; skip exact line duplicates.
           for (const item of result.value.items) {
             const dupItem = existing.items.some((prev) =>

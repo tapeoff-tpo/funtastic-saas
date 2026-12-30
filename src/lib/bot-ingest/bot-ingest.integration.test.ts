@@ -32,7 +32,9 @@ vi.mock('next/cache', () => ({
   updateTag: vi.fn(),
 }))
 
+import { revalidatePath, revalidateTag } from 'next/cache'
 import { GET as botGet, POST as botPost } from '@/app/api/bot/ingest/route'
+import { POST as botOrdersPost } from '@/app/api/bot/ingest/orders/route'
 import { getCsTickets } from '@/lib/cs/queries'
 import { getClaims } from '@/lib/orders/claims-queries'
 import { upsertClaim } from '@/lib/jobs/workers/order-collector'
@@ -767,5 +769,210 @@ describe('orderless claims, verbatim reason, processing memo, and image URL safe
       optionName: '우드',
       buyerName: '에브리홈',
     })
+  })
+})
+
+describe('bot order ingest masked-to-unmasked safe recipient enrichment', () => {
+  it('safely upgrades masked (*) recipient/shipping fields across parent and split copy rows without mutating order state or downgrading', async () => {
+    process.env.BOT_INGEST_API_TOKEN = 'bot-token-unmask'
+    const headers = { authorization: 'Bearer bot-token-unmask', 'x-bot-id': 'order-sync-bot' }
+    vi.mocked(revalidatePath).mockClear()
+    vi.mocked(revalidateTag).mockClear()
+
+    // Seed parent + split copy rows for the same marketplaceOrderId with masked recipient & shipping fields,
+    // plus confirmed/held status, locked mapping snapshot, gift item, and raw_data that must NEVER be mutated.
+    const parentInsert = await pg.query(
+      `INSERT INTO orders (
+        internal_no, user_id, marketplace_id, marketplace_order_id, status, is_held, hold_reason,
+        buyer_name, recipient_name, recipient_phone2, shipping_address, ordered_at, total_amount, raw_data, is_copy
+      ) VALUES (
+        'UMK00001', $1, 'ohouse', 'OH-MASK-100', 'confirmed', true, '수동 보류 유지',
+        '김*수', '김*수', '010-****-5678',
+        '{"zipCode":"06234","address1":"가상시 가상구 테스트로 1","address2":"***호"}'::jsonb,
+        '2026-12-29T01:00:00Z', '42000', '{"source":"ohouse-rpa","keep":true}'::jsonb, false
+      ) RETURNING id`,
+      [WORKSPACE_USER_ID],
+    )
+    const parentId = (parentInsert.rows[0] as { id: string }).id
+
+    const copyInsert = await pg.query(
+      `INSERT INTO orders (
+        internal_no, user_id, marketplace_id, marketplace_order_id, status, is_held, hold_reason,
+        buyer_name, recipient_name, recipient_phone2, shipping_address, ordered_at, total_amount, raw_data, is_copy
+      ) VALUES (
+        'UMK00002', $1, 'ohouse', 'OH-MASK-100', 'confirmed', false, NULL,
+        '김*수', '김*수', '010-****-5678',
+        '{"zipCode":"06234","address1":"가상시 가상구 테스트로 1","address2":"***호"}'::jsonb,
+        '2026-12-29T01:00:00Z', '12000', '{"source":"ohouse-rpa","copy":true}'::jsonb, true
+      ) RETURNING id`,
+      [WORKSPACE_USER_ID],
+    )
+    const copyId = (copyInsert.rows[0] as { id: string }).id
+
+    await pg.query(
+      `INSERT INTO order_items (
+        order_id, marketplace_item_id, product_name, quantity, unit_price, fulfillment_code,
+        locked_sku, locked_product_name, locked_quantity, locked_at
+      ) VALUES
+        ($1, 'OH-ITEM-1', '원본상품1', 2, '15000', 'normal', '111723-0002', '확정상품1', 2, now()),
+        ($1, 'gift:r1', '사은품', 1, '0', 'gift', NULL, NULL, NULL, NULL),
+        ($2, 'OH-ITEM-2', '원본상품2', 1, '12000', 'normal', '111723-0001', '확정상품2', 1, now())`,
+      [parentId, copyId],
+    )
+
+    const unmaskPayload = {
+      marketplaceId: 'ohouse',
+      orders: [
+        {
+          marketplaceOrderId: 'OH-MASK-100',
+          orderedAt: '2026-12-29T01:00:00Z',
+          buyerName: '김철수',
+          recipientName: '김철수',
+          recipientPhone: '010-1234-5678',
+          shippingAddress: {
+            zipCode: '06234',
+            address1: '가상시 가상구 테스트로 1',
+            address2: '101동 202호',
+          },
+          totalAmount: 999999,
+          items: [{ marketplaceItemId: 'OH-ITEM-1', productName: '바뀌면안되는상품명', quantity: 99, unitPrice: 999 }],
+        },
+      ],
+    }
+
+    // 1. dryRun -> would_update with 0 DB writes
+    const dryRes = await botOrdersPost(makeReq({ ...unmaskPayload, dryRun: true }, headers, 'http://localhost/api/bot/ingest/orders'))
+    expect(dryRes.status).toBe(200)
+    const dryBody = await dryRes.json()
+    expect(dryBody.summary).toMatchObject({ received: 1, wouldUpdate: 1, updated: 0, skippedDuplicate: 0, error: 0 })
+    expect(dryBody.summary.byEntity.order.wouldUpdate).toBe(1)
+    expect(dryBody.results[0]).toMatchObject({
+      status: 'would_update',
+      recordId: parentId,
+      reasonCode: 'WOULD_UNMASK_ORDER_RECIPIENT',
+    })
+    const afterDry = await pg.query(`SELECT recipient_name FROM orders WHERE id = $1`, [parentId])
+    expect((afterDry.rows[0] as { recipient_name: string }).recipient_name).toBe('김*수')
+
+    // 2. Commit -> updates BOTH parent & split copy rows, revalidates /orders cache, preserves all order state & mappings
+    const commitRes = await botOrdersPost(makeReq(unmaskPayload, headers, 'http://localhost/api/bot/ingest/orders'))
+    expect(commitRes.status).toBe(200)
+    const commitBody = await commitRes.json()
+    expect(commitBody.summary).toMatchObject({ received: 1, updated: 1, inserted: 0, skippedDuplicate: 0, error: 0 })
+    expect(commitBody.summary.byEntity.order.updated).toBe(1)
+    expect(commitBody.results[0]).toMatchObject({
+      status: 'updated',
+      recordId: parentId,
+      reasonCode: 'UPDATED_ORDER_RECIPIENT',
+    })
+    expect(revalidatePath).toHaveBeenCalledWith('/orders')
+    expect(revalidateTag).toHaveBeenCalledWith('orders', 'max')
+
+    const updatedOrders = await pg.query(
+      `SELECT id, status, is_held, hold_reason, is_copy, buyer_name, recipient_name, recipient_phone2, shipping_address, total_amount, raw_data
+       FROM orders WHERE marketplace_order_id = 'OH-MASK-100' ORDER BY is_copy ASC`,
+    )
+    expect(updatedOrders.rows).toHaveLength(2)
+    expect(updatedOrders.rows[0]).toMatchObject({
+      id: parentId,
+      status: 'confirmed',
+      is_held: true,
+      hold_reason: '수동 보류 유지',
+      is_copy: false,
+      buyer_name: '김철수',
+      recipient_name: '김철수',
+      recipient_phone2: '010-1234-5678',
+      shipping_address: { zipCode: '06234', address1: '가상시 가상구 테스트로 1', address2: '101동 202호' },
+      total_amount: '42000.00',
+      raw_data: { source: 'ohouse-rpa', keep: true },
+    })
+    expect(updatedOrders.rows[1]).toMatchObject({
+      id: copyId,
+      status: 'confirmed',
+      is_held: false,
+      is_copy: true,
+      buyer_name: '김철수',
+      recipient_name: '김철수',
+      recipient_phone2: '010-1234-5678',
+      shipping_address: { zipCode: '06234', address1: '가상시 가상구 테스트로 1', address2: '101동 202호' },
+      total_amount: '12000.00',
+      raw_data: { source: 'ohouse-rpa', copy: true },
+    })
+
+    // Confirm order_items (locked mapping & gift) are 100% preserved
+    const itemsAfter = await pg.query(
+      `SELECT order_id, marketplace_item_id, product_name, quantity, fulfillment_code, locked_sku, locked_product_name, locked_quantity
+       FROM order_items WHERE order_id = ANY($1::uuid[]) ORDER BY marketplace_item_id`,
+      [[parentId, copyId]],
+    )
+    expect(itemsAfter.rows).toEqual([
+      expect.objectContaining({ order_id: parentId, marketplace_item_id: 'OH-ITEM-1', product_name: '원본상품1', quantity: 2, locked_sku: '111723-0002', locked_product_name: '확정상품1', locked_quantity: 2 }),
+      expect.objectContaining({ order_id: copyId, marketplace_item_id: 'OH-ITEM-2', product_name: '원본상품2', quantity: 1, locked_sku: '111723-0001', locked_product_name: '확정상품2', locked_quantity: 1 }),
+      expect.objectContaining({ order_id: parentId, marketplace_item_id: 'gift:r1', product_name: '사은품', fulfillment_code: 'gift' }),
+    ])
+
+    // 3. Anti-downgrade: masked (*) or blank or different real name must NEVER overwrite existing unmasked real name
+    const downgradeRes = await botOrdersPost(
+      makeReq(
+        {
+          marketplaceId: 'ohouse',
+          orders: [
+            {
+              marketplaceOrderId: 'OH-MASK-100',
+              orderedAt: '2026-12-29T01:00:00Z',
+              buyerName: '김*수',
+              recipientName: '김*수',
+              recipientPhone: '010-****-9999',
+              shippingAddress: { zipCode: '99999', address1: '덮어쓰면안됨', address2: '***' },
+              items: [{ productName: '상품', quantity: 1, unitPrice: 1000 }],
+            },
+          ],
+        },
+        headers,
+        'http://localhost/api/bot/ingest/orders',
+      ),
+    )
+    const downgradeBody = await downgradeRes.json()
+    expect(downgradeBody.summary).toMatchObject({ received: 1, updated: 0, skippedDuplicate: 1, error: 0 })
+    const afterDowngrade = await pg.query(`SELECT buyer_name, recipient_name, recipient_phone2, shipping_address FROM orders WHERE id = $1`, [parentId])
+    expect(afterDowngrade.rows[0]).toMatchObject({
+      buyer_name: '김철수',
+      recipient_name: '김철수',
+      recipient_phone2: '010-1234-5678',
+      shipping_address: { zipCode: '06234', address1: '가상시 가상구 테스트로 1', address2: '101동 202호' },
+    })
+
+    // 4. Lightweight unmask-only payload (without orderedAt/items):
+    //    - Updates existing masked order
+    //    - Rejects non-existent order with error (never inserts incomplete order)
+    await pg.query(
+      `INSERT INTO orders (internal_no, user_id, marketplace_id, marketplace_order_id, status, buyer_name, recipient_name, ordered_at, total_amount)
+       VALUES ('UMK00003', $1, 'ohouse', 'OH-MASK-LIGHT', 'new', '박*영', '박*영', '2026-12-29T02:00:00Z', '15000')`,
+      [WORKSPACE_USER_ID],
+    )
+    const lightRes = await botOrdersPost(
+      makeReq(
+        {
+          marketplaceId: 'ohouse',
+          orders: [
+            { marketplaceOrderId: 'OH-MASK-LIGHT', recipientName: '박지영' },
+            { marketplaceOrderId: 'OH-NONEXISTENT-999', recipientName: '신규불가' },
+          ],
+        },
+        headers,
+        'http://localhost/api/bot/ingest/orders',
+      ),
+    )
+    const lightBody = await lightRes.json()
+    expect(lightBody.summary).toMatchObject({ received: 2, updated: 1, inserted: 0, error: 1 })
+    expect(lightBody.results[0]).toMatchObject({ marketplaceOrderId: 'OH-MASK-LIGHT', status: 'updated', reasonCode: 'UPDATED_ORDER_RECIPIENT' })
+    expect(lightBody.results[1]).toMatchObject({ marketplaceOrderId: 'OH-NONEXISTENT-999', status: 'error', reasonCode: 'MISSING_ORDERED_AT' })
+
+    const lightCheck = await pg.query(`SELECT buyer_name, recipient_name FROM orders WHERE marketplace_order_id = 'OH-MASK-LIGHT'`)
+    // buyer_name was not explicitly supplied in lightweight payload, so only recipient_name is unmasked!
+    expect(lightCheck.rows[0]).toEqual({ buyer_name: '박*영', recipient_name: '박지영' })
+
+    const missingCheck = await pg.query(`SELECT count(*)::int AS n FROM orders WHERE marketplace_order_id = 'OH-NONEXISTENT-999'`)
+    expect((missingCheck.rows[0] as { n: number }).n).toBe(0)
   })
 })

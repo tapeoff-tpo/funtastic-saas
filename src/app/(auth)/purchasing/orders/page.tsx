@@ -256,7 +256,7 @@ export async function PurchasingOrdersView({
   const newProductFirstSaleItems = isRequestedStatus
     ? items.filter((item) => item.rawData.newProductFirstSaleDetected === true)
     : []
-  const showPurchaseUrlColumn = isMainOrders || status === 'purchased' || status === 'purchase_completed' || status === 'inspecting' || overdueOnly
+  const showPurchaseUrlColumn = !show1688History && (isMainOrders || status === 'purchased' || status === 'purchase_completed' || status === 'inspecting' || overdueOnly)
   const recommendationBasisParam = stringParam(params.showRecommendationBasis)
   const showRecommendationBasis = recommendationBasisParam === undefined
     ? isRequestedStatus
@@ -936,6 +936,7 @@ export async function PurchasingOrdersView({
                       ? PURCHASE_REVIEW_LIST_STATUS_LABELS[item.reviewStatus]
                       : PURCHASE_REQUEST_STATUS_LABELS[item.status]
                     const priorityRank = 'purchasePriorityRank' in item ? item.purchasePriorityRank : null
+                     const inspectionImageId = ['purchase_completed', 'inspecting', 'china_arrived'].includes(item.status) ? item.id : null
                     return (
                       <tr
                         key={selectionKey ?? item.sku}
@@ -1002,11 +1003,15 @@ export async function PurchasingOrdersView({
                         ) : null}
                       </td>
                       <td data-purchase-column="product" className="px-3 py-2 align-middle">
-                        {item.id && ['purchase_completed', 'inspecting', 'china_arrived'].includes(item.status)
-                          ? <PurchaseInspectionButton id={item.id} productName={item.productName} imageData={productImages[item.id]} mode="image" />
-                          : <div data-no-translate className="truncate font-medium" title={item.productName}>{item.productName}</div>}
-                        <div data-no-translate className="truncate text-xs text-muted-foreground" title={`${item.sku}${item.optionName ? ` · ${item.optionName}` : ''}`}>
-                          {item.sku}{item.optionName ? ` · ${item.optionName}` : ''}
+                        {inspectionImageId && <PurchaseInspectionButton id={inspectionImageId} productName={item.productName} imageData={productImages[inspectionImageId]} mode="image" />}
+                        <div className={show1688History ? 'flex min-w-0 items-center justify-center gap-1.5' : undefined}>
+                          <div className="min-w-0">
+                            {!inspectionImageId && <div data-no-translate className="truncate font-medium" title={item.productName}>{item.productName}</div>}
+                            <div data-no-translate className="truncate text-xs text-muted-foreground" title={`${item.sku}${item.optionName ? ` · ${item.optionName}` : ''}`}>
+                              {item.sku}{item.optionName ? ` · ${item.optionName}` : ''}
+                            </div>
+                          </div>
+                          {show1688History && item.id ? <div className="shrink-0"><PurchaseQualityPdfButton id={item.id} productName={item.productName} /></div> : null}
                         </div>
                       </td>
                       {showPurchaseUrlColumn ? (

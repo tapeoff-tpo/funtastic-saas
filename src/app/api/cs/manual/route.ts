@@ -5,6 +5,10 @@ import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { isManualCsRegistrationPaused } from '@/lib/cs/manual-registration-config'
 import { db } from '@/lib/db'
 import { claims, inquiries } from '@/lib/db/schema'
+import {
+  MAX_CLAIM_MEMO_LENGTH,
+  validateAndNormalizeClaimImages,
+} from '@/lib/orders/claim-attachments'
 
 const INQUIRY_TYPES = ['product', 'callcenter', 'online'] as const
 const INQUIRY_STATUSES = ['requested', 'completed'] as const
@@ -100,6 +104,15 @@ export async function POST(req: NextRequest) {
     (CLAIM_TYPES as readonly string[]).includes(type) &&
     (CLAIM_STATUSES as readonly string[]).includes(status)
   ) {
+    const productName = text('productName').slice(0, 300)
+    const optionName = text('optionName').slice(0, 300)
+    const processingMemo = (text('processingMemo') || text('memo') || text('adminMemo')).slice(0, MAX_CLAIM_MEMO_LENGTH)
+    const rawImagesInput = body.images ?? body.imageUrls ?? body.attachments
+    const validatedImages = validateAndNormalizeClaimImages(rawImagesInput)
+    if (!validatedImages.ok) {
+      return NextResponse.json({ error: validatedImages.error }, { status: 400 })
+    }
+
     const rows = await db
       .insert(claims)
       .values({
@@ -115,6 +128,10 @@ export async function POST(req: NextRequest) {
           marketplaceOrderId: orderNumber,
           originalText,
           originalStatus: status,
+          ...(productName ? { productName } : {}),
+          ...(optionName ? { optionName } : {}),
+          ...(processingMemo ? { processingMemo } : {}),
+          ...(validatedImages.urls.length > 0 ? { images: validatedImages.urls } : { images: [] }),
         },
         requestedAt: now,
       })

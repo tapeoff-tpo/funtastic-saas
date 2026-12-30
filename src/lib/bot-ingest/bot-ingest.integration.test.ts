@@ -620,3 +620,152 @@ describe('CS & Claims queries beyond 300-row limit with open-first sorting and f
     expect(cancelOpenOnly.claims[0].marketplaceClaimId).toBe('OLD-OPEN-CXL-1')
   })
 })
+
+describe('orderless claims, verbatim reason, processing memo, and image URL safety', () => {
+  it('ingests orderless funtastic-b2b claims with verbatim multiline reason, processingMemo, and images, blocks base64/javascript, and supports non-destructive enrichment', async () => {
+    process.env.BOT_INGEST_API_TOKEN = 'bot-token-claims'
+    const headers = { authorization: 'Bearer bot-token-claims', 'x-bot-id': 'funtastic-b2b-bot' }
+
+    // 1. Reject dangerous base64 and javascript: image URLs with 0 DB writes
+    const rejectedRes = await botPost(
+      makeReq(
+        {
+          marketplaceId: 'funtastic-b2b',
+          claims: [
+            {
+              returnId: 'ret-bad-base64',
+              orderNo: 'ORD-BAD-1',
+              claimType: 'return',
+              claimStatus: 'requested',
+              reason: '불량',
+              images: ['data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=='],
+              requestedAt: '2026-12-30T01:00:00Z',
+            },
+            {
+              returnId: 'ret-bad-js',
+              orderNo: 'ORD-BAD-2',
+              claimType: 'exchange',
+              claimStatus: 'requested',
+              reason: '오염',
+              imageUrls: ['javascript:alert(1)'],
+              requestedAt: '2026-12-30T01:05:00Z',
+            },
+          ],
+        },
+        headers,
+      ),
+    )
+    expect(rejectedRes.status).toBe(200)
+    const rejectedBody = await rejectedRes.json()
+    expect(rejectedBody.summary).toMatchObject({ received: 2, inserted: 0, error: 2 })
+    expect(rejectedBody.results.every((r: { reasonCode: string }) => r.reasonCode === 'INVALID_IMAGE_URL')).toBe(true)
+
+    // 2. Insert orderless claims with verbatim multiline reason, processingMemo, and https images
+    const verbatimReason = '첫 줄 상세 사유\n둘째 줄 상세 내용\n셋째 줄 참고'
+    const img1 = 'https://pub-example.r2.dev/returns/photo-1.webp'
+    const img2 = 'https://pub-example.r2.dev/returns/photo-2.webp'
+
+    const createRes = await botPost(
+      makeReq(
+        {
+          marketplaceId: 'funtastic-b2b',
+          claims: [
+            {
+              returnId: 'ret-fb2b-001',
+              orderNo: 'ORD-ORDERLESS-001',
+              claimType: 'return',
+              claimStatus: 'requested',
+              reason: verbatimReason,
+              productName: '리덴 벽걸이 원형 거울',
+              optionName: '우드',
+              buyerName: '에브리홈',
+              images: [img1],
+              requestedAt: '2026-12-29T22:23:26.133Z',
+            },
+          ],
+        },
+        headers,
+      ),
+    )
+    expect(createRes.status).toBe(200)
+    const createBody = await createRes.json()
+    expect(createBody.summary).toMatchObject({ received: 1, inserted: 1, error: 0 })
+    expect(createBody.results[0]).toMatchObject({
+      externalId: 'return:ret-fb2b-001',
+      marketplaceOrderId: 'ORD-ORDERLESS-001',
+      linkedOrderId: null,
+      status: 'inserted',
+    })
+
+    // 3. Re-send same claim with processing status, CJ pickup reservation memo, and additional image -> non-destructive update
+    const enrichPayload = {
+      marketplaceId: 'funtastic-b2b',
+      claims: [
+        {
+          returnId: 'ret-fb2b-001',
+          orderNo: 'ORD-ORDERLESS-001',
+          claimType: 'return',
+          claimStatus: 'APPROVED',
+          reason: '덮어쓰기되면 안되는 사유',
+          adminMemo: 'CJ반품수거접수 완료(예약번호: 26126813789852)',
+          images: [img1, img2],
+          requestedAt: '2026-12-29T22:23:26.133Z',
+        },
+      ],
+    }
+
+    const dryEnrichRes = await botPost(makeReq({ ...enrichPayload, dryRun: true }, headers))
+    const dryEnrichBody = await dryEnrichRes.json()
+    expect(dryEnrichBody.summary).toMatchObject({ received: 1, wouldUpdate: 1, skippedDuplicate: 0 })
+
+    const enrichRes = await botPost(makeReq(enrichPayload, headers))
+    const enrichBody = await enrichRes.json()
+    expect(enrichBody.summary).toMatchObject({ received: 1, updated: 1, inserted: 0 })
+
+    // 4. Re-send again with lower status (requested) -> must NOT downgrade or duplicate; skipped_duplicate
+    const repeatRes = await botPost(
+      makeReq(
+        {
+          marketplaceId: 'funtastic-b2b',
+          claims: [
+            {
+              returnId: 'ret-fb2b-001',
+              orderNo: 'ORD-ORDERLESS-001',
+              claimType: 'return',
+              claimStatus: 'requested',
+              reason: '또 다른 덮어쓰기',
+              adminMemo: '다른 메모로 덮어쓰기 시도',
+              images: [img1],
+              requestedAt: '2026-12-29T22:23:26.133Z',
+            },
+          ],
+        },
+        headers,
+      ),
+    )
+    const repeatBody = await repeatRes.json()
+    expect(repeatBody.summary).toMatchObject({ received: 1, skippedDuplicate: 1, updated: 0, inserted: 0 })
+
+    // 5. Verify via getClaims query (used by /orders/claims) including search by reservation number
+    const queried = await getClaims(WORKSPACE_USER_ID, {
+      marketplace: 'funtastic-b2b',
+      search: '26126813789852',
+    })
+    expect(queried.total).toBe(1)
+    expect(queried.claims[0]).toMatchObject({
+      orderId: null,
+      marketplaceId: 'funtastic-b2b',
+      marketplaceClaimId: 'return:ret-fb2b-001',
+      marketplaceOrderId: 'ORD-ORDERLESS-001',
+      claimType: 'return',
+      claimStatus: 'processing',
+      reason: verbatimReason,
+      originalReason: verbatimReason,
+      processingMemo: 'CJ반품수거접수 완료(예약번호: 26126813789852)',
+      images: [img1, img2],
+      productName: '리덴 벽걸이 원형 거울',
+      optionName: '우드',
+      buyerName: '에브리홈',
+    })
+  })
+})

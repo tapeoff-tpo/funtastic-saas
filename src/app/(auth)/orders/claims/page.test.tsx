@@ -1,6 +1,6 @@
 import React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import {
   CLAIM_EXCEPTION_STATUS_STEPS,
   CLAIM_MAIN_STATUS_STEPS,
@@ -119,6 +119,9 @@ describe('/orders/claims page status progression UI', () => {
           claimType: 'return',
           claimStatus: 'requested',
           reason: '단순 변심',
+          originalReason: '단순 변심',
+          processingMemo: null,
+          images: [],
           workflow: null,
           requestedAt: new Date('2026-12-29T01:00:00Z'),
           createdAt: new Date('2026-12-29T01:00:00Z'),
@@ -127,6 +130,7 @@ describe('/orders/claims page status progression UI', () => {
           recipientName: '가명수령인',
           marketplaceOrderId: 'OH-ORD-100',
           productName: '테스트 상품',
+          optionName: null,
         },
       ],
       total: 1,
@@ -182,5 +186,88 @@ describe('/orders/claims page status progression UI', () => {
     expect(screen.getByRole('button', { name: '완료' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '반려' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '철회' })).toBeInTheDocument()
+  })
+
+  it('renders orderless badge, verbatim customer reason, processing memo, and image thumbnails with safe fallback links', async () => {
+    mocks.getCurrentUser.mockResolvedValue({
+      id: '00000000-0000-4000-8000-000000000010',
+      mustChangePassword: false,
+    })
+    mocks.getWorkspaceUserId.mockResolvedValue('00000000-0000-4000-8000-000000000001')
+    mocks.getUserMenuAccess.mockResolvedValue({
+      superAdmin: true,
+      allowedMenus: null,
+    })
+    mocks.getClaims.mockResolvedValue({
+      claims: [
+        {
+          id: 'claim-fb2b-1',
+          orderId: null,
+          userId: '00000000-0000-4000-8000-000000000001',
+          marketplaceId: 'funtastic-b2b',
+          marketplaceName: '펀타스틱B2B',
+          marketplaceClaimId: 'return:cmy99vtg9000407jt8f268szm',
+          claimType: 'return',
+          claimStatus: 'processing',
+          reason: '상세 사유 : 거울에 기스가 있고 거울 뒷면에 본드 자국도 거슬려요',
+          originalReason: '상세 사유 : 거울에 기스가 있고 거울 뒷면에 본드 자국도 거슬려요',
+          processingMemo: 'CJ반품수거접수 완료(예약번호: 26126813789852)',
+          images: [
+            'https://cdn.example.com/returns/img1.webp',
+            'https://cdn.example.com/returns/img2.webp',
+          ],
+          workflow: null,
+          requestedAt: new Date('2026-12-29T22:23:26.133Z'),
+          createdAt: new Date('2026-12-30T02:00:00Z'),
+          updatedAt: new Date('2026-12-30T02:00:00Z'),
+          buyerName: '에브리홈',
+          recipientName: null,
+          marketplaceOrderId: 'ORD-20261222-0125',
+          productName: '리덴 벽걸이 원형 거울',
+          optionName: '우드',
+        },
+      ],
+      total: 1,
+      marketplaces: [{ value: 'funtastic-b2b', label: '펀타스틱B2B' }],
+      statusCounts: {
+        total: 1,
+        open: 1,
+        requested: 0,
+        processing: 1,
+        completed: 0,
+        rejected: 0,
+        withdrawn: 0,
+        exception: 0,
+      },
+      normalizedClaimStatus: '',
+    })
+
+    const element = await ClaimsPage({ searchParams: Promise.resolve({}) })
+    render(element)
+
+    expect(screen.getByText('원주문 미연동')).toBeInTheDocument()
+    expect(screen.getByText('ORD-20261222-0125')).toBeInTheDocument()
+    expect(screen.getByText('우드')).toBeInTheDocument()
+    expect(
+      screen.getByText('상세 사유 : 거울에 기스가 있고 거울 뒷면에 본드 자국도 거슬려요'),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText('처리 메모')).toHaveValue(
+      'CJ반품수거접수 완료(예약번호: 26126813789852)',
+    )
+    expect(screen.getByText('첨부 사진 2장')).toBeInTheDocument()
+
+    const img1 = screen.getByAltText('클레임 첨부 사진 1')
+    expect(img1).toHaveAttribute('src', 'https://cdn.example.com/returns/img1.webp')
+    const link1 = img1.closest('a')
+    expect(link1).toHaveAttribute('href', 'https://cdn.example.com/returns/img1.webp')
+    expect(link1).toHaveAttribute('target', '_blank')
+    expect(link1).toHaveAttribute('rel', 'noopener noreferrer')
+
+    // Trigger image error -> falls back to safe clickable link
+    fireEvent.error(img1)
+    const fallbackLink = screen.getByRole('link', { name: '사진 1 열기 ↗' })
+    expect(fallbackLink).toHaveAttribute('href', 'https://cdn.example.com/returns/img1.webp')
+    expect(fallbackLink).toHaveAttribute('target', '_blank')
+    expect(fallbackLink).toHaveAttribute('rel', 'noopener noreferrer')
   })
 })

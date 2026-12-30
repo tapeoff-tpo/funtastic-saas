@@ -76,6 +76,47 @@ describe('manual CS registration', () => {
     },
   )
 
+  it('stores sanitized https image URLs, productName, and processingMemo on manual claims', async () => {
+    const response = await POST(
+      request({
+        ...base,
+        productName: '테스트 상품',
+        processingMemo: 'CJ반품수거접수 완료(예약번호: 1234567890)',
+        images: 'https://cdn.example.com/1.webp\nhttps://cdn.example.com/2.webp',
+      }),
+    )
+    expect(response.status).toBe(201)
+    expect(mocks.values).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reason: '원문',
+        rawData: expect.objectContaining({
+          productName: '테스트 상품',
+          processingMemo: 'CJ반품수거접수 완료(예약번호: 1234567890)',
+          images: ['https://cdn.example.com/1.webp', 'https://cdn.example.com/2.webp'],
+        }),
+      }),
+    )
+  })
+
+  it('rejects data: base64 and javascript: image URLs with 400 without inserting', async () => {
+    const base64Res = await POST(
+      request({
+        ...base,
+        images: ['data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=='],
+      }),
+    )
+    expect(base64Res.status).toBe(400)
+
+    const jsRes = await POST(
+      request({
+        ...base,
+        images: 'javascript:alert(1)',
+      }),
+    )
+    expect(jsRes.status).toBe(400)
+    expect(mocks.insert).not.toHaveBeenCalled()
+  })
+
   it('preserves inquiry fields and answered status', async () => {
     const response = await POST(
       request({ ...base, source: 'inquiry', type: 'online', status: 'completed' }),

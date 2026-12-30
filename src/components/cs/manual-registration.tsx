@@ -106,6 +106,32 @@ export function ManualRegistration({
             원문
             <textarea name="originalText" required className="block w-full rounded border p-2" />
           </label>
+          {source === 'claim' && (
+            <>
+              <label>
+                상품명 (선택)
+                <input name="productName" maxLength={300} className="block w-full rounded border p-2" />
+              </label>
+              <label>
+                처리 메모 (선택)
+                <input
+                  name="processingMemo"
+                  maxLength={2000}
+                  placeholder="예: CJ반품수거접수 완료(예약번호: ...)"
+                  className="block w-full rounded border p-2"
+                />
+              </label>
+              <label className="md:col-span-2">
+                첨부 사진 URL (선택, 줄바꿈으로 구분 · http/https URL만 허용)
+                <textarea
+                  name="images"
+                  rows={2}
+                  placeholder="https://example.com/photo1.webp"
+                  className="block w-full rounded border p-2 font-mono text-xs"
+                />
+              </label>
+            </>
+          )}
           {error && <p role="alert" className="text-red-600">{error}</p>}
           <button
             disabled={pending}

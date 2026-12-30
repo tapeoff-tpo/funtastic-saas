@@ -13,6 +13,11 @@ import { isUndefinedInquiryReplyTableError } from '@/lib/cs/inquiry-reply'
 import { generateInternalNo } from '@/lib/orders/internal-no'
 import { lockAndFindMarketplaceOrder } from '@/lib/orders/collection-identity'
 import {
+  MAX_CLAIM_IMAGE_COUNT,
+  extractClaimImagesFromRawData,
+  extractClaimProcessingMemoFromRawData,
+} from '@/lib/orders/claim-attachments'
+import {
   normalizeBotIngestEntries,
   type BotEntityType,
   type NormalizedBotClaim,
@@ -361,6 +366,100 @@ async function resolveLinkedOrderId(
   return match?.id ?? null
 }
 
+function readRawNonEmptyString(
+  rawData: Record<string, unknown> | null | undefined,
+  keys: readonly string[],
+): string | null {
+  if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return null
+  for (const key of keys) {
+    const val = rawData[key]
+    if (typeof val === 'string' && val.trim()) return val.trim()
+  }
+  return null
+}
+
+function buildClaimNonDestructivePatch(
+  existing: {
+    orderId: string | null
+    claimStatus: string
+    reason: string | null
+    rawData: Record<string, unknown> | null
+  },
+  claim: NormalizedBotClaim,
+  linkedOrderId: string | null,
+): {
+  hasChanges: boolean
+  nextStatus: NormalizedBotClaim['claimStatus'] | null
+  nextReason: string | null
+  nextOrderId: string | null
+  rawPatch: Record<string, unknown>
+} {
+  const rawPatch: Record<string, unknown> = {}
+  let hasChanges = false
+
+  // Non-destructive status progression only: requested -> processing (never downgrade or alter terminal states).
+  const nextStatus =
+    existing.claimStatus === 'requested' && claim.claimStatus === 'processing'
+      ? 'processing'
+      : null
+  if (nextStatus) {
+    hasChanges = true
+    rawPatch.originalStatus = claim.rawData.originalStatus ?? nextStatus
+  }
+
+  // Only fill reason when existing reason is empty; never overwrite existing customer reason.
+  const nextReason = !existing.reason?.trim() && claim.reason ? claim.reason : null
+  if (nextReason) {
+    hasChanges = true
+    rawPatch.originalText = nextReason
+  }
+
+  const nextOrderId = !existing.orderId && linkedOrderId ? linkedOrderId : null
+  if (nextOrderId) {
+    hasChanges = true
+  }
+
+  // Union existing sanitized images + newly provided images (never remove existing images).
+  if (claim.images.length > 0) {
+    const existingImages = extractClaimImagesFromRawData(existing.rawData)
+    const seen = new Set(existingImages)
+    const merged = [...existingImages]
+    for (const url of claim.images) {
+      if (merged.length >= MAX_CLAIM_IMAGE_COUNT) break
+      if (!seen.has(url)) {
+        seen.add(url)
+        merged.push(url)
+      }
+    }
+    if (merged.length > existingImages.length) {
+      hasChanges = true
+      rawPatch.images = merged
+    }
+  }
+
+  // Only backfill processingMemo when missing; never overwrite an existing operator memo.
+  const existingMemo = extractClaimProcessingMemoFromRawData(existing.rawData)
+  if (!existingMemo && claim.processingMemo) {
+    hasChanges = true
+    rawPatch.processingMemo = claim.processingMemo
+  }
+
+  if (claim.productName && !readRawNonEmptyString(existing.rawData, ['productName', 'productTitle', 'itemTitle'])) {
+    hasChanges = true
+    rawPatch.productName = claim.productName
+  }
+  if (claim.optionName && !readRawNonEmptyString(existing.rawData, ['optionName', 'optionText'])) {
+    hasChanges = true
+    rawPatch.optionName = claim.optionName
+  }
+  if (claim.buyerName && !readRawNonEmptyString(existing.rawData, ['buyerName', 'ordererCompanyName'])) {
+    hasChanges = true
+    rawPatch.buyerName = claim.buyerName
+  }
+
+  return { hasChanges, nextStatus, nextReason, nextOrderId, rawPatch }
+}
+
 async function inspectClaimCandidate(
   userId: string,
   claim: NormalizedBotClaim,
@@ -370,6 +469,8 @@ async function inspectClaimCandidate(
       id: claims.id,
       orderId: claims.orderId,
       claimType: claims.claimType,
+      claimStatus: claims.claimStatus,
+      reason: claims.reason,
       rawData: claims.rawData,
     })
     .from(claims)
@@ -399,6 +500,25 @@ async function inspectClaimCandidate(
         linkedOrderId: existing.orderId,
         reasonCode: 'CLAIM_ID_COLLISION',
         message: `기존 클레임(${existing.claimType})과 동일한 원본 ID가 충돌합니다.`,
+      }
+    }
+
+    const linkedOrderId = existing.orderId
+      ? existing.orderId
+      : await resolveLinkedOrderId(userId, claim.marketplaceId, claim.marketplaceOrderId)
+    const patch = buildClaimNonDestructivePatch(existing, claim, linkedOrderId)
+    if (patch.hasChanges) {
+      return {
+        index: claim.index,
+        entityType: 'claim',
+        marketplaceId: claim.marketplaceId,
+        externalId: claim.marketplaceClaimId,
+        marketplaceOrderId: claim.marketplaceOrderId,
+        status: 'would_update',
+        recordId: existing.id,
+        linkedOrderId: patch.nextOrderId ?? existing.orderId,
+        reasonCode: 'WOULD_ENRICH_CLAIM',
+        message: '기존 클레임의 누락된 사유·메모·첨부사진 또는 진행 상태를 비파괴 보완할 예정입니다.',
       }
     }
 
@@ -443,8 +563,11 @@ async function insertClaimAtomically(
     const [existing] = await tx
       .select({
         id: claims.id,
+        userId: claims.userId,
         orderId: claims.orderId,
         claimType: claims.claimType,
+        claimStatus: claims.claimStatus,
+        reason: claims.reason,
         rawData: claims.rawData,
       })
       .from(claims)
@@ -474,6 +597,58 @@ async function insertClaimAtomically(
           linkedOrderId: existing.orderId,
           reasonCode: 'CLAIM_ID_COLLISION',
           message: `기존 클레임(${existing.claimType})과 동일한 원본 ID가 충돌합니다.`,
+        }
+      }
+
+      let linkedOrderId = existing.orderId
+      if (!linkedOrderId && claim.marketplaceOrderId) {
+        const [match] = await tx
+          .select({ id: orders.id })
+          .from(orders)
+          .where(
+            and(
+              eq(orders.userId, userId),
+              eq(orders.marketplaceId, claim.marketplaceId),
+              eq(orders.marketplaceOrderId, claim.marketplaceOrderId),
+              eq(orders.isCopy, false),
+            ),
+          )
+          .limit(1)
+        linkedOrderId = match?.id ?? null
+      }
+
+      const patch = buildClaimNonDestructivePatch(existing, claim, linkedOrderId)
+      if (patch.hasChanges && existing.userId === userId) {
+        const now = new Date()
+        const mergedRawPatch = {
+          ...patch.rawPatch,
+          enrichedAt: now.toISOString(),
+        }
+        const [updated] = await tx
+          .update(claims)
+          .set({
+            ...(patch.nextOrderId ? { orderId: sql`COALESCE(${claims.orderId}, ${patch.nextOrderId}::uuid)` } : {}),
+            ...(patch.nextStatus ? { claimStatus: patch.nextStatus } : {}),
+            ...(patch.nextReason ? { reason: sql`COALESCE(NULLIF(TRIM(${claims.reason}), ''), ${patch.nextReason})` } : {}),
+            rawData: sql`COALESCE(${claims.rawData}, '{}'::jsonb) || ${JSON.stringify(mergedRawPatch)}::jsonb`,
+            updatedAt: now,
+          })
+          .where(and(eq(claims.id, existing.id), eq(claims.userId, userId)))
+          .returning({ id: claims.id, orderId: claims.orderId })
+
+        if (updated) {
+          return {
+            index: claim.index,
+            entityType: 'claim',
+            marketplaceId: claim.marketplaceId,
+            externalId: claim.marketplaceClaimId,
+            marketplaceOrderId: claim.marketplaceOrderId,
+            status: 'updated',
+            recordId: updated.id,
+            linkedOrderId: updated.orderId,
+            reasonCode: 'UPDATED_CLAIM',
+            message: '기존 클레임에 누락된 사유·메모·첨부사진 또는 진행 상태를 비파괴 반영했습니다.',
+          }
         }
       }
 

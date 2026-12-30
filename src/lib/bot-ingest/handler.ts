@@ -106,7 +106,10 @@ export async function handleBotIngestPost(
         revalidatePath('/orders')
         revalidateTag('orders', 'max')
       }
-      if (report.summary.byEntity.claim.inserted > 0) {
+      if (
+        report.summary.byEntity.claim.inserted > 0
+        || report.summary.byEntity.claim.updated > 0
+      ) {
         revalidatePath('/orders/claims')
         revalidatePath('/cs')
       }

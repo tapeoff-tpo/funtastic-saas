@@ -32,12 +32,55 @@ const CLAIM_TYPE_STYLES: Record<string, string> = {
   exchange: 'bg-blue-100 text-blue-700',
 }
 
+function ClaimImageThumbnail({ url, index }: { url: string; index: number }) {
+  const [failed, setFailed] = useState(false)
+
+  if (failed) {
+    return (
+      <a
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        title="원본 이미지 새 탭에서 열기"
+        className="inline-flex h-14 items-center rounded border border-dashed border-gray-300 bg-gray-50 px-2 text-[11px] font-medium text-blue-700 hover:bg-blue-50 hover:underline"
+      >
+        사진 {index + 1} 열기 ↗
+      </a>
+    )
+  }
+
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={`첨부 사진 ${index + 1} 원본 열기`}
+      className="group relative block h-14 w-14 overflow-hidden rounded border border-gray-200 bg-gray-50 hover:border-blue-400"
+    >
+      {/* External marketplace/R2 attachment URLs come from arbitrary validated hosts */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={url}
+        alt={`클레임 첨부 사진 ${index + 1}`}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className="h-full w-full object-cover transition-transform group-hover:scale-105"
+      />
+    </a>
+  )
+}
+
 function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
-  const [memo, setMemo] = useState(claim.reason ?? '')
+  const initialProcessingMemo = claim.processingMemo ?? ''
+  const [memo, setMemo] = useState(initialProcessingMemo)
+  const [memoStatus, setMemoStatus] = useState<'idle' | 'saved' | 'error'>('idle')
   const [isPending, startTransition] = useTransition()
   const router = useRouter()
   const isCancelClaim = claim.claimType === 'cancel'
   const transitions = getClaimRowTransitions(claim.claimStatus)
+  const originalReason = claim.originalReason ?? claim.reason ?? null
+  const images = claim.images ?? []
 
   function handleStatusUpdate(status: ClaimStatus) {
     startTransition(async () => {
@@ -48,9 +91,11 @@ function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
 
   function handleMemoBlur() {
     const trimmed = memo.trim()
-    if (trimmed === (claim.reason ?? '').trim()) return
+    if (trimmed === initialProcessingMemo.trim()) return
     startTransition(async () => {
-      await updateClaimMemo(claim.id, trimmed)
+      const res = await updateClaimMemo(claim.id, trimmed)
+      setMemoStatus(res.success ? 'saved' : 'error')
+      if (res.success) router.refresh()
     })
   }
 
@@ -61,7 +106,7 @@ function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
   })
 
   return (
-    <tr className="border-b hover:bg-gray-50">
+    <tr className="border-b align-top hover:bg-gray-50">
       {/* 마켓 */}
       <td className="px-3 py-3 text-sm text-gray-700">
         {claim.marketplaceName}
@@ -70,16 +115,24 @@ function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
       </td>
 
       {/* 주문번호 */}
-      <td className="px-3 py-3 text-sm font-mono text-gray-600 max-w-[140px] truncate">
-        {claim.marketplaceOrderId ?? '-'}
+      <td className="px-3 py-3 text-sm font-mono text-gray-600 max-w-[170px] break-all">
+        <div>{claim.marketplaceOrderId ?? '-'}</div>
+        {!claim.orderId && (
+          <span className="mt-1 inline-flex rounded bg-slate-100 px-1.5 py-0.5 font-sans text-[10px] font-medium text-slate-600">
+            원주문 미연동
+          </span>
+        )}
       </td>
 
       {/* 구매자 */}
       <td className="px-3 py-3 text-sm">{claim.buyerName ?? '-'}</td>
 
       {/* 상품명 */}
-      <td data-no-translate className="px-3 py-3 text-sm text-gray-700 max-w-[180px] truncate">
-        {claim.productName ?? '-'}
+      <td data-no-translate className="px-3 py-3 text-sm text-gray-700 max-w-[200px] break-words">
+        <div>{claim.productName ?? '-'}</div>
+        {claim.optionName && (
+          <div className="mt-0.5 text-xs text-gray-500">{claim.optionName}</div>
+        )}
       </td>
 
       {/* 클레임유형 */}
@@ -127,17 +180,52 @@ function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
       {/* 접수일 */}
       <td className="px-3 py-3 text-sm text-gray-600 whitespace-nowrap">{requestedAt}</td>
 
-      {/* 사유/메모 */}
-      <td className="px-3 py-3">
-        <textarea
-          value={memo}
-          onChange={(e) => setMemo(e.target.value)}
-          onBlur={handleMemoBlur}
-          disabled={isPending}
-          rows={2}
-          placeholder="메모 입력..."
-          className="w-full min-w-[140px] resize-none rounded border border-gray-200 px-2 py-1 text-xs text-gray-700 focus:border-blue-400 focus:outline-none disabled:opacity-50"
-        />
+      {/* 사유 / 첨부사진 / 처리 메모 */}
+      <td className="px-3 py-3 min-w-[260px] max-w-[400px]">
+        <div className="space-y-2">
+          {originalReason && (
+            <div className="rounded border border-gray-200 bg-gray-50 px-2.5 py-1.5">
+              <div className="text-[10px] font-semibold text-gray-500">고객 상세사유</div>
+              <p className="mt-0.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-gray-800">
+                {originalReason}
+              </p>
+            </div>
+          )}
+
+          {images.length > 0 && (
+            <div className="space-y-1">
+              <span className="inline-flex items-center rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700">
+                첨부 사진 {images.length}장
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {images.map((url, idx) => (
+                  <ClaimImageThumbnail key={`${claim.id}-img-${idx}`} url={url} index={idx} />
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div>
+            <div className="mb-0.5 flex items-center justify-between text-[10px] font-semibold text-gray-500">
+              <span>처리 메모</span>
+              {memoStatus === 'saved' && <span className="text-emerald-600">저장됨</span>}
+              {memoStatus === 'error' && <span className="text-rose-600">저장 실패</span>}
+            </div>
+            <textarea
+              aria-label="처리 메모"
+              value={memo}
+              onChange={(e) => {
+                setMemo(e.target.value)
+                if (memoStatus !== 'idle') setMemoStatus('idle')
+              }}
+              onBlur={handleMemoBlur}
+              disabled={isPending}
+              rows={2}
+              placeholder="처리 메모 입력 (수거 예약번호 등)..."
+              className="w-full min-w-[220px] resize-y rounded border border-gray-200 px-2 py-1 text-xs text-gray-700 focus:border-blue-400 focus:outline-none disabled:opacity-50"
+            />
+          </div>
+        </div>
       </td>
 
       <td className="px-3 py-3">
@@ -221,7 +309,7 @@ export function ClaimsTable({ claims, total, page, pageSize }: ClaimsTableProps)
               <th className="px-3 py-3">클레임유형</th>
               <th className="px-3 py-3">상태</th>
               <th className="px-3 py-3">접수일</th>
-              <th className="px-3 py-3">사유/메모</th>
+              <th className="px-3 py-3">사유 / 사진 / 처리메모</th>
               <th className="px-3 py-3">물류 / 담당 / 몰</th>
               <th className="px-3 py-3">액션</th>
             </tr>

@@ -11,6 +11,11 @@ import { MARKETPLACE_DISPLAY_NAMES } from '@/lib/marketplace/collect-options'
 import { eq, and, desc, count, inArray, or, ilike, exists, sql } from 'drizzle-orm'
 import type { ClaimType, ClaimStatus } from './types'
 import { normalizeClaimStatusFilter, type ClaimStatusFilterValue } from './claim-status'
+import {
+  extractClaimImagesFromRawData,
+  extractClaimOriginalReason,
+  extractClaimProcessingMemoFromRawData,
+} from './claim-attachments'
 import type { ClaimWorkflow } from '@/lib/cs/claim-workflow'
 
 const DEFAULT_PAGE_SIZE = 50
@@ -49,26 +54,42 @@ export interface ClaimWithOrder {
   claimType: ClaimType
   claimStatus: ClaimStatus
   reason: string | null
+  originalReason: string | null
+  processingMemo: string | null
+  images: string[]
   workflow: ClaimWorkflow | null
   requestedAt: Date
   createdAt: Date
   updatedAt: Date
-  // Joined order fields
+  // Joined order fields (falls back to rawData snapshot when unlinked)
   buyerName: string | null
   recipientName: string | null
   marketplaceOrderId: string | null
-  // First item productName for context (falls back to rawData snapshot when unlinked)
+  // First item productName/optionName for context (falls back to rawData snapshot when unlinked)
   productName: string | null
+  optionName: string | null
 }
 
-function resolveRawProductName(rawData: unknown): string | null {
+function resolveRawString(rawData: unknown, keys: readonly string[]): string | null {
   if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return null
   const record = rawData as Record<string, unknown>
-  for (const key of ['productName', 'productTitle', 'itemTitle', 'goods_name']) {
+  for (const key of keys) {
     const val = record[key]
     if (typeof val === 'string' && val.trim()) return val.trim()
   }
   return null
+}
+
+function resolveRawProductName(rawData: unknown): string | null {
+  return resolveRawString(rawData, ['productName', 'productTitle', 'itemTitle', 'goods_name'])
+}
+
+function resolveRawOptionName(rawData: unknown): string | null {
+  return resolveRawString(rawData, ['optionName', 'optionText', 'option_text'])
+}
+
+function resolveRawBuyerName(rawData: unknown): string | null {
+  return resolveRawString(rawData, ['buyerName', 'ordererCompanyName', 'ordererName'])
 }
 
 /**
@@ -123,6 +144,13 @@ export async function getClaims(
       sql`COALESCE(${claims.rawData}->>'productName', '') ILIKE ${pattern}`,
       sql`COALESCE(${claims.rawData}->>'productTitle', '') ILIKE ${pattern}`,
       sql`COALESCE(${claims.rawData}->>'itemTitle', '') ILIKE ${pattern}`,
+      sql`COALESCE(${claims.rawData}->>'processingMemo', '') ILIKE ${pattern}`,
+      sql`COALESCE(${claims.rawData}->>'adminMemo', '') ILIKE ${pattern}`,
+      sql`COALESCE(${claims.rawData}->>'memo', '') ILIKE ${pattern}`,
+      sql`COALESCE(${claims.rawData}->>'originalReason', '') ILIKE ${pattern}`,
+      sql`COALESCE(${claims.rawData}->>'originalText', '') ILIKE ${pattern}`,
+      sql`COALESCE(${claims.rawData}->>'buyerName', '') ILIKE ${pattern}`,
+      sql`COALESCE(${claims.rawData}->>'ordererCompanyName', '') ILIKE ${pattern}`,
       exists(
         db
           .select({ one: sql`1` })
@@ -225,47 +253,56 @@ export async function getClaims(
   statusCounts.open = statusCounts.requested + statusCounts.processing
   statusCounts.exception = statusCounts.rejected + statusCounts.withdrawn
 
-  // Fetch first item productName per order (one query, then map)
+  // Fetch first item productName/optionText per order (one query, then map)
   const orderIds = claimRows.map((r) => r.orderId).filter((id): id is string => Boolean(id))
-  const productNameByOrderId = new Map<string, string>()
+  const itemSummaryByOrderId = new Map<string, { productName: string; optionText: string | null }>()
 
   if (orderIds.length > 0) {
     const itemRows = await db
       .select({
         orderId: orderItems.orderId,
         productName: orderItems.productName,
+        optionText: orderItems.optionText,
       })
       .from(orderItems)
       .where(inArray(orderItems.orderId, orderIds))
 
     for (const row of itemRows) {
-      if (!productNameByOrderId.has(row.orderId)) {
-        productNameByOrderId.set(row.orderId, row.productName)
+      if (!itemSummaryByOrderId.has(row.orderId)) {
+        itemSummaryByOrderId.set(row.orderId, {
+          productName: row.productName,
+          optionText: row.optionText,
+        })
       }
     }
   }
 
-  const result: ClaimWithOrder[] = claimRows.map((row) => ({
-    id: row.id,
-    orderId: row.orderId,
-    userId: row.userId,
-    marketplaceId: row.marketplaceId,
-    marketplaceName: MARKETPLACE_DISPLAY_NAMES[row.marketplaceId] ?? row.marketplaceId,
-    marketplaceClaimId: row.marketplaceClaimId,
-    claimType: row.claimType as ClaimType,
-    claimStatus: row.claimStatus as ClaimStatus,
-    reason: row.reason,
-    workflow: row.workflow ?? null,
-    requestedAt: row.requestedAt,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-    buyerName: row.buyerName,
-    recipientName: row.recipientName,
-    marketplaceOrderId: row.marketplaceOrderId,
-    productName:
-      (row.orderId ? productNameByOrderId.get(row.orderId) : null)
-      ?? resolveRawProductName(row.rawData),
-  }))
+  const result: ClaimWithOrder[] = claimRows.map((row) => {
+    const firstItem = row.orderId ? itemSummaryByOrderId.get(row.orderId) : undefined
+    return {
+      id: row.id,
+      orderId: row.orderId,
+      userId: row.userId,
+      marketplaceId: row.marketplaceId,
+      marketplaceName: MARKETPLACE_DISPLAY_NAMES[row.marketplaceId] ?? row.marketplaceId,
+      marketplaceClaimId: row.marketplaceClaimId,
+      claimType: row.claimType as ClaimType,
+      claimStatus: row.claimStatus as ClaimStatus,
+      reason: row.reason,
+      originalReason: extractClaimOriginalReason(row.reason, row.rawData),
+      processingMemo: extractClaimProcessingMemoFromRawData(row.rawData),
+      images: extractClaimImagesFromRawData(row.rawData),
+      workflow: row.workflow ?? null,
+      requestedAt: row.requestedAt,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      buyerName: row.buyerName ?? resolveRawBuyerName(row.rawData),
+      recipientName: row.recipientName,
+      marketplaceOrderId: row.marketplaceOrderId,
+      productName: firstItem?.productName ?? resolveRawProductName(row.rawData),
+      optionName: firstItem?.optionText ?? resolveRawOptionName(row.rawData),
+    }
+  })
 
   const marketplaces = marketplaceRows
     .map((row) => ({

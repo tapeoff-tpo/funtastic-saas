@@ -3,6 +3,11 @@ import { z } from 'zod'
 import { splitPhonePair } from '@/lib/orders/phone-normalize'
 import { normalizeShippingAddress } from '@/lib/orders/shipping-address'
 import type { ClaimStatus, ClaimType } from '@/lib/orders/types'
+import {
+  MAX_CLAIM_MEMO_LENGTH,
+  scrubDisallowedUrisFromRawData,
+  validateAndNormalizeClaimImages,
+} from '@/lib/orders/claim-attachments'
 import { normalizeBotMarketplaceId } from './marketplaces'
 export { parseDelimitedRecords } from './delimited'
 
@@ -92,7 +97,12 @@ export interface NormalizedBotClaim {
   claimType: ClaimType
   claimStatus: ClaimStatus
   reason: string | null
+  processingMemo: string | null
+  images: string[]
   productName: string | null
+  optionName: string | null
+  buyerName: string | null
+  quantity: number | null
   requestedAt: Date
   rawData: Record<string, unknown>
 }
@@ -387,7 +397,7 @@ export function detectEntityTypeFromRaw(
   }
 
   if (
-    readId(raw, ['claimId', 'marketplaceClaimId', 'claimGroupId', 'orderClaimId', 'requestId', 'cancel_sno', 'exchange_sno', 'returnIdx', 'changeIdx'])
+    readId(raw, ['claimId', 'marketplaceClaimId', 'claimGroupId', 'orderClaimId', 'returnId', 'requestId', 'cancel_sno', 'exchange_sno', 'returnIdx', 'changeIdx'])
     || readText(raw, ['claimType', 'claimStatus', 'cancelStatus', 'changeStatus', 'base_status'])
     || isRecord(raw.cancelInfo)
     || isRecord(raw.refundInfo)
@@ -456,8 +466,9 @@ function normalizeClaimStatus(rawValue: string | null, claimType: ClaimType): Cl
     s.includes('진행')
     || s.includes('보류')
     || s.includes('수거')
-    || s.includes('승인') && !s.includes('승인 요청')
+    || (s.includes('승인') && !s.includes('승인 요청'))
     || s.includes('재배송')
+    || s === 'approved'
     || s === 'collect_requested'
     || s === 'collecting'
     || s === 'collected'
@@ -644,7 +655,12 @@ function deriveClaimId(
     if (ordercode) return `${claimType}:${ordercode}`
   }
 
-  const fallback = readId(raw, ['id', 'requestId', 'productOrderId'])
+  if (marketplaceId === 'funtastic-b2b') {
+    const returnId = readId(raw, ['returnId'])
+    if (returnId) return `${claimType}:${returnId}`
+  }
+
+  const fallback = readId(raw, ['id', 'returnId', 'requestId', 'productOrderId'])
   return fallback ? `${claimType}:${fallback}`.slice(0, 200) : null
 }
 
@@ -1151,12 +1167,86 @@ function normalizeSingleClaim(
   ].filter((part): part is string => Boolean(part))
   const reason = Array.from(new Set(reasonParts)).join(' - ') || null
 
+  const rawProcessingMemo = readText(raw, [
+    'processingMemo',
+    'processing_memo',
+    'adminMemo',
+    'admin_memo',
+    'memo',
+    '처리메모',
+    '관리자메모',
+  ])
+  const processingMemo = rawProcessingMemo ? rawProcessingMemo.slice(0, MAX_CLAIM_MEMO_LENGTH) : null
+
+  const rawReturnObj = isRecord(raw.rawReturn) ? raw.rawReturn : null
+  const imageFieldSources: unknown[] = []
+  for (const key of ['images', 'imageUrls', 'image_urls', 'attachments', 'photoUrls', 'photos']) {
+    if (Object.prototype.hasOwnProperty.call(raw, key) && raw[key] !== undefined && raw[key] !== null) {
+      imageFieldSources.push(raw[key])
+    }
+  }
+  if (rawReturnObj && rawReturnObj.images !== undefined && rawReturnObj.images !== null) {
+    imageFieldSources.push(rawReturnObj.images)
+  }
+
+  const validatedImagesSet = new Set<string>()
+  const images: string[] = []
+  for (const source of imageFieldSources) {
+    const validated = validateAndNormalizeClaimImages(source)
+    if (!validated.ok) {
+      return {
+        ok: false,
+        error: {
+          index: entry.index,
+          entityType: 'claim',
+          marketplaceId,
+          externalId: marketplaceClaimId,
+          marketplaceOrderId,
+          reasonCode: 'INVALID_IMAGE_URL',
+          message: validated.error,
+        },
+      }
+    }
+    for (const url of validated.urls) {
+      if (!validatedImagesSet.has(url)) {
+        validatedImagesSet.add(url)
+        images.push(url)
+      }
+    }
+  }
+  const mergedImageCheck = validateAndNormalizeClaimImages(images)
+  if (!mergedImageCheck.ok) {
+    return {
+      ok: false,
+      error: {
+        index: entry.index,
+        entityType: 'claim',
+        marketplaceId,
+        externalId: marketplaceClaimId,
+        marketplaceOrderId,
+        reasonCode: 'INVALID_IMAGE_URL',
+        message: mergedImageCheck.error,
+      },
+    }
+  }
+
   const productName =
-    readText(raw, ['productName', 'product_name', 'productTitle', 'itemTitle', 'goods_name', 'title', 'productInfo'])
+    readText(raw, ['productName', 'product_name', 'productTitle', 'itemTitle', 'goods_name', 'title', 'productInfo', '상품명'])
     ?? (productObj ? readText(productObj, ['name']) : null)
     ?? (itemInfo ? readText(itemInfo, ['itemTitle']) : null)
 
+  const optionName = readText(raw, ['optionName', 'option_name', 'optionText', 'option_text', '옵션', '옵션명'])
+  const buyerName = readText(raw, ['buyerName', 'buyer_name', 'ordererCompanyName', 'ordererName', '구매자명', '주문자명', '업체명'])
+  const quantity = readInt(raw, ['quantity', 'qty', '수량'])
+
   const rawSource = isRecord(raw.rawData) ? raw.rawData : raw
+  const scrubbedRaw = scrubDisallowedUrisFromRawData(rawSource)
+  const sanitizedRawSource = isRecord(scrubbedRaw) ? scrubbedRaw : {}
+  delete sanitizedRawSource.imageUrls
+  delete sanitizedRawSource.image_urls
+  delete sanitizedRawSource.attachments
+  delete sanitizedRawSource.photoUrls
+  delete sanitizedRawSource.photos
 
   return {
     ok: true,
@@ -1169,17 +1259,27 @@ function normalizeSingleClaim(
       claimType,
       claimStatus,
       reason,
+      processingMemo,
+      images: mergedImageCheck.urls,
       productName,
+      optionName,
+      buyerName,
+      quantity: quantity != null && quantity > 0 ? quantity : null,
       requestedAt,
       rawData: {
-        ...rawSource,
+        ...sanitizedRawSource,
         source: 'bot-ingest',
         botIngestProtected: true,
         ...(botId ? { botId } : {}),
         marketplaceOrderId,
         originalStatus: rawStatusText ?? claimStatus,
         ...(reason ? { originalText: reason } : {}),
+        ...(processingMemo ? { processingMemo } : {}),
+        ...(mergedImageCheck.urls.length > 0 ? { images: mergedImageCheck.urls } : { images: [] }),
         ...(productName ? { productName } : {}),
+        ...(optionName ? { optionName } : {}),
+        ...(buyerName ? { buyerName } : {}),
+        ...(quantity != null && quantity > 0 ? { quantity } : {}),
         ingestedAt: new Date().toISOString(),
       },
     },

@@ -821,7 +821,7 @@ export async function PurchasingOrdersView({
                   {isPurchaseReviewList ? <th data-purchase-column="domestic-stock" className="whitespace-nowrap px-3 py-2 text-center font-medium">국내 현재고</th> : null}
                   {isPurchaseReviewList ? <th data-purchase-column="order-progress" className="whitespace-nowrap px-3 py-2 font-medium">발주여부</th> : null}
                   {showArrivalWarehouse && <th data-purchase-column="warehouse" className="min-w-36 whitespace-nowrap px-3 py-2 text-center font-medium">입고 창고</th>}
-                  {show1688History ? <th data-purchase-column="history-1688" className="min-w-[245px] px-3 py-2 text-left font-medium">1688 구매 이력</th> : null}
+                  {show1688History ? <th data-purchase-column="history-1688" className="w-px whitespace-nowrap px-3 py-2 text-center font-medium">1688 구매 이력</th> : null}
                   {isRequestedStatus ? <th data-purchase-column="history" className="min-w-[176px] px-3 py-2 text-center font-medium">최근 구매 이력</th> : null}
                   {isPurchaseReviewList ? <th data-purchase-column="sales-history" className="px-3 py-2 text-center font-medium">판매이력</th> : null}
                   {isRequestedStatus ? (
@@ -1097,8 +1097,8 @@ export async function PurchasingOrdersView({
                           : <span data-no-translate>{('arrivalInventoryWarehouse' in item ? item.arrivalInventoryWarehouse : null) ?? arrivalWarehouse ?? '–'}</span>}
                       </td>}
                       {show1688History ? (
-                        <td data-purchase-column="history-1688" className="px-3 py-2 align-middle">
-                          <Purchase1688History entries={history1688?.get(item.sku) ?? []} unavailable={history1688 === null} />
+                        <td data-purchase-column="history-1688" className="px-3 py-2 text-center align-middle">
+                          <Purchase1688History productName={item.productName} entries={history1688?.get(item.sku) ?? []} unavailable={history1688 === null} />
                         </td>
                       ) : null}
                       {isRequestedStatus ? (

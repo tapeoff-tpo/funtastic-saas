@@ -1,6 +1,13 @@
 /** Isolated workbook transformation. Inputs must already have mapping, set expansion and gifts applied. */
 import ExcelJS from 'exceljs'
-import { formatPickingLocationPrefix, generateCjExcel, type CjOrderRow } from './cj-export'
+import { formatCjInnerName, formatPickingLocationPrefix, generateCjExcel, type CjOrderRow } from './cj-export'
+
+export function compareExcelText(a?: string | null, b?: string | null): number {
+  const sa = (a ?? '').trim().toLowerCase()
+  const sb = (b ?? '').trim().toLowerCase()
+  if (sa === sb) return 0
+  return sa < sb ? -1 : 1
+}
 
 function normalizeSku(sku?: string): string {
   return (sku ?? '').trim()
@@ -144,7 +151,6 @@ export function resolveSoldOutBundles(
     membersByRoot.set(root, list)
   }
 
-  const compare = (a: string, b: string) => a.localeCompare(b, 'ko')
   const inSoldOutBundleByIndex = new Array<boolean>(n).fill(false)
   const bundleSizeByIndex = new Array<number>(n).fill(1)
   const bundleSenderByIndex = new Array<string>(n).fill('')
@@ -152,12 +158,12 @@ export function resolveSoldOutBundles(
 
   for (const members of membersByRoot.values()) {
     const hasSoldOut = members.some((idx) => directSoldOutByIndex[idx])
-    const senders = members.map((idx) => rows[idx].senderName).sort(compare)
-    const addresses = members.map((idx) => normalizeBundleAddressKey(rows[idx].recipientAddress)).filter(Boolean).sort(compare)
+    const senders = members.map((idx) => rows[idx].senderName).sort(compareExcelText)
+    const addresses = members.map((idx) => normalizeBundleAddressKey(rows[idx].recipientAddress)).filter(Boolean).sort(compareExcelText)
     const orderKeys = members
       .map((idx) => rows[idx].marketplaceOrderId.trim() || rows[idx].orderId.trim())
       .filter(Boolean)
-      .sort(compare)
+      .sort(compareExcelText)
     const bundleSender = senders[0] ?? ''
     const bundleSortKey = `${bundleSender}\0${orderKeys[0] ?? ''}\0${addresses[0] ?? ''}`
 
@@ -196,48 +202,44 @@ export async function generateCjReviewDraft(rows: CjOrderRow[], soldOutBySku: Re
     const addrKey = normalizeCountAddressKey(row.recipientAddress)
     return addrKey ? (countByAddress.get(addrKey) ?? 0) : 0
   }
+  const sortCount = (row: CjOrderRow) => {
+    const c = count(row)
+    return c > 0 ? c : Number.MAX_SAFE_INTEGER
+  }
 
   const bundles = resolveSoldOutBundles(rows, trimmedSoldOutBySku)
-  const compare = (a: string, b: string) => a.localeCompare(b, 'ko')
   const displayName = (row: CjOrderRow) => {
     const prefix = formatPickingLocationPrefix(row.pickingLocation)
     return prefix ? `${prefix} ${row.productName}` : row.productName
   }
+  const innerName = (row: CjOrderRow) => formatCjInnerName(row)
 
   const indexed = rows.map((row, index) => ({
     row,
+    index,
     directSoldOut: bundles.directSoldOutByIndex[index],
     inSoldOutBundle: bundles.inSoldOutBundleByIndex[index],
-    bundleSize: bundles.bundleSizeByIndex[index],
-    bundleSender: bundles.bundleSenderByIndex[index],
-    bundleSortKey: bundles.bundleSortKeyByIndex[index],
   }))
 
-  indexed.sort((a, b) => {
-    const groupDiff = Number(a.inSoldOutBundle) - Number(b.inSoldOutBundle)
-    if (groupDiff !== 0) return groupDiff
-
-    if (a.inSoldOutBundle) {
-      const multiDiff = Number(a.bundleSize > 1) - Number(b.bundleSize > 1)
-      if (multiDiff !== 0) return multiDiff
-      if (a.bundleSize > 1) {
-        const bundleDiff = compare(a.bundleSender, b.bundleSender)
-          || compare(a.bundleSortKey, b.bundleSortKey)
-        if (bundleDiff !== 0) return bundleDiff
-        return compare(a.row.marketplaceOrderId, b.row.marketplaceOrderId)
-          || Number(a.directSoldOut) - Number(b.directSoldOut)
-          || a.row.quantity - b.row.quantity
-          || compare(a.row.productName, b.row.productName)
-          || compare(displayName(a.row), displayName(b.row))
-      }
-    }
-
-    return compare(a.row.senderName, b.row.senderName)
-      || a.row.quantity - b.row.quantity
-      || compare(a.row.productName, b.row.productName)
-      || compare(displayName(a.row), displayName(b.row))
-      || count(a.row) - count(b.row)
-  })
+  indexed.sort((a, b) =>
+    // 0차: 정상 실출고 상단 → 품절 및 품절 동반 합배송 하단
+    (Number(a.inSoldOutBundle) - Number(b.inSoldOutBundle))
+    // 1차: Z열 (동일 주소지 건수 오름차순: 1 → 2 → 3 ..., 공란/'-'은 맨 뒤)
+    || (sortCount(a.row) - sortCount(b.row))
+    // 2차: E열 (피킹위치 포함 상품명, Excel 영문 우선 오름차순)
+    || compareExcelText(displayName(a.row), displayName(b.row))
+    // 3차: L열 (내품명 = 옵션명 || 상품명, Excel 영문 우선 오름차순)
+    || compareExcelText(innerName(a.row), innerName(b.row))
+    // 4차: K열 (내품수량 오름차순)
+    || (a.row.quantity - b.row.quantity)
+    // 5차: M열 (보내는분성명, Excel 영문 우선 오름차순)
+    || compareExcelText(a.row.senderName, b.row.senderName)
+    // 결정적 타이브레이커
+    || compareExcelText(a.row.marketplaceOrderId, b.row.marketplaceOrderId)
+    || compareExcelText(a.row.internalSku, b.row.internalSku)
+    || compareExcelText(a.row.orderId, b.row.orderId)
+    || (a.index - b.index),
+  )
 
   const sorted = indexed.map((entry) => entry.row)
   const wb = new ExcelJS.Workbook()
@@ -257,7 +259,7 @@ export async function generateCjReviewDraft(rows: CjOrderRow[], soldOutBySku: Re
     const excelRow = main.getRow(i + 2)
     // 품절/입고예정일 꼬리표는 실제 품절 품목 행에만 부착하고 동반 정상재고 행은 원형을 유지한다.
     if (entry.directSoldOut) {
-      excelRow.getCell(12).value = `${row.productName} [품절: ${trimmedSoldOutBySku.get(normalizeSku(row.internalSku)) || '품절'}]`
+      excelRow.getCell(12).value = `${formatCjInnerName(row)} [품절: ${trimmedSoldOutBySku.get(normalizeSku(row.internalSku)) || '품절'}]`
     }
     excelRow.getCell(26).value = {
       formula: `IF(OR(D${i + 2}="",D${i + 2}="-"),0,COUNTIF($D$2:$D$${sorted.length + 1},SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(D${i + 2},"~","~~"),"*","~*"),"?","~?")))`,

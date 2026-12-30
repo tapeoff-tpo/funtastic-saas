@@ -39,6 +39,11 @@ export function formatPickingLocationPrefix(pickingLocation?: string): string {
   return trimmed.startsWith('(') && trimmed.endsWith(')') ? trimmed : `(${trimmed})`
 }
 
+export function formatCjInnerName(row: Pick<CjOrderRow, 'optionText' | 'productName'>): string {
+  const option = row.optionText?.trim()
+  return option || row.productName
+}
+
 const HEADERS = [
   '받는분성명',
   '받는분전화번호',
@@ -120,7 +125,7 @@ export async function generateCjExcel(rows: CjOrderRow[]): Promise<Buffer> {
       row.deliveryMessage ?? '',
       row.orderId,
       row.quantity,
-      row.productName,
+      formatCjInnerName(row),
       row.senderName,
       row.senderPhone,
       row.senderAddress,

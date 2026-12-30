@@ -58,7 +58,8 @@ it('uses the existing live stock-list reader and aborts on an invalid response',
   try {
     const workbook = new ExcelJS.Workbook()
     await workbook.xlsx.load(await generateCjReviewFromSnapshot(snapshot()) as unknown as ExcelJS.Buffer)
-    expect(workbook.getWorksheet('발주서')!.getCell('P4').value).toBe('SET-2')
+    expect(workbook.getWorksheet('발주서')!.getCell('P3').value).toBe('SET-2')
+    expect(String(workbook.getWorksheet('발주서')!.getCell('L3').value)).toContain('품절')
     await expect(generateCjReviewFromSnapshot(snapshot())).rejects.toThrow('품절리스트의 열 구성')
     expect(fetchMock).toHaveBeenCalledTimes(2)
   } finally {

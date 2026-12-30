@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import ExcelJS from 'exceljs'
-import { generateCjReviewDraft, resolveSoldOutBundles } from './cj-review-draft'
-import type { CjOrderRow } from './cj-export'
+import { compareExcelText, generateCjReviewDraft, resolveSoldOutBundles } from './cj-review-draft'
+import { formatCjInnerName, generateCjExcel, type CjOrderRow } from './cj-export'
 
 const row = (sku: string, address: string, name: string): CjOrderRow => ({
   orderId: sku, marketplaceOrderId: sku, recipientName: '수신자', recipientPhone: '', recipientAddress: address,
@@ -166,12 +166,173 @@ describe('CJ 검토용 초안', () => {
     expect(main.getCell('C2').value).toBe('031-333-4444')
     expect(main.getCell('E2').value).toBe('(F1-B-2-3) 델토 리드줄')
     expect(main.getCell('I2').value).toBe('[abcd1234]문 앞에 놓아주세요')
+    expect(main.getCell('L2').value).toBe('민트')
     expect(main.getCell('M2').value).toBe('도매꾹')
     expect(main.getCell('N2').value).toBe('070-7525-7771')
     expect(main.getCell('O2').value).toBe('경기 광주시 직동로 8(직동) 물류창고')
     expect(main.getCell('T2').value).toBe(0)
     expect(main.getCell('X2').value).toBe('(F1-B-2-3)')
     expect(main.getCell('Y2').value).toBe('S')
+  })
+
+  it('compares text using Excel case-insensitive ASCII-before-Hangul ordering', () => {
+    const items = [
+      '(바)(F1-천) 상품',
+      '(F2-Y-1-1) 상품',
+      '(F2-k-1-1) 상품',
+      '(F2-N-1-1) 상품',
+      '(F1-벌1) 속옷세제',
+      '(F1-C-3-1) 상품',
+      '(F1-A-1-1) 상품',
+    ]
+    expect([...items].sort(compareExcelText)).toEqual([
+      '(F1-A-1-1) 상품',
+      '(F1-C-3-1) 상품',
+      '(F1-벌1) 속옷세제',
+      '(F2-k-1-1) 상품',
+      '(F2-N-1-1) 상품',
+      '(F2-Y-1-1) 상품',
+      '(바)(F1-천) 상품',
+    ])
+    expect(compareExcelText('  abc ', 'ABC')).toBe(0)
+    expect(compareExcelText('가', '나')).toBeLessThan(0)
+  })
+
+  it('sorts rows by 0:inSoldOutBundle -> 1:Z -> 2:E(Excel ASCII first) -> 3:L(option||product) -> 4:K -> 5:M', async () => {
+    const mk = (
+      id: string,
+      overrides: Partial<CjOrderRow>,
+    ): CjOrderRow => ({
+      orderId: id,
+      marketplaceOrderId: `M-${id}`,
+      recipientName: `수령인-${id}`,
+      recipientPhone: '',
+      recipientAddress: `서울시 테스트구 단일로 ${id}번길 1`,
+      productName: '기본상품',
+      optionText: '기본옵션',
+      quantity: 1,
+      internalSku: `SKU-${id}`,
+      senderName: '도매꾹',
+      senderPhone: '',
+      senderAddress: '',
+      ...overrides,
+    })
+
+    const addrZ2 = '서울시 테스트구 합배송로 200 101호'
+    const addrZ3 = '서울시 테스트구 합배송로 300 202호'
+    const addrOutZ2 = '부산시 테스트구 품절합배송로 400 303호'
+
+    const input: CjOrderRow[] = [
+      // 품절 합배송 (0차=true, Z=2): 동반 정상품목 + 직접 품절품목
+      mk('OUT-COMP', {
+        recipientName: '박품절',
+        recipientAddress: addrOutZ2,
+        pickingLocation: '(F2-A-1-1)',
+        productName: '동반상품',
+        optionText: '네이비',
+        internalSku: 'SKU-OK-COMP',
+      }),
+      mk('OUT-DIRECT', {
+        recipientName: '박품절',
+        recipientAddress: addrOutZ2,
+        pickingLocation: '(F1-A-1-1)',
+        productName: '품절상품',
+        optionText: '베이지',
+        internalSku: 'SKU-SOLDOUT',
+      }),
+      // 품절 단품 (0차=true, Z=1): 품절 구간 내 Z=1이 Z=2보다 먼저 와야 함
+      mk('OUT-SINGLE', {
+        pickingLocation: '(바)(F1-천)',
+        productName: '단독품절',
+        optionText: '화이트',
+        internalSku: 'SKU-SOLDOUT',
+      }),
+      // 주소 공란/'-' 정상 주문 (0차=false, Z=0 -> MAX_SAFE_INTEGER로 실출고 맨 뒤)
+      mk('Z0-DASH', {
+        recipientAddress: '-',
+        pickingLocation: '(F1-A-0-1)',
+        productName: '주소미기재',
+        optionText: '옵션A',
+      }),
+      // Z=3 합배송 3건 (E열 영문 우선: F1-B < F2-A < (바)(F1-A))
+      mk('Z3-FLOOR', { recipientAddress: addrZ3, pickingLocation: '(바)(F1-A)', productName: '바닥상품', optionText: '옵션1' }),
+      mk('Z3-F2', { recipientAddress: addrZ3, pickingLocation: '(F2-A-1)', productName: '이층상품', optionText: '옵션1' }),
+      mk('Z3-F1', { recipientAddress: addrZ3, pickingLocation: '(F1-B-1)', productName: '일층상품', optionText: '옵션1' }),
+      // Z=2 합배송 2건
+      mk('Z2-B', { recipientAddress: addrZ2, pickingLocation: '(F1-Q-1)', productName: '합포장B', optionText: '그레이' }),
+      mk('Z2-A', { recipientAddress: addrZ2, pickingLocation: '(F1-C-1)', productName: '합포장A', optionText: '블랙' }),
+      // Z=1 단품: E열 영문 우선 + L열 옵션명 + K열 수량 + M열 보내는분성명 동점 검증
+      mk('Z1-FLOOR', { pickingLocation: '(바)(F1-A-1)', productName: '바닥단품', optionText: '블랙', senderName: '가나다몰' }),
+      mk('Z1-F2', { pickingLocation: '(F2-A-1)', productName: '이층단품', optionText: '블랙', senderName: '가나다몰' }),
+      mk('Z1-F1-OPT-B', { pickingLocation: '(F1-A-1)', productName: '동일상품', optionText: '크림', quantity: 1, senderName: '가나다몰' }),
+      mk('Z1-F1-OPT-A-Q2', { pickingLocation: '(F1-A-1)', productName: '동일상품', optionText: '그레이', quantity: 2, senderName: '가나다몰' }),
+      mk('Z1-F1-OPT-A-Q1-M2', { pickingLocation: '(F1-A-1)', productName: '동일상품', optionText: '그레이', quantity: 1, senderName: '펀타스틱B2B' }),
+      mk('Z1-F1-OPT-A-Q1-M1', { pickingLocation: '(F1-A-1)', productName: '동일상품', optionText: '그레이', quantity: 1, senderName: '도매꾹' }),
+    ]
+
+    const bytes = await generateCjReviewDraft(input, new Map([['SKU-SOLDOUT', '1월 22일 입고예정']]))
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.load(bytes as unknown as ExcelJS.Buffer)
+    const main = wb.getWorksheet('발주서')!
+
+    const orderIds: string[] = []
+    for (let r = 2; r <= main.rowCount; r += 1) {
+      orderIds.push(String(main.getCell(r, 10).value))
+    }
+
+    expect(orderIds).toEqual([
+      // 0차=false, 1차 Z=1 (E -> L -> K -> M)
+      'Z1-F1-OPT-A-Q1-M1',
+      'Z1-F1-OPT-A-Q1-M2',
+      'Z1-F1-OPT-A-Q2',
+      'Z1-F1-OPT-B',
+      'Z1-F2',
+      'Z1-FLOOR',
+      // 0차=false, 1차 Z=2
+      'Z2-A',
+      'Z2-B',
+      // 0차=false, 1차 Z=3
+      'Z3-F1',
+      'Z3-F2',
+      'Z3-FLOOR',
+      // 0차=false, Z=0 (주소 '-')
+      'Z0-DASH',
+      // 0차=true (품절 구간): 1차 Z=1 -> Z=2 (E 오름차순)
+      'OUT-SINGLE',
+      'OUT-DIRECT',
+      'OUT-COMP',
+    ])
+
+    // 품절 시트도 발주서 하단 품절 구간과 1:1 동일 순서 및 L열(옵션명 + 직접품절 꼬리표) 유지
+    const out = wb.getWorksheet('품절')!
+    const outSummary = []
+    for (let r = 2; r <= out.rowCount; r += 1) {
+      outSummary.push({
+        orderId: String(out.getCell(r, 10).value),
+        innerName: String(out.getCell(r, 12).value),
+      })
+    }
+    expect(outSummary).toEqual([
+      { orderId: 'OUT-SINGLE', innerName: '화이트 [품절: 1월 22일 입고예정]' },
+      { orderId: 'OUT-DIRECT', innerName: '베이지 [품절: 1월 22일 입고예정]' },
+      { orderId: 'OUT-COMP', innerName: '네이비' },
+    ])
+  })
+
+  it('writes optionText || productName to column L in both generateCjExcel and generateCjReviewDraft', async () => {
+    expect(formatCjInnerName({ productName: '상품명', optionText: '  크림 40X200  ' })).toBe('크림 40X200')
+    expect(formatCjInnerName({ productName: '단품상품', optionText: '   ' })).toBe('단품상품')
+    expect(formatCjInnerName({ productName: '단품상품', optionText: undefined })).toBe('단품상품')
+
+    const rows: CjOrderRow[] = [
+      { ...row('SKU-1', '서울 강남구 테스트로 1', '러그'), optionText: '크림 40X200' },
+      { ...row('SKU-2', '서울 강남구 테스트로 2', '단품보관함'), optionText: '' },
+    ]
+    const cjWb = new ExcelJS.Workbook()
+    await cjWb.xlsx.load(await generateCjExcel(rows) as unknown as ExcelJS.Buffer)
+    const cjSheet = cjWb.getWorksheet('발주서')!
+    expect(cjSheet.getCell('L2').value).toBe('크림 40X200')
+    expect(cjSheet.getCell('L3').value).toBe('단품보관함')
   })
 })
 
@@ -186,11 +347,12 @@ it('combines synthetic expanded components, gift matching and stock-list parsing
   const workbook = new ExcelJS.Workbook()
   await workbook.xlsx.load(await generateCjReviewDraft([...components, ...gifts.map((gift) => row(gift.giftSku, '서울 강남구 가상주소로 101호', '사은품'))], stock) as unknown as ExcelJS.Buffer)
   expect(workbook.getWorksheet('발주서')!.rowCount).toBe(4)
-  expect(workbook.getWorksheet('발주서')!.getCell('P4').value).toBe('SET-2')
+  // Z=3 동일 주소지 품절 묶음 내부도 E열(구성품1 -> 구성품2 -> 사은품) 오름차순 유지
+  expect(workbook.getWorksheet('발주서')!.getCell('P3').value).toBe('SET-2')
   const out = workbook.getWorksheet('품절')!
   expect(out.rowCount).toBe(4)
-  expect(out.getCell('L2').value).toBe('사은품')
-  expect(out.getCell('L3').value).toBe('구성품1')
-  expect(out.getCell('L4').value).toBe('구성품2 [품절: 2026-01-01 미정]')
+  expect(out.getCell('L2').value).toBe('구성품1')
+  expect(out.getCell('L3').value).toBe('구성품2 [품절: 2026-01-01 미정]')
+  expect(out.getCell('L4').value).toBe('사은품')
   expect(workbook.getWorksheet('중복 주소지')!.rowCount).toBe(4)
 })

@@ -36,6 +36,7 @@ import {
 } from '@/lib/purchasing/purchase-delay'
 import type { PurchaseReviewListStatus } from '@/lib/purchasing/purchase-requests'
 import { usePurchaseQuantityPreview } from './purchase-quantity-preview'
+import tableSpacing from './purchase-table-spacing.module.css'
 
 const PAGE_SOURCE = 'funtastic-saas'
 const EXTENSION_SOURCE = 'funtastic-1688-extension'
@@ -2761,7 +2762,7 @@ export function PurchasePlanFieldsV2({
   dateField,
   dateLabel,
   dateColumn,
-  fieldLayoutClassName,
+  useColumnHeaders = false,
   afterFields,
   trackingSaveMode = 'plan',
 }: {
@@ -2773,7 +2774,7 @@ export function PurchasePlanFieldsV2({
   dateField: 'requestDate' | 'outboundExpectedDate'
   dateLabel: string
   dateColumn?: string
-  fieldLayoutClassName?: string
+  useColumnHeaders?: boolean
   afterFields?: ReactNode
   /** Inspection rows update their primary parcel through the inspection API. */
   trackingSaveMode?: 'plan' | 'inspection'
@@ -2882,9 +2883,9 @@ export function PurchasePlanFieldsV2({
       onSubmit={save}
       className="min-w-max"
     >
-      <div className={`items-end ${fieldLayoutClassName ?? 'flex flex-nowrap gap-1.5'}`}>
+      <div className={useColumnHeaders ? `items-center ${tableSpacing.requestPurchaseFields}` : 'flex flex-nowrap items-end gap-1.5'}>
         <label className="w-48 shrink-0 space-y-1">
-          <span className="flex h-5 items-center whitespace-nowrap text-[11px] font-medium text-muted-foreground">주문서번호</span>
+          <span className={useColumnHeaders ? 'sr-only' : 'flex h-5 items-center whitespace-nowrap text-[11px] font-medium text-muted-foreground'}>주문서번호</span>
           <Input
             name="supplierOrderNumber"
             defaultValue={supplierOrderNumber ?? ''}
@@ -2919,7 +2920,7 @@ export function PurchasePlanFieldsV2({
           </div>
         ) : null}
         <label data-purchase-column={dateColumn} className="w-32 shrink-0 space-y-1">
-          <span className="flex h-5 items-center whitespace-nowrap text-[11px] font-medium text-muted-foreground">{dateLabel}</span>
+          <span className={useColumnHeaders ? 'sr-only' : 'flex h-5 items-center whitespace-nowrap text-[11px] font-medium text-muted-foreground'}>{dateLabel}</span>
           <Input
             name={dateField}
             type="date"

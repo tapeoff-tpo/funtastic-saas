@@ -1152,7 +1152,7 @@ export async function PurchasingOrdersView({
                                     ? '출고날짜'
                                     : '구매날짜'}
                                 dateColumn={item.status === 'purchase_completed' || item.status === 'inspecting' ? 'purchase-date' : undefined}
-                                fieldLayoutClassName={showRequestDateSort ? tableSpacing.requestPurchaseFields : undefined}
+                                useColumnHeaders={showRequestDateSort}
                                 afterFields={item.status === 'china_arrived' ? <PurchaseInspectionButton id={item.id} productName={item.productName} /> : undefined}
                               />
                             </>

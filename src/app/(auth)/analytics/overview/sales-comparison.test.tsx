@@ -9,11 +9,11 @@ describe('SalesComparison', () => {
       { month: '2026-01', marketplaceId: 'a', marketplaceName: 'A', sales: 20000, paidShippingFee: 3000, samePeriodSales: 17000, samePeriodShippingFee: 2500 },
     ]} />)
     const comparison = screen.getByRole('region', { name: '이전 매출 비교' })
-    expect(within(comparison).getByText('지난달 · 2026-02')).toBeInTheDocument()
+    expect(within(comparison).getByText('2월')).toBeInTheDocument()
     expect(within(comparison).getByText('12,500원')).toBeInTheDocument()
     expect(within(comparison).getByText('동기간 매출 (1~28일)')).toBeInTheDocument()
     expect(within(comparison).getByText('11,000원')).toBeInTheDocument()
-    expect(within(comparison).getByText('지지난달 · 2026-01')).toBeInTheDocument()
+    expect(within(comparison).getByText('1월')).toBeInTheDocument()
     expect(within(comparison).getByText('19,500원')).toBeInTheDocument()
   })
   it('does not report missing data as zero', () => {

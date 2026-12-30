@@ -1,4 +1,4 @@
-import { and, count, desc, eq, inArray, sql, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import {
   inquiries,
@@ -218,318 +218,332 @@ async function runInquiryWorkbenchQuery(
   }
   const listWhere = and(...listConditions)!
 
-  return db.transaction(async (tx) => {
-    const distinctMarketplaceRows = await tx
-      .selectDistinct({ marketplaceId: inquiries.marketplaceId })
-      .from(inquiries)
-      .where(eq(inquiries.userId, workspaceUserId))
+  type InquiryWorkbenchRowDb = {
+    id: string
+    orderId: string | null
+    marketplaceId: string
+    marketplaceInquiryId: string
+    marketplaceOrderId: string | null
+    inquiryType: string
+    question: string
+    answeredAt: Date | string | null
+    answerText: string | null
+    requestedAt: Date | string
+    updatedAt: Date | string
+    effectiveState: string
+    draftText: string | null
+    draftAuthorType: string | null
+    needsHumanReview: boolean
+    reviewReason: string | null
+    orderInternalNo: string | null
+    orderMarketplaceOrderId: string | null
+    buyerName: string | null
+    recipientName: string | null
+    rawChannelName: string | null
+    rawSubChannel: string | null
+    rawKakaoChannel: string | null
+    rawChannel: string | null
+    rawSourceUrl: string | null
+    rawChatUrl: string | null
+    rawUrl: string | null
+    productName: string | null
+    systemMarketplaceName: string | null
+  }
 
-    const summaryGroupQuery = withReplyJobsTable
-      ? tx
-          .select({
-            marketplaceId: inquiries.marketplaceId,
-            state: effectiveStateExpr,
-            value: count(inquiries.id),
-          })
-          .from(inquiries)
-          .leftJoin(
-            inquiryReplyJobs,
-            and(
-              eq(inquiryReplyJobs.inquiryId, inquiries.id),
-              eq(inquiryReplyJobs.workspaceId, inquiries.userId),
-            ),
-          )
-          .leftJoin(
-            orders,
-            and(eq(orders.id, inquiries.orderId), eq(orders.userId, inquiries.userId)),
-          )
-          .where(baseWhere)
-          .groupBy(inquiries.marketplaceId, effectiveStateExpr)
-      : tx
-          .select({
-            marketplaceId: inquiries.marketplaceId,
-            state: effectiveStateExpr,
-            value: count(inquiries.id),
-          })
-          .from(inquiries)
-          .leftJoin(
-            orders,
-            and(eq(orders.id, inquiries.orderId), eq(orders.userId, inquiries.userId)),
-          )
-          .where(baseWhere)
-          .groupBy(inquiries.marketplaceId, effectiveStateExpr)
+  type CombinedInquiryWorkbenchDb = {
+    distinct_marketplaces: string[] | null
+    summary_groups: Array<{ marketplaceId: string; state: string; value: number }> | null
+    total: number | string | null
+    rows: InquiryWorkbenchRowDb[] | null
+  }
 
-    const totalQuery = withReplyJobsTable
-      ? tx
-          .select({ value: count(inquiries.id) })
-          .from(inquiries)
-          .leftJoin(
-            inquiryReplyJobs,
-            and(
-              eq(inquiryReplyJobs.inquiryId, inquiries.id),
-              eq(inquiryReplyJobs.workspaceId, inquiries.userId),
-            ),
-          )
-          .leftJoin(
-            orders,
-            and(eq(orders.id, inquiries.orderId), eq(orders.userId, inquiries.userId)),
-          )
-          .where(listWhere)
-      : tx
-          .select({ value: count(inquiries.id) })
-          .from(inquiries)
-          .leftJoin(
-            orders,
-            and(eq(orders.id, inquiries.orderId), eq(orders.userId, inquiries.userId)),
-          )
-          .where(listWhere)
+  const replyJobsJoin = withReplyJobsTable
+    ? sql`LEFT JOIN ${inquiryReplyJobs} ON ${inquiryReplyJobs.inquiryId} = ${inquiries.id} AND ${inquiryReplyJobs.workspaceId} = ${inquiries.userId}`
+    : sql``
 
-    const rowSelectFields = {
-      id: inquiries.id,
-      orderId: inquiries.orderId,
-      marketplaceId: inquiries.marketplaceId,
-      marketplaceInquiryId: inquiries.marketplaceInquiryId,
-      marketplaceOrderId: inquiries.marketplaceOrderId,
-      inquiryType: inquiries.inquiryType,
-      question: inquiries.question,
-      answeredAt: inquiries.answeredAt,
-      answerText: sql<string | null>`NULLIF(${inquiries.rawData}->>'answer', '')`,
-      requestedAt: inquiries.requestedAt,
-      updatedAt: inquiries.updatedAt,
-      effectiveState: effectiveStateExpr,
-      draftText: withReplyJobsTable
-        ? sql<string | null>`${inquiryReplyJobs.draftText}`
-        : sql<string | null>`COALESCE(${inquiries.rawData}->'_csDraft'->>'text', ${inquiries.rawData}->'_botDraft'->>'text')`,
-      draftAuthorType: withReplyJobsTable
-        ? sql<string | null>`${inquiryReplyJobs.authorType}`
-        : sql<string | null>`CASE WHEN COALESCE(${inquiries.rawData}, '{}'::jsonb) ? '_csDraft' THEN 'manual' WHEN COALESCE(${inquiries.rawData}, '{}'::jsonb) ? '_botDraft' THEN 'bot' ELSE NULL END`,
-      needsHumanReview: withReplyJobsTable
-        ? sql<boolean>`COALESCE(${inquiryReplyJobs.needsHumanReview}, false)`
-        : sql<boolean>`COALESCE((${inquiries.rawData}->'_botDraft'->>'needsHumanReview')::boolean, false)`,
-      reviewReason: withReplyJobsTable
-        ? sql<string | null>`${inquiryReplyJobs.reviewReason}`
-        : sql<string | null>`NULLIF(${inquiries.rawData}->'_botDraft'->>'reviewReason', '')`,
-      orderInternalNo: orders.internalNo,
-      orderMarketplaceOrderId: orders.marketplaceOrderId,
-      buyerName: orders.buyerName,
-      recipientName: orders.recipientName,
-      rawChannelName: sql<string | null>`NULLIF(${inquiries.rawData}->>'channelName', '')`,
-      rawSubChannel: sql<string | null>`NULLIF(${inquiries.rawData}->>'subChannel', '')`,
-      rawKakaoChannel: sql<string | null>`NULLIF(${inquiries.rawData}->>'kakaoChannel', '')`,
-      rawChannel: sql<string | null>`NULLIF(${inquiries.rawData}->>'channel', '')`,
-      rawSourceUrl: sql<string | null>`NULLIF(${inquiries.rawData}->>'sourceUrl', '')`,
-      rawChatUrl: sql<string | null>`NULLIF(${inquiries.rawData}->>'chatUrl', '')`,
-      rawUrl: sql<string | null>`NULLIF(${inquiries.rawData}->>'url', '')`,
-    }
+  const draftTextExpr = withReplyJobsTable
+    ? sql`${inquiryReplyJobs.draftText}`
+    : sql`COALESCE(${inquiries.rawData}->'_csDraft'->>'text', ${inquiries.rawData}->'_botDraft'->>'text')`
 
-    const listRowsQuery = withReplyJobsTable
-      ? tx
-          .select(rowSelectFields)
-          .from(inquiries)
-          .leftJoin(
-            inquiryReplyJobs,
-            and(
-              eq(inquiryReplyJobs.inquiryId, inquiries.id),
-              eq(inquiryReplyJobs.workspaceId, inquiries.userId),
-            ),
-          )
-          .leftJoin(
-            orders,
-            and(eq(orders.id, inquiries.orderId), eq(orders.userId, inquiries.userId)),
-          )
-          .where(listWhere)
-          .orderBy(...(filters.sort === 'latest' ? [] : [sql`CASE WHEN ${effectiveStateExpr} = 'completed' THEN 1 ELSE 0 END`]), desc(inquiries.requestedAt), desc(inquiries.id))
-          .limit(pageSize)
-          .offset(offset)
-      : tx
-          .select(rowSelectFields)
-          .from(inquiries)
-          .leftJoin(
-            orders,
-            and(eq(orders.id, inquiries.orderId), eq(orders.userId, inquiries.userId)),
-          )
-          .where(listWhere)
-          .orderBy(...(filters.sort === 'latest' ? [] : [sql`CASE WHEN ${effectiveStateExpr} = 'completed' THEN 1 ELSE 0 END`]), desc(inquiries.requestedAt), desc(inquiries.id))
-          .limit(pageSize)
-          .offset(offset)
+  const draftAuthorTypeExpr = withReplyJobsTable
+    ? sql`${inquiryReplyJobs.authorType}`
+    : sql`CASE WHEN COALESCE(${inquiries.rawData}, '{}'::jsonb) ? '_csDraft' THEN 'manual' WHEN COALESCE(${inquiries.rawData}, '{}'::jsonb) ? '_botDraft' THEN 'bot' ELSE NULL END`
 
-    const [groupedRows, totalRows, inquiryRows] = await Promise.all([
-      summaryGroupQuery,
-      totalQuery,
-      listRowsQuery,
-    ])
+  const needsHumanReviewExpr = withReplyJobsTable
+    ? sql`COALESCE(${inquiryReplyJobs.needsHumanReview}, false)`
+    : sql`COALESCE((${inquiries.rawData}->'_botDraft'->>'needsHumanReview')::boolean, false)`
 
-    const allMarketplaceIds = new Set<string>(
-      distinctMarketplaceRows.map((row) => row.marketplaceId),
+  const reviewReasonExpr = withReplyJobsTable
+    ? sql`${inquiryReplyJobs.reviewReason}`
+    : sql`NULLIF(${inquiries.rawData}->'_botDraft'->>'reviewReason', '')`
+
+  const orderBySql =
+    filters.sort === 'latest'
+      ? sql`${inquiries.requestedAt} DESC, ${inquiries.id} DESC`
+      : sql`(CASE WHEN (${effectiveStateExpr}) = 'completed' THEN 1 ELSE 0 END) ASC, ${inquiries.requestedAt} DESC, ${inquiries.id} DESC`
+
+  const rawCombined = await db.execute<CombinedInquiryWorkbenchDb>(sql`
+    WITH paged_inquiries AS (
+      SELECT
+        ${inquiries.id} AS id,
+        ${inquiries.orderId} AS "orderId",
+        ${inquiries.marketplaceId} AS "marketplaceId",
+        ${inquiries.marketplaceInquiryId} AS "marketplaceInquiryId",
+        ${inquiries.marketplaceOrderId} AS "marketplaceOrderId",
+        ${inquiries.inquiryType} AS "inquiryType",
+        ${inquiries.question} AS question,
+        ${inquiries.answeredAt} AS "answeredAt",
+        NULLIF(${inquiries.rawData}->>'answer', '') AS "answerText",
+        ${inquiries.requestedAt} AS "requestedAt",
+        ${inquiries.updatedAt} AS "updatedAt",
+        (${effectiveStateExpr}) AS "effectiveState",
+        ${draftTextExpr} AS "draftText",
+        ${draftAuthorTypeExpr} AS "draftAuthorType",
+        ${needsHumanReviewExpr} AS "needsHumanReview",
+        ${reviewReasonExpr} AS "reviewReason",
+        ${orders.internalNo} AS "orderInternalNo",
+        ${orders.marketplaceOrderId} AS "orderMarketplaceOrderId",
+        ${orders.buyerName} AS "buyerName",
+        ${orders.recipientName} AS "recipientName",
+        ${orders.connectionId} AS "orderConnectionId",
+        NULLIF(${inquiries.rawData}->>'channelName', '') AS "rawChannelName",
+        NULLIF(${inquiries.rawData}->>'subChannel', '') AS "rawSubChannel",
+        NULLIF(${inquiries.rawData}->>'kakaoChannel', '') AS "rawKakaoChannel",
+        NULLIF(${inquiries.rawData}->>'channel', '') AS "rawChannel",
+        NULLIF(${inquiries.rawData}->>'sourceUrl', '') AS "rawSourceUrl",
+        NULLIF(${inquiries.rawData}->>'chatUrl', '') AS "rawChatUrl",
+        NULLIF(${inquiries.rawData}->>'url', '') AS "rawUrl"
+      FROM ${inquiries}
+      ${replyJobsJoin}
+      LEFT JOIN ${orders} ON ${orders.id} = ${inquiries.orderId} AND ${orders.userId} = ${inquiries.userId}
+      WHERE ${listWhere}
+      ORDER BY ${orderBySql}
+      LIMIT ${pageSize}
+      OFFSET ${offset}
+    ),
+    enriched_rows AS (
+      SELECT
+        pi.id,
+        pi."orderId",
+        pi."marketplaceId",
+        pi."marketplaceInquiryId",
+        pi."marketplaceOrderId",
+        pi."inquiryType",
+        pi.question,
+        pi."answeredAt",
+        pi."answerText",
+        pi."requestedAt",
+        pi."updatedAt",
+        pi."effectiveState",
+        pi."draftText",
+        pi."draftAuthorType",
+        pi."needsHumanReview",
+        pi."reviewReason",
+        pi."orderInternalNo",
+        pi."orderMarketplaceOrderId",
+        pi."buyerName",
+        pi."recipientName",
+        pi."rawChannelName",
+        pi."rawSubChannel",
+        pi."rawKakaoChannel",
+        pi."rawChannel",
+        pi."rawSourceUrl",
+        pi."rawChatUrl",
+        pi."rawUrl",
+        first_item.product_name AS "productName",
+        NULLIF(mc.metadata->>'systemMarketplaceName', '') AS "systemMarketplaceName"
+      FROM paged_inquiries pi
+      LEFT JOIN ${marketplaceConnections} mc ON mc.id = pi."orderConnectionId"
+      LEFT JOIN LATERAL (
+        SELECT oi.product_name
+        FROM ${orderItems} oi
+        WHERE oi.order_id = pi."orderId"
+        LIMIT 1
+      ) first_item ON true
     )
-    if (selectedMarketplace) {
-      allMarketplaceIds.add(selectedMarketplace)
-    }
-    for (const row of groupedRows) {
-      allMarketplaceIds.add(row.marketplaceId)
-    }
+    SELECT
+      COALESCE(
+        (
+          SELECT json_agg(dm.marketplace_id) FROM (
+            SELECT DISTINCT ${inquiries.marketplaceId} AS marketplace_id
+            FROM ${inquiries}
+            WHERE ${inquiries.userId} = ${workspaceUserId}
+          ) dm
+        ),
+        '[]'::json
+      ) AS distinct_marketplaces,
+      COALESCE(
+        (
+          SELECT json_agg(sg) FROM (
+            SELECT
+              ${inquiries.marketplaceId} AS "marketplaceId",
+              (${effectiveStateExpr}) AS state,
+              COUNT(${inquiries.id})::int AS value
+            FROM ${inquiries}
+            ${replyJobsJoin}
+            LEFT JOIN ${orders} ON ${orders.id} = ${inquiries.orderId} AND ${orders.userId} = ${inquiries.userId}
+            WHERE ${baseWhere}
+            GROUP BY ${inquiries.marketplaceId}, (${effectiveStateExpr})
+          ) sg
+        ),
+        '[]'::json
+      ) AS summary_groups,
+      (
+        SELECT COUNT(${inquiries.id})::int
+        FROM ${inquiries}
+        ${replyJobsJoin}
+        LEFT JOIN ${orders} ON ${orders.id} = ${inquiries.orderId} AND ${orders.userId} = ${inquiries.userId}
+        WHERE ${listWhere}
+      ) AS total,
+      COALESCE(
+        (SELECT json_agg(er) FROM enriched_rows er),
+        '[]'::json
+      ) AS rows
+  `)
 
-    const countsByMarketplace = new Map<string, InquirySummaryCounts>()
-    for (const mktId of allMarketplaceIds) {
-      countsByMarketplace.set(mktId, emptySummaryCounts())
-    }
+  const combinedRow = (
+    Array.isArray(rawCombined)
+      ? rawCombined
+      : (rawCombined && typeof rawCombined === 'object' && 'rows' in rawCombined && Array.isArray((rawCombined as { rows: unknown }).rows))
+        ? (rawCombined as { rows: CombinedInquiryWorkbenchDb[] }).rows
+        : []
+  )[0]
 
-    const totals = emptySummaryCounts()
-    for (const row of groupedRows) {
-      const state = isKnownReplyState(row.state) ? row.state : 'pending'
-      const numericCount = Number(row.value ?? 0)
-      const rowCounts = countsByMarketplace.get(row.marketplaceId) ?? emptySummaryCounts()
-      countsByMarketplace.set(row.marketplaceId, rowCounts)
-      addStateCount(rowCounts, state, numericCount)
-      addStateCount(totals, state, numericCount)
-    }
+  const distinctMarketplaceIds = combinedRow?.distinct_marketplaces ?? []
+  const groupedRows = combinedRow?.summary_groups ?? []
+  const inquiryRows = combinedRow?.rows ?? []
 
-    const summaryRows: InquiryMarketplaceSummaryRow[] = Array.from(
-      countsByMarketplace.entries(),
-      ([marketplaceId, counts]) => ({
-        marketplaceId,
-        marketplaceName: marketplaceDisplayName(marketplaceId),
-        counts,
-      }),
-    ).sort((a, b) => a.marketplaceName.localeCompare(b.marketplaceName, 'ko-KR'))
+  const allMarketplaceIds = new Set<string>(distinctMarketplaceIds)
+  if (selectedMarketplace) {
+    allMarketplaceIds.add(selectedMarketplace)
+  }
+  for (const row of groupedRows) {
+    allMarketplaceIds.add(row.marketplaceId)
+  }
 
-    const marketplaces = summaryRows.map((row) => ({
-      value: row.marketplaceId,
-      label: row.marketplaceName,
-    }))
+  const countsByMarketplace = new Map<string, InquirySummaryCounts>()
+  for (const mktId of allMarketplaceIds) {
+    countsByMarketplace.set(mktId, emptySummaryCounts())
+  }
 
-    const orderIds = Array.from(
-      new Set(inquiryRows.map((row) => row.orderId).filter((id): id is string => Boolean(id))),
-    )
-    const productNameByOrderId = new Map<string, string>()
-    const marketplaceNameByOrderId = new Map<string, string>()
+  const totals = emptySummaryCounts()
+  for (const row of groupedRows) {
+    const state = isKnownReplyState(row.state) ? row.state : 'pending'
+    const numericCount = Number(row.value ?? 0)
+    const rowCounts = countsByMarketplace.get(row.marketplaceId) ?? emptySummaryCounts()
+    countsByMarketplace.set(row.marketplaceId, rowCounts)
+    addStateCount(rowCounts, state, numericCount)
+    addStateCount(totals, state, numericCount)
+  }
 
-    if (orderIds.length > 0) {
-      const [itemRows, orderNameRows] = await Promise.all([
-        tx
-          .select({
-            orderId: orderItems.orderId,
-            productName: orderItems.productName,
-          })
-          .from(orderItems)
-          .where(inArray(orderItems.orderId, orderIds)),
-        tx
-          .select({
-            orderId: orders.id,
-            systemMarketplaceName: sql<string | null>`NULLIF(${marketplaceConnections.metadata}->>'systemMarketplaceName', '')`,
-          })
-          .from(orders)
-          .leftJoin(
-            marketplaceConnections,
-            eq(marketplaceConnections.id, orders.connectionId),
-          )
-          .where(inArray(orders.id, orderIds)),
-      ])
+  const summaryRows: InquiryMarketplaceSummaryRow[] = Array.from(
+    countsByMarketplace.entries(),
+    ([marketplaceId, counts]) => ({
+      marketplaceId,
+      marketplaceName: marketplaceDisplayName(marketplaceId),
+      counts,
+    }),
+  ).sort((a, b) => a.marketplaceName.localeCompare(b.marketplaceName, 'ko-KR'))
 
-      for (const itemRow of itemRows) {
-        if (!productNameByOrderId.has(itemRow.orderId)) {
-          productNameByOrderId.set(itemRow.orderId, itemRow.productName)
-        }
-      }
-      for (const nameRow of orderNameRows) {
-        if (nameRow.systemMarketplaceName) {
-          marketplaceNameByOrderId.set(nameRow.orderId, nameRow.systemMarketplaceName)
-        }
-      }
-    }
+  const marketplaces = summaryRows.map((row) => ({
+    value: row.marketplaceId,
+    label: row.marketplaceName,
+  }))
 
-    const tickets: CsTicket[] = inquiryRows.map((row) => {
-      const effectiveState: InquiryReplyState = isKnownReplyState(row.effectiveState)
-        ? row.effectiveState
-        : row.answeredAt
-          ? 'completed'
-          : 'pending'
-      const orderId = row.orderId
-      const marketplaceOrderId = row.orderMarketplaceOrderId ?? row.marketplaceOrderId
-      const isCompleted = effectiveState === 'completed'
-      const draftAuthorType: InquiryAuthorType | null =
-        row.draftAuthorType === 'bot'
-          || row.draftAuthorType === 'manual'
-          || row.draftAuthorType === 'external'
-          ? row.draftAuthorType
-          : null
-      const needsHumanReview =
-        !isCompleted
-        && effectiveState !== 'processing'
-        && (Boolean(row.needsHumanReview) || hasUnconfirmedPlaceholder(row.draftText ?? ''))
-      const channelMeta = extractInquiryChannelMeta({
-        marketplaceId: row.marketplaceId,
-        rawData: {
-          channelName: row.rawChannelName,
-          subChannel: row.rawSubChannel,
-          kakaoChannel: row.rawKakaoChannel,
-          channel: row.rawChannel,
-          sourceUrl: row.rawSourceUrl,
-          chatUrl: row.rawChatUrl,
-          url: row.rawUrl,
-        },
-        question: row.question,
-        marketplaceInquiryId: row.marketplaceInquiryId,
-      })
-
-      return {
-        id: row.id,
-        source: 'inquiry',
-        workstream: 'cs',
-        title: INQUIRY_TYPE_LABELS[row.inquiryType] ?? row.inquiryType,
-        description: row.question,
-        answerText: row.answerText,
-        answeredAt: row.answeredAt,
-        status: effectiveState,
-        statusLabel: INQUIRY_REPLY_STATE_LABELS[effectiveState],
-        type: row.inquiryType,
-        typeLabel: INQUIRY_TYPE_LABELS[row.inquiryType] ?? row.inquiryType,
-        marketplaceId: row.marketplaceId,
-        marketplaceName:
-          (orderId ? marketplaceNameByOrderId.get(orderId) : null)
-          ?? marketplaceDisplayName(row.marketplaceId),
-        marketplaceReferenceId: row.marketplaceInquiryId,
-        orderId,
-        internalNo: row.orderInternalNo,
-        marketplaceOrderId,
-        buyerName: row.buyerName,
-        recipientName: row.recipientName,
-        productName: orderId ? productNameByOrderId.get(orderId) ?? null : null,
-        requestedAt: row.requestedAt,
-        updatedAt: row.updatedAt,
-        needsLogistics: false,
-        needsMarketplaceReply: !isCompleted,
-        needsHumanReview,
-        reviewReason: row.reviewReason ?? null,
-        draftAuthorType,
-        channelName: channelMeta.channelName,
-        sourceUrl: channelMeta.sourceUrl,
-      }
+  const tickets: CsTicket[] = inquiryRows.map((row) => {
+    const answeredAt = row.answeredAt
+      ? (row.answeredAt instanceof Date ? row.answeredAt : new Date(row.answeredAt))
+      : null
+    const requestedAt = row.requestedAt instanceof Date ? row.requestedAt : new Date(row.requestedAt)
+    const updatedAt = row.updatedAt instanceof Date ? row.updatedAt : new Date(row.updatedAt)
+    const effectiveState: InquiryReplyState = isKnownReplyState(row.effectiveState)
+      ? row.effectiveState
+      : answeredAt
+        ? 'completed'
+        : 'pending'
+    const orderId = row.orderId
+    const marketplaceOrderId = row.orderMarketplaceOrderId ?? row.marketplaceOrderId
+    const isCompleted = effectiveState === 'completed'
+    const draftAuthorType: InquiryAuthorType | null =
+      row.draftAuthorType === 'bot'
+        || row.draftAuthorType === 'manual'
+        || row.draftAuthorType === 'external'
+        ? row.draftAuthorType
+        : null
+    const needsHumanReview =
+      !isCompleted
+      && effectiveState !== 'processing'
+      && (Boolean(row.needsHumanReview) || hasUnconfirmedPlaceholder(row.draftText ?? ''))
+    const channelMeta = extractInquiryChannelMeta({
+      marketplaceId: row.marketplaceId,
+      rawData: {
+        channelName: row.rawChannelName,
+        subChannel: row.rawSubChannel,
+        kakaoChannel: row.rawKakaoChannel,
+        channel: row.rawChannel,
+        sourceUrl: row.rawSourceUrl,
+        chatUrl: row.rawChatUrl,
+        url: row.rawUrl,
+      },
+      question: row.question,
+      marketplaceInquiryId: row.marketplaceInquiryId,
     })
 
-    // Pure inquiry-only stats (zero claim mixing).
-    const openCount =
-      totals.unanswered + totals.queued_processing + totals.failed_held
-    const stats: CsTicketStats = {
-      total: totals.total,
-      open: openCount,
-      logistics: 0,
-      marketplaceReply: openCount,
-      completed: totals.completed,
-    }
-
     return {
-      tickets,
-      stats,
-      summary: {
-        rows: summaryRows,
-        totals,
-      },
-      total: Number(totalRows[0]?.value ?? 0),
-      marketplaces,
-      normalizedReplyStatus,
+      id: row.id,
+      source: 'inquiry',
+      workstream: 'cs',
+      title: INQUIRY_TYPE_LABELS[row.inquiryType] ?? row.inquiryType,
+      description: row.question,
+      answerText: row.answerText,
+      answeredAt,
+      status: effectiveState,
+      statusLabel: INQUIRY_REPLY_STATE_LABELS[effectiveState],
+      type: row.inquiryType,
+      typeLabel: INQUIRY_TYPE_LABELS[row.inquiryType] ?? row.inquiryType,
+      marketplaceId: row.marketplaceId,
+      marketplaceName: row.systemMarketplaceName ?? marketplaceDisplayName(row.marketplaceId),
+      marketplaceReferenceId: row.marketplaceInquiryId,
+      orderId,
+      internalNo: row.orderInternalNo,
+      marketplaceOrderId,
+      buyerName: row.buyerName,
+      recipientName: row.recipientName,
+      productName: row.productName ?? null,
+      requestedAt,
+      updatedAt,
+      needsLogistics: false,
+      needsMarketplaceReply: !isCompleted,
+      needsHumanReview,
+      reviewReason: row.reviewReason ?? null,
+      draftAuthorType,
+      channelName: channelMeta.channelName,
+      sourceUrl: channelMeta.sourceUrl,
     }
   })
+
+  // Pure inquiry-only stats (zero claim mixing).
+  const openCount =
+    totals.unanswered + totals.queued_processing + totals.failed_held
+  const stats: CsTicketStats = {
+    total: totals.total,
+    open: openCount,
+    logistics: 0,
+    marketplaceReply: openCount,
+    completed: totals.completed,
+  }
+
+  return {
+    tickets,
+    stats,
+    summary: {
+      rows: summaryRows,
+      totals,
+    },
+    total: Number(combinedRow?.total ?? 0),
+    marketplaces,
+    normalizedReplyStatus,
+  }
 }
 
 export async function getInquiryWorkbenchData(

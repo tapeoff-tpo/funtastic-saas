@@ -346,73 +346,172 @@ async function identity(edit: boolean): Promise<
   }
 }
 
+function toDateOrNull(value: Date | string | null | undefined): Date | null {
+  if (!value) return null
+  return value instanceof Date ? value : new Date(value)
+}
+
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const auth = await identity(false)
   if (!auth.ok) return auth.error
   const { id } = await params
 
-  const [row] = await db
-    .select({
-      id: inquiries.id,
-      marketplaceId: inquiries.marketplaceId,
-      marketplaceInquiryId: inquiries.marketplaceInquiryId,
-      inquiryType: inquiries.inquiryType,
-      question: inquiries.question,
-      requestedAt: inquiries.requestedAt,
-      rawData: inquiries.rawData,
-      answeredAt: inquiries.answeredAt,
-      orderId: inquiries.orderId,
-      marketplaceOrderId: inquiries.marketplaceOrderId,
-    })
-    .from(inquiries)
-    .where(and(eq(inquiries.id, id), eq(inquiries.userId, auth.workspace)))
-    .limit(1)
+  type InquiryDetailDbRow = {
+    id: string
+    marketplaceId: string
+    marketplaceInquiryId: string
+    inquiryType: string
+    question: string
+    requestedAt: Date | string
+    rawData: Record<string, unknown> | null
+    answeredAt: Date | string | null
+    orderId: string | null
+    marketplaceOrderId: string | null
+    job: Record<string, unknown> | null
+    events: Array<Record<string, unknown>> | null
+  }
+
+  const runCombinedDetailQuery = async (withReplyTables: boolean) => {
+    const raw = await db.execute<InquiryDetailDbRow>(sql`
+      SELECT
+        ${inquiries.id} AS id,
+        ${inquiries.marketplaceId} AS "marketplaceId",
+        ${inquiries.marketplaceInquiryId} AS "marketplaceInquiryId",
+        ${inquiries.inquiryType} AS "inquiryType",
+        ${inquiries.question} AS question,
+        ${inquiries.requestedAt} AS "requestedAt",
+        ${inquiries.rawData} AS "rawData",
+        ${inquiries.answeredAt} AS "answeredAt",
+        ${inquiries.orderId} AS "orderId",
+        ${inquiries.marketplaceOrderId} AS "marketplaceOrderId",
+        ${withReplyTables
+          ? sql`(
+              SELECT row_to_json(j) FROM (
+                SELECT
+                  ${inquiryReplyJobs.id} AS id,
+                  ${inquiryReplyJobs.workspaceId} AS "workspaceId",
+                  ${inquiryReplyJobs.inquiryId} AS "inquiryId",
+                  ${inquiryReplyJobs.marketplaceId} AS "marketplaceId",
+                  ${inquiryReplyJobs.state} AS state,
+                  ${inquiryReplyJobs.draftText} AS "draftText",
+                  ${inquiryReplyJobs.draftVersion} AS "draftVersion",
+                  ${inquiryReplyJobs.authorType} AS "authorType",
+                  ${inquiryReplyJobs.authorId} AS "authorId",
+                  ${inquiryReplyJobs.botDraftBy} AS "botDraftBy",
+                  ${inquiryReplyJobs.needsHumanReview} AS "needsHumanReview",
+                  ${inquiryReplyJobs.reviewReason} AS "reviewReason",
+                  ${inquiryReplyJobs.draftUpdatedAt} AS "draftUpdatedAt",
+                  ${inquiryReplyJobs.approvedText} AS "approvedText",
+                  ${inquiryReplyJobs.approvedVersion} AS "approvedVersion",
+                  ${inquiryReplyJobs.approvedRevision} AS "approvedRevision",
+                  ${inquiryReplyJobs.approvedBy} AS "approvedBy",
+                  ${inquiryReplyJobs.approvedAt} AS "approvedAt",
+                  ${inquiryReplyJobs.holdReason} AS "holdReason",
+                  ${inquiryReplyJobs.completionSource} AS "completionSource",
+                  ${inquiryReplyJobs.completedAt} AS "completedAt",
+                  ${inquiryReplyJobs.externalAnsweredAt} AS "externalAnsweredAt",
+                  ${inquiryReplyJobs.marketplaceReceiptId} AS "marketplaceReceiptId",
+                  ${inquiryReplyJobs.workerId} AS "workerId",
+                  ${inquiryReplyJobs.claimId} AS "claimId",
+                  ${inquiryReplyJobs.claimedAt} AS "claimedAt",
+                  ${inquiryReplyJobs.leaseExpiresAt} AS "leaseExpiresAt",
+                  ${inquiryReplyJobs.lastClaimId} AS "lastClaimId",
+                  ${inquiryReplyJobs.attempts} AS attempts,
+                  ${inquiryReplyJobs.lastErrorCode} AS "lastErrorCode",
+                  ${inquiryReplyJobs.lastErrorSummary} AS "lastErrorSummary",
+                  ${inquiryReplyJobs.createdAt} AS "createdAt",
+                  ${inquiryReplyJobs.updatedAt} AS "updatedAt"
+                FROM ${inquiryReplyJobs}
+                WHERE ${inquiryReplyJobs.inquiryId} = ${inquiries.id}
+                  AND ${inquiryReplyJobs.workspaceId} = ${auth.workspace}::uuid
+                LIMIT 1
+              ) j
+            )`
+          : sql`NULL::json`} AS job,
+        ${withReplyTables
+          ? sql`COALESCE(
+              (
+                SELECT json_agg(e) FROM (
+                  SELECT
+                    id,
+                    event_type AS "eventType",
+                    from_state AS "fromState",
+                    to_state AS "toState",
+                    actor_type AS "actorType",
+                    actor_id AS "actorId",
+                    draft_version AS "draftVersion",
+                    snapshot_revision AS "snapshotRevision",
+                    note,
+                    error_code AS "errorCode",
+                    created_at AS "createdAt"
+                  FROM ${inquiryReplyEvents}
+                  WHERE ${inquiryReplyEvents.inquiryId} = ${inquiries.id}
+                    AND ${inquiryReplyEvents.workspaceId} = ${auth.workspace}::uuid
+                  ORDER BY ${inquiryReplyEvents.createdAt} DESC
+                  LIMIT 30
+                ) e
+              ),
+              '[]'::json
+            )`
+          : sql`'[]'::json`} AS events
+      FROM ${inquiries}
+      WHERE ${inquiries.id} = ${id}::uuid AND ${inquiries.userId} = ${auth.workspace}::uuid
+      LIMIT 1
+    `)
+    return (
+      Array.isArray(raw)
+        ? raw
+        : (raw && typeof raw === 'object' && 'rows' in raw && Array.isArray((raw as { rows: unknown }).rows))
+          ? (raw as { rows: InquiryDetailDbRow[] }).rows
+          : []
+    )[0]
+  }
+
+  let row: InquiryDetailDbRow | undefined
+  try {
+    row = await runCombinedDetailQuery(true)
+  } catch (error) {
+    if (isUndefinedInquiryReplyTableError(error)) {
+      row = await runCombinedDetailQuery(false)
+    } else {
+      throw error
+    }
+  }
 
   if (!row) {
     return NextResponse.json({ error: '문의를 찾을 수 없습니다.' }, { status: 404 })
   }
 
-  const [jobRows, eventRows, evidence] = await Promise.all([
-    db
-      .select()
-      .from(inquiryReplyJobs)
-      .where(
-        and(
-          eq(inquiryReplyJobs.inquiryId, id),
-          eq(inquiryReplyJobs.workspaceId, auth.workspace),
-        ),
-      )
-      .limit(1)
-      .catch((error: unknown) => {
-        if (isUndefinedInquiryReplyTableError(error)) return []
-        throw error
-      }),
-    db
-      .select()
-      .from(inquiryReplyEvents)
-      .where(
-        and(
-          eq(inquiryReplyEvents.inquiryId, id),
-          eq(inquiryReplyEvents.workspaceId, auth.workspace),
-        ),
-      )
-      .orderBy(desc(inquiryReplyEvents.createdAt))
-      .limit(30)
-      .catch((error: unknown) => {
-        if (isUndefinedInquiryReplyTableError(error)) return []
-        throw error
-      }),
-    loadLatestInquiryEvidence(auth.workspace, {
-      inquiryId: row.id,
-      orderId: row.orderId,
-      marketplaceOrderId: row.marketplaceOrderId,
-      rawData: row.rawData,
-    }),
-  ])
-  const [job] = jobRows
+  const answeredAt = toDateOrNull(row.answeredAt)
+  const requestedAt = toDateOrNull(row.requestedAt) ?? new Date()
+  const rawJob = row.job
+  const job = rawJob
+    ? ({
+        ...rawJob,
+        draftUpdatedAt: toDateOrNull(rawJob.draftUpdatedAt as Date | string | null),
+        approvedAt: toDateOrNull(rawJob.approvedAt as Date | string | null),
+        completedAt: toDateOrNull(rawJob.completedAt as Date | string | null),
+        externalAnsweredAt: toDateOrNull(rawJob.externalAnsweredAt as Date | string | null),
+        claimedAt: toDateOrNull(rawJob.claimedAt as Date | string | null),
+        leaseExpiresAt: toDateOrNull(rawJob.leaseExpiresAt as Date | string | null),
+        createdAt: toDateOrNull(rawJob.createdAt as Date | string | null) ?? new Date(),
+        updatedAt: toDateOrNull(rawJob.updatedAt as Date | string | null) ?? new Date(),
+      } as typeof inquiryReplyJobs.$inferSelect)
+    : null
+  const eventRows = (row.events ?? []).map((ev) => ({
+    ...ev,
+    createdAt: toDateOrNull(ev.createdAt as Date | string | null) ?? new Date(),
+  })) as Array<typeof inquiryReplyEvents.$inferSelect>
+
+  const evidence = await loadLatestInquiryEvidence(auth.workspace, {
+    inquiryId: row.id,
+    orderId: row.orderId,
+    marketplaceOrderId: row.marketplaceOrderId,
+    rawData: row.rawData,
+  })
 
   const legacyDraft = extractLegacyDraft(row.rawData)
-  const reply = buildReplySnapshot(row.answeredAt, row.rawData, job ?? null)
+  const reply = buildReplySnapshot(answeredAt, row.rawData, job)
   const compatDraft = buildBackwardCompatibleDraft(reply, legacyDraft?.revision)
   const channelMeta = extractInquiryChannelMeta({
     marketplaceId: row.marketplaceId,
@@ -429,15 +528,15 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       marketplaceInquiryId: row.marketplaceInquiryId,
       inquiryType: row.inquiryType,
       question: row.question,
-      requestedAt: row.requestedAt,
-      answeredAt: row.answeredAt,
+      requestedAt,
+      answeredAt,
       channelName: channelMeta.channelName,
       sourceUrl: channelMeta.sourceUrl,
     },
     reply,
     events: serializeEvents(eventRows),
     draft: compatDraft,
-    answeredAt: row.answeredAt,
+    answeredAt,
     evidence,
   })
 }

@@ -22,6 +22,6 @@ describe('getCsTickets source', () => {
       expect(statement.includes('FROM "inquiries"')).toBe(hasInquiries)
       expect(statement.includes('FROM "claims"')).toBe(hasClaims)
     }
-    expect(state.queries).toHaveLength(4)
+    expect(state.queries).toHaveLength(1)
   })
 })

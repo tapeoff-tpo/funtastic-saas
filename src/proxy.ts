@@ -49,7 +49,8 @@ export async function proxy(request: NextRequest) {
   // Detail-page assets are non-sensitive generated product images only.
   const isDetailPageAsset = pathname.startsWith('/detail-page-assets/')
   const isBotApiEndpoint =
-    pathname === '/api/bot/ingest'
+    pathname === '/api/bot/health'
+    || pathname === '/api/bot/ingest'
     || pathname.startsWith('/api/bot/ingest/')
     || pathname === '/api/bot/inquiries'
     || pathname.startsWith('/api/bot/inquiries/')

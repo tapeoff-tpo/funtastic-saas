@@ -4,6 +4,7 @@ import { AppShell } from '@/components/layout/app-shell'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserAuthorization } from '@/lib/auth/menu-access'
 import { getSidebarMenuOrder } from '@/lib/settings/sidebar-menu-settings'
+import { getCachedDatabaseStorageHealth } from '@/lib/db/storage-health'
 
 export default async function AuthLayout({
   children,
@@ -29,9 +30,22 @@ export default async function AuthLayout({
   }
 
   if (!authorization?.access) redirect('/login')
-  const initialMenuOrder = await getSidebarMenuOrder(user.id).catch(() => null)
+
+  // Reuse menu order preloaded by validateLocalSession (0 extra DB round-trips);
+  // storage health uses a 10-minute server cache so normal loads add 0ms DB overhead.
+  const [initialMenuOrder, dbStorageHealth] = await Promise.all([
+    user.sidebarMenuOrder !== undefined
+      ? Promise.resolve(user.sidebarMenuOrder)
+      : getSidebarMenuOrder(user.id).catch(() => null),
+    getCachedDatabaseStorageHealth(),
+  ])
+
   return (
-    <AppShell menuAccess={authorization.access} initialMenuOrder={initialMenuOrder}>
+    <AppShell
+      menuAccess={authorization.access}
+      initialMenuOrder={initialMenuOrder}
+      dbStorageHealth={dbStorageHealth}
+    >
       {children}
     </AppShell>
   )

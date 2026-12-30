@@ -125,65 +125,134 @@ export async function listPriceTableRows(data: {
   sortOrder?: 'asc' | 'desc'
   registrationReview?: { mallIds: string[]; showExcluded: boolean }
 }): Promise<PriceTableListResult> {
-  await ensurePriceTableSchema()
   const page = Math.max(1, data.page ?? 1)
-  const whereClause = buildWhereClause(data.userId, data.search, data.sheetName, data.exactProductCode)
-  const itemDates = db.select({
-    code: sql<string>`regexp_replace(${products.internalSku}, '-[0-9]{4}$', '')`.as('group_code'),
-    latest: sql<Date>`max(${products.createdAt})`.as('latest'),
-  }).from(products).where(eq(products.userId, data.userId))
-    .groupBy(sql`regexp_replace(${products.internalSku}, '-[0-9]{4}$', '')`).as('item_registration_dates')
-  const orderBy = buildOrderBy(data.sortKey, data.sortOrder, itemDates.latest)
-
+  const cleanSheet = data.sheetName?.trim() || undefined
+  const cleanSearch = data.search?.trim() || undefined
+  const whereClause = buildWhereClause(data.userId, cleanSearch, cleanSheet, data.exactProductCode)
+  const needsItemRegistrationDates = data.sortKey === 'createdAt'
   const offset = (page - 1) * PAGE_SIZE
-  const rowQuery = db.select(getTableColumns(analyticsPriceTableRows)).from(analyticsPriceTableRows)
-    .leftJoin(itemDates, sql`${itemDates.code} = regexp_replace(btrim(${analyticsPriceTableRows.productCode}), '-[0-9]{4}$', '')`)
-    .where(whereClause)
-    .orderBy(...orderBy, asc(analyticsPriceTableRows.id))
-  const review = data.registrationReview
-  const [result, sheetRows, latestRows] = await Promise.all([
-    review
-      ? listRegistrationReviewRows(rowQuery, data.userId, data.sheetName ?? '', review, offset)
-      : Promise.all([
-          db.select({ value: count() }).from(analyticsPriceTableRows).where(whereClause),
-          rowQuery.limit(PAGE_SIZE).offset(offset),
-        ]).then(([totalRows, rows]) => ({ total: totalRows[0]?.value ?? 0, rows })),
-    db
-      .select({ name: analyticsPriceTableRows.sourceSheetName,
-        value: sql<number>`COUNT(*) FILTER (WHERE ${activePriceRows()})::int`,
-        archived: sql<number>`COUNT(*) FILTER (WHERE ${analyticsPriceTableRows.rawData} ? ${PRICE_ARCHIVE_KEY})::int`,
-        unmatched: sql<number>`COUNT(*) FILTER (WHERE ${analyticsPriceTableRows.rawData} ? ${PRICE_ARCHIVE_KEY}
-          AND ${analyticsPriceTableRows.rawData}->>'__priceArchiveReason' LIKE '%미확인%')::int`,
-      })
-      .from(analyticsPriceTableRows)
-      .where(eq(analyticsPriceTableRows.userId, data.userId))
-      .groupBy(analyticsPriceTableRows.sourceSheetName)
-      .orderBy(analyticsPriceTableRows.sourceSheetName),
-    db
+
+  const rowQuery = (() => {
+    if (!needsItemRegistrationDates) {
+      const orderBy = buildOrderBy(data.sortKey, data.sortOrder, analyticsPriceTableRows.importedAt)
+      return db
+        .select(getTableColumns(analyticsPriceTableRows))
+        .from(analyticsPriceTableRows)
+        .where(whereClause)
+        .orderBy(...orderBy, asc(analyticsPriceTableRows.id))
+    }
+
+    const itemDates = db
       .select({
-        importedAt: analyticsPriceTableRows.importedAt,
-        sourceFileName: analyticsPriceTableRows.sourceFileName,
+        code: sql<string>`regexp_replace(${products.internalSku}, '-[0-9]{4}$', '')`.as('group_code'),
+        latest: sql<Date>`max(${products.createdAt})`.as('latest'),
       })
+      .from(products)
+      .where(eq(products.userId, data.userId))
+      .groupBy(sql`regexp_replace(${products.internalSku}, '-[0-9]{4}$', '')`)
+      .as('item_registration_dates')
+    const orderBy = buildOrderBy(data.sortKey, data.sortOrder, itemDates.latest)
+    return db
+      .select(getTableColumns(analyticsPriceTableRows))
       .from(analyticsPriceTableRows)
-      .where(and(eq(analyticsPriceTableRows.userId, data.userId), activePriceRows()))
-      .orderBy(desc(analyticsPriceTableRows.importedAt))
-      .limit(1),
+      .leftJoin(itemDates, sql`${itemDates.code} = regexp_replace(btrim(${analyticsPriceTableRows.productCode}), '-[0-9]{4}$', '')`)
+      .where(whereClause)
+      .orderBy(...orderBy, asc(analyticsPriceTableRows.id))
+  })()
+
+  const review = data.registrationReview
+  const needsFilteredCount = !review && Boolean(cleanSearch || data.exactProductCode)
+
+  const sheetSummaryQuery = db.execute<{
+    name: string
+    value: number
+    archived: number
+    unmatched: number
+    latest_import: Date | string | null
+  }>(sql`
+    WITH stocked_skus AS (
+      SELECT stock.sku
+      FROM inventory stock
+      WHERE stock.user_id = ${data.userId}::uuid
+        AND stock.warehouse_zone IN ('1창고', '2창고', '쿠팡', '쿠팡창고')
+      GROUP BY stock.sku
+      HAVING SUM(stock.available_stock) > 0
+    )
+    SELECT
+      r.source_sheet_name AS name,
+      COUNT(*) FILTER (
+        WHERE NOT (r.raw_data ? ${PRICE_ARCHIVE_KEY})
+          AND (r.source_sheet_name <> ${CONSOLIDATED_PRICE_SHEET} OR s.sku IS NOT NULL)
+      )::int AS value,
+      COUNT(*) FILTER (WHERE r.raw_data ? ${PRICE_ARCHIVE_KEY})::int AS archived,
+      COUNT(*) FILTER (
+        WHERE r.raw_data ? ${PRICE_ARCHIVE_KEY}
+          AND r.raw_data->>'__priceArchiveReason' LIKE '%미확인%'
+      )::int AS unmatched,
+      MAX(r.imported_at) FILTER (
+        WHERE NOT (r.raw_data ? ${PRICE_ARCHIVE_KEY})
+          AND (r.source_sheet_name <> ${CONSOLIDATED_PRICE_SHEET} OR s.sku IS NOT NULL)
+      ) AS latest_import
+    FROM analytics_price_table_rows r
+    LEFT JOIN stocked_skus s
+      ON r.source_sheet_name = ${CONSOLIDATED_PRICE_SHEET}
+      AND s.sku = r.product_code
+    WHERE r.user_id = ${data.userId}::uuid
+    GROUP BY r.source_sheet_name
+    ORDER BY r.source_sheet_name
+  `)
+
+  const [result, rawSheetRows] = await Promise.all([
+    review
+      ? listRegistrationReviewRows(rowQuery, data.userId, cleanSheet ?? '', review, offset)
+      : needsFilteredCount
+        ? Promise.all([
+            db.select({ value: count() }).from(analyticsPriceTableRows).where(whereClause),
+            rowQuery.limit(PAGE_SIZE).offset(offset),
+          ]).then(([totalRows, rows]) => ({ total: totalRows[0]?.value ?? 0, rows }))
+        : rowQuery.limit(PAGE_SIZE).offset(offset).then((rows) => ({ total: null as number | null, rows })),
+    sheetSummaryQuery,
   ])
 
-  const latest = latestRows[0]
-  const sheetCounts = sheetRows.filter((row) => Number(row.value) > 0).map((row) => ({ name: row.name, count: row.value }))
+  const sheetRows = Array.isArray(rawSheetRows)
+    ? rawSheetRows
+    : (rawSheetRows && typeof rawSheetRows === 'object' && 'rows' in rawSheetRows && Array.isArray((rawSheetRows as { rows: unknown }).rows))
+      ? (rawSheetRows as { rows: Array<{ name: string; value: number; archived: number; unmatched: number; latest_import: Date | string | null }> }).rows
+      : []
+
+  const sheetCounts = sheetRows
+    .map((row) => ({ name: row.name, count: Number(row.value ?? 0) }))
+    .filter((row) => row.count > 0)
+  const overallTotal = sheetCounts.reduce((sum, sheet) => sum + sheet.count, 0)
+
+  let latestImport: Date | null = null
+  for (const row of sheetRows) {
+    if (!row.latest_import) continue
+    const d = row.latest_import instanceof Date ? row.latest_import : new Date(row.latest_import)
+    if (!Number.isNaN(d.getTime()) && (!latestImport || d > latestImport)) {
+      latestImport = d
+    }
+  }
+
+  const resolvedTotal =
+    result.total !== null
+      ? result.total
+      : cleanSheet
+        ? (sheetCounts.find((sheet) => sheet.name === cleanSheet)?.count ?? 0)
+        : overallTotal
 
   return {
-    ...result,
+    rows: result.rows,
+    total: resolvedTotal,
     archivedRows: sheetRows.reduce((sum, row) => sum + Number(row.archived ?? 0), 0),
     unmatchedRows: sheetRows.reduce((sum, row) => sum + Number(row.unmatched ?? 0), 0),
-    overallTotal: sheetCounts.reduce((sum, sheet) => sum + sheet.count, 0),
+    overallTotal,
     page,
     pageSize: PAGE_SIZE,
     sheets: sheetCounts.map((row) => row.name),
     sheetCounts,
-    latestImport: latest?.importedAt ?? null,
-    sourceFileName: latest?.sourceFileName ?? null,
+    latestImport,
+    sourceFileName: null,
   }
 }
 
@@ -365,8 +434,13 @@ function cellText(value: unknown) {
   return String(value).replace(/\s+/g, ' ').trim()
 }
 
+function notArchivedPriceRowSql() {
+  // Literal key matches analytics_price_table_rows_user_sheet_active_idx partial index predicate.
+  return sql`NOT (${analyticsPriceTableRows.rawData} ? '__priceTableArchive')`
+}
+
 function activePriceRows() {
-  return sql`NOT (${analyticsPriceTableRows.rawData} ? ${PRICE_ARCHIVE_KEY})
+  return sql`${notArchivedPriceRowSql()}
     AND (${analyticsPriceTableRows.sourceSheetName} <> ${CONSOLIDATED_PRICE_SHEET} OR EXISTS (
       SELECT 1 FROM inventory stock WHERE stock.user_id = ${analyticsPriceTableRows.userId}
         AND stock.sku = ${analyticsPriceTableRows.productCode}
@@ -376,9 +450,13 @@ function activePriceRows() {
 }
 
 function buildWhereClause(userId: string, search?: string, sheetName?: string, exactProductCode?: string) {
-  const conditions = [eq(analyticsPriceTableRows.userId, userId), activePriceRows()]
-  if (exactProductCode) conditions.push(eq(analyticsPriceTableRows.productCode, exactProductCode))
   const cleanSheet = sheetName?.trim()
+  const activeCondition =
+    cleanSheet && cleanSheet !== CONSOLIDATED_PRICE_SHEET
+      ? notArchivedPriceRowSql()
+      : activePriceRows()
+  const conditions = [eq(analyticsPriceTableRows.userId, userId), activeCondition]
+  if (exactProductCode) conditions.push(eq(analyticsPriceTableRows.productCode, exactProductCode))
   if (cleanSheet) conditions.push(eq(analyticsPriceTableRows.sourceSheetName, cleanSheet))
 
   const cleanSearch = search?.trim()

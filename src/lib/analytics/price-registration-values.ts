@@ -28,8 +28,13 @@ export function getCommonPrice(raw: Record<string, unknown>) {
   return b2b !== null && b2c !== null && b2b !== b2c ? null : b2b ?? b2c
 }
 
-export function getRegistrationMargin(raw: Record<string, unknown>, mallId: string, fee: number | undefined) {
-  const common = getCommonPrice(raw)
+export function getRegistrationMargin(
+  raw: Record<string, unknown>,
+  mallId: string,
+  fee: number | undefined,
+  baseCommonPrice?: number | null,
+) {
+  const common = baseCommonPrice !== undefined ? baseCommonPrice : getCommonPrice(raw)
   const override = priceAmount(raw[registrationPriceKey(mallId)])
   const price = override ?? common
   const cost = priceAmount(raw['원가']) ?? priceAmount(raw['0.3 원가'])

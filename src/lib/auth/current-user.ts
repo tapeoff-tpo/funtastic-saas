@@ -1,5 +1,6 @@
 import { cache } from 'react'
 import { cookies } from 'next/headers'
+import type { SidebarMenuOrder } from '@/components/layout/sidebar-menu-order'
 import { LOCAL_SESSION_COOKIE, validateLocalSession, type SessionAuthorization } from './local-session'
 
 export type CurrentUser = {
@@ -7,6 +8,8 @@ export type CurrentUser = {
   mustChangePassword: boolean
   /** Fresh database permissions from this request's session validation. */
   authorization?: SessionAuthorization
+  /** Preloaded sidebar menu order from the single session validation query. */
+  sidebarMenuOrder?: SidebarMenuOrder | null
 }
 
 /**

@@ -3,6 +3,7 @@ import {
   parseAsString,
   parseAsInteger,
 } from 'nuqs/server'
+import { unstable_cache } from 'next/cache'
 import { db } from '@/lib/db'
 import { inventory } from '@/lib/db/schema'
 import { eq, isNotNull, and } from 'drizzle-orm'
@@ -35,6 +36,18 @@ const searchParamsCache = createSearchParamsCache({
   year: parseAsInteger,
   month: parseAsInteger,
 })
+
+const getCachedCurrentWarehouseZones = unstable_cache(
+  async (workspaceUserId: string): Promise<string[]> => {
+    const rows = await db
+      .selectDistinct({ warehouseZone: inventory.warehouseZone })
+      .from(inventory)
+      .where(and(eq(inventory.userId, workspaceUserId), isNotNull(inventory.warehouseZone)))
+    return rows.map((r) => r.warehouseZone).filter((z): z is string => z !== null)
+  },
+  ['inventory-warehouse-zones-v1'],
+  { revalidate: 300 },
+)
 
 export default async function InventoryPage({
   searchParams, exactSku,
@@ -70,26 +83,25 @@ export default async function InventoryPage({
 
   // 검색 버튼 누르기 전엔 재고 fetch 하지 않음. 창고 목록은 항상 로드 (필터 select 채우기 위함).
   const searched = !!params.searched
-  const [{ items, total }, warehouseZoneRows, snapshotRows] = await Promise.all([
+  const [{ items, total }, warehouseZones, snapshotRows] = await Promise.all([
     searched
       ? getInventoryList(workspaceUserId, filters)
       : Promise.resolve({
           items: [] as Awaited<ReturnType<typeof getInventoryList>>['items'],
           total: 0,
         }),
-    db
-      .selectDistinct({ warehouseZone: stock.warehouseZone })
-      .from(stock)
-      .where(and(eq(stock.userId, workspaceUserId), isNotNull(stock.warehouseZone), historical ? eq(inventoryMonthEndStock.referenceMonth, period.key) : undefined)),
+    historical
+      ? db
+          .selectDistinct({ warehouseZone: stock.warehouseZone })
+          .from(stock)
+          .where(and(eq(stock.userId, workspaceUserId), isNotNull(stock.warehouseZone), eq(inventoryMonthEndStock.referenceMonth, period.key)))
+          .then((rows) => rows.map((r) => r.warehouseZone).filter((z): z is string => z !== null))
+      : getCachedCurrentWarehouseZones(workspaceUserId),
     historical
       ? db.select({ month: inventoryMonthEndImports.referenceMonth }).from(inventoryMonthEndImports)
         .where(and(eq(inventoryMonthEndImports.userId, workspaceUserId), eq(inventoryMonthEndImports.referenceMonth, period.key))).limit(1)
       : Promise.resolve([]),
   ])
-
-  const warehouseZones = warehouseZoneRows
-    .map((r) => r.warehouseZone)
-    .filter((z): z is string => z !== null)
 
   return (
     <div className="space-y-2">

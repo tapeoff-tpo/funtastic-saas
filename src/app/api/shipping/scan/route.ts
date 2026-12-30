@@ -32,45 +32,64 @@ export async function GET() {
 
   const workspaceUserId = await getWorkspaceUserId(user.id)
   const todayStart = getKstStartOfDay()
+  const todayStartIso = todayStart.toISOString()
 
-  const [rows, todayCountRows, readyPendingRows] = await Promise.all([
-    db
-      .select({
-        trackingNumber: shipments.trackingNumber,
-        carrierName: shipments.carrierName,
-        shippedAt: shipments.shippedAt,
-        uploadStatus: shipments.uploadStatus,
-        orderStatus: orders.status,
-        recipientName: orders.recipientName,
-        marketplaceId: orders.marketplaceId,
-        marketplaceOrderId: orders.marketplaceOrderId,
-      })
-      .from(shipments)
-      .innerJoin(orders, eq(orders.id, shipments.orderId))
-      .where(
-        and(
-          eq(shipments.userId, workspaceUserId),
-          eq(orders.isHeld, false),
-          inArray(orders.status, ['preparing', 'ready']),
+  type ScanCacheQueryRow = {
+    shipments: Array<{
+      trackingNumber: string
+      carrierName: string
+      shippedAt: string | null
+      uploadStatus: string
+      orderStatus: string
+      recipientName: string | null
+      marketplaceId: string | null
+      marketplaceOrderId: string | null
+    }> | null
+    todayCount: number | string | null
+  }
+
+  const rawResult = await db.execute<ScanCacheQueryRow>(sql`
+    SELECT
+      COALESCE(
+        (
+          SELECT json_agg(row_data) FROM (
+            SELECT
+              ${shipments.trackingNumber} AS "trackingNumber",
+              ${shipments.carrierName} AS "carrierName",
+              ${shipments.shippedAt} AS "shippedAt",
+              ${shipments.uploadStatus} AS "uploadStatus",
+              ${orders.status} AS "orderStatus",
+              ${orders.recipientName} AS "recipientName",
+              ${orders.marketplaceId} AS "marketplaceId",
+              ${orders.marketplaceOrderId} AS "marketplaceOrderId"
+            FROM ${shipments}
+            INNER JOIN ${orders} ON ${orders.id} = ${shipments.orderId}
+            WHERE ${shipments.userId} = ${workspaceUserId}::uuid
+              AND ${orders.isHeld} = false
+              AND ${orders.status} IN ('preparing', 'ready')
+          ) row_data
         ),
-      ),
-    db
-      .select({ value: count() })
-      .from(shipments)
-      .where(and(eq(shipments.userId, workspaceUserId), gte(shipments.shippedAt, todayStart))),
-    db
-      .select({ value: count() })
-      .from(shipments)
-      .innerJoin(orders, eq(orders.id, shipments.orderId))
-      .where(
-        and(
-          eq(shipments.userId, workspaceUserId),
-          eq(orders.isHeld, false),
-          eq(orders.status, 'ready'),
-          eq(shipments.uploadStatus, 'pending'),
-        ),
-      ),
-  ])
+        '[]'::json
+      ) AS shipments,
+      (
+        SELECT COUNT(*)::int
+        FROM ${shipments}
+        WHERE ${shipments.userId} = ${workspaceUserId}::uuid
+          AND ${shipments.shippedAt} >= ${todayStartIso}::timestamptz
+      ) AS "todayCount"
+  `)
+
+  const summary = (
+    Array.isArray(rawResult)
+      ? rawResult
+      : (rawResult && typeof rawResult === 'object' && 'rows' in rawResult && Array.isArray((rawResult as { rows: unknown }).rows))
+        ? (rawResult as { rows: ScanCacheQueryRow[] }).rows
+        : []
+  )[0]
+  const rows = summary?.shipments ?? []
+  const readyPendingCount = rows.filter(
+    (row) => row.orderStatus === 'ready' && row.uploadStatus === 'pending',
+  ).length
 
   return NextResponse.json({
     shipments: rows.map((row) => ({
@@ -87,8 +106,8 @@ export async function GET() {
           }
         : null,
     })),
-    todayCount: Number(todayCountRows[0]?.value ?? 0),
-    readyPendingCount: Number(readyPendingRows[0]?.value ?? 0),
+    todayCount: Number(summary?.todayCount ?? 0),
+    readyPendingCount,
   })
 }
 

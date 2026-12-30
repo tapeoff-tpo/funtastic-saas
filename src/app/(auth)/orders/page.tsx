@@ -11,8 +11,8 @@ import { db } from '@/lib/db'
 import { marketplaceConnections } from '@/lib/db/schema'
 import { AUTO_MARKETPLACE_OPTIONS, MARKETPLACE_DISPLAY_NAMES } from '@/lib/marketplace/collect-options'
 import { COUPANG_ROCKET_FILTER_ID, COUPANG_STANDARD_FILTER_ID } from '@/lib/orders/fulfillment-channel'
-import { listMarketplaceBusinessSettings, type MarketplaceBusinessSetting } from '@/lib/marketplace/business-settings'
-import { eq, sql } from 'drizzle-orm'
+import { type MarketplaceBusinessSetting } from '@/lib/marketplace/business-settings'
+import { sql } from 'drizzle-orm'
 import { DataTable } from './data-table'
 import { OrderFilters } from './filters'
 import { OrderTabs } from './order-tabs'
@@ -140,17 +140,72 @@ export default async function OrdersPage({
   const selectedMarketplaces = parseCommaFilter(params.marketplace)
   const singleMarketplace = selectedMarketplaces.length === 1 ? selectedMarketplaces[0] : undefined
   const multipleMarketplaces = selectedMarketplaces.length > 1 ? selectedMarketplaces : undefined
-  const connectionsPromise = db
-    .select({
-      id: marketplaceConnections.id,
-      marketplaceId: marketplaceConnections.marketplaceId,
-      displayName: marketplaceConnections.displayName,
-      isManual: marketplaceConnections.isManual,
-      systemMarketplaceName: sql<string | null>`NULLIF(${marketplaceConnections.metadata}->>'systemMarketplaceName', '')`,
+  type OrdersMarketplaceMetaRow = {
+    connections: Array<{
+      id: string
+      marketplaceId: string
+      displayName: string
+      isManual: boolean
+      systemMarketplaceName: string | null
+    }> | null
+    businessSettings: Array<{
+      marketplaceId: string
+      systemMarketplaceName: string
+      salesExportMarketplaceId: string
+      salesFeePercent: string | number | null
+    }> | null
+  }
+  const marketplaceMetaPromise = db
+    .execute<OrdersMarketplaceMetaRow>(sql`
+      SELECT
+        COALESCE(
+          (
+            SELECT json_agg(c) FROM (
+              SELECT
+                ${marketplaceConnections.id} AS id,
+                ${marketplaceConnections.marketplaceId} AS "marketplaceId",
+                ${marketplaceConnections.displayName} AS "displayName",
+                ${marketplaceConnections.isManual} AS "isManual",
+                NULLIF(${marketplaceConnections.metadata}->>'systemMarketplaceName', '') AS "systemMarketplaceName"
+              FROM ${marketplaceConnections}
+              WHERE ${marketplaceConnections.userId} = ${workspaceUserId}::uuid
+            ) c
+          ),
+          '[]'::json
+        ) AS connections,
+        COALESCE(
+          (
+            SELECT json_agg(s) FROM (
+              SELECT
+                marketplace_id AS "marketplaceId",
+                system_marketplace_name AS "systemMarketplaceName",
+                sales_export_marketplace_id AS "salesExportMarketplaceId",
+                sales_fee_percent AS "salesFeePercent"
+              FROM marketplace_business_settings
+              WHERE user_id = ${workspaceUserId}::uuid
+            ) s
+          ),
+          '[]'::json
+        ) AS "businessSettings"
+    `)
+    .then((raw) => {
+      const row = (
+        Array.isArray(raw)
+          ? raw
+          : (raw && typeof raw === 'object' && 'rows' in raw && Array.isArray((raw as { rows: unknown }).rows))
+            ? (raw as { rows: OrdersMarketplaceMetaRow[] }).rows
+            : []
+      )[0]
+      const connections = row?.connections ?? []
+      const businessSettings: MarketplaceBusinessSetting[] = (row?.businessSettings ?? []).map((s) => ({
+        marketplaceId: s.marketplaceId,
+        systemMarketplaceName: s.systemMarketplaceName,
+        salesExportMarketplaceId: s.salesExportMarketplaceId,
+        salesFeePercent: s.salesFeePercent == null ? '' : String(s.salesFeePercent),
+      }))
+      return { connections, businessSettings }
     })
-    .from(marketplaceConnections)
-    .where(eq(marketplaceConnections.userId, workspaceUserId))
-  const businessSettingsPromise = listMarketplaceBusinessSettings(workspaceUserId)
+  const connectionsPromise = marketplaceMetaPromise.then((meta) => meta.connections)
 
   const isNewTab = singleStatus === 'new'
   const isMappingDoneTab = params.tab === 'mapping-done'
@@ -215,9 +270,8 @@ export default async function OrdersPage({
         includeStock: needsStockDetails,
       }, connectionsPromise)
     : { orders: [] as Awaited<ReturnType<typeof getOrders>>['orders'], total: 0 }
-  const [connections, businessSettings, { orders: orderList, total }] = await Promise.all([
-    connectionsPromise,
-    businessSettingsPromise,
+  const [{ connections, businessSettings }, { orders: orderList, total }] = await Promise.all([
+    marketplaceMetaPromise,
     ordersPromise,
   ])
   const marketplaceOptions = buildMarketplaceFilterOptions(connections, businessSettings)

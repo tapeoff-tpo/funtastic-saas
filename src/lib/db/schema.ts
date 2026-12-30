@@ -497,6 +497,9 @@ export const analyticsPriceTableRows = pgTable(
   (table) => [
     index('analytics_price_table_rows_user_imported_idx').on(table.userId, table.importedAt),
     index('analytics_price_table_rows_user_sheet_idx').on(table.userId, table.sourceSheetName),
+    index('analytics_price_table_rows_user_sheet_active_idx')
+      .on(table.userId, table.sourceSheetName)
+      .where(sql`NOT (${table.rawData} ? '__priceTableArchive')`),
     index('analytics_price_table_rows_user_product_code_idx').on(table.userId, table.productCode),
   ],
 )

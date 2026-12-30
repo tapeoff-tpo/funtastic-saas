@@ -7,10 +7,10 @@ import { MallPriceCell } from './mall-price-cell'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import { setPriceRegistrationExcluded } from './price-registration-actions'
-import { useEffect, useMemo, useState, useTransition } from 'react'
+import { useMemo, useState, useSyncExternalStore, useTransition } from 'react'
 import { ArrowDown, ArrowUp, ArrowUpDown, PackageSearch, Table2 } from 'lucide-react'
 import {
-  findMarketplaceProductIds,
+  createMarketplaceIdentifierReaders,
   getInactiveRegistrationMarketplaceColumns,
   getRegistrationTargets,
 } from './price-table-columns'
@@ -21,6 +21,60 @@ import { priceRegistrationHref, priceTableHref, type PriceTableNavigation, type 
 
 const NUMBER_WIDTH = 52
 const COMMON_PRICE_WIDTH = 112
+const MALL_GROUPS_STORAGE_KEY = 'price-table-mall-groups-v1'
+const MALL_GROUPS_EVENT = 'price-table-mall-groups-change'
+const EMPTY_MALL_GROUPS: Record<string, string[]> = {}
+
+let cachedMallGroupsRaw: string | null = null
+let cachedMallGroupsValue: Record<string, string[]> = EMPTY_MALL_GROUPS
+
+function getMallGroupsSnapshot(): Record<string, string[]> {
+  if (typeof window === 'undefined') return EMPTY_MALL_GROUPS
+  try {
+    const raw = window.localStorage.getItem(MALL_GROUPS_STORAGE_KEY) || '{}'
+    if (raw === cachedMallGroupsRaw) return cachedMallGroupsValue
+    const saved: unknown = JSON.parse(raw)
+    cachedMallGroupsRaw = raw
+    cachedMallGroupsValue =
+      saved && typeof saved === 'object' && !Array.isArray(saved)
+        ? Object.fromEntries(
+            Object.entries(saved).filter(
+              ([, ids]) => Array.isArray(ids) && ids.every((id) => typeof id === 'string'),
+            ),
+          )
+        : EMPTY_MALL_GROUPS
+    return cachedMallGroupsValue
+  } catch {
+    return EMPTY_MALL_GROUPS
+  }
+}
+
+function subscribeMallGroups(onStoreChange: () => void) {
+  if (typeof window === 'undefined') return () => {}
+  const handler = () => onStoreChange()
+  window.addEventListener('storage', handler)
+  window.addEventListener(MALL_GROUPS_EVENT, handler)
+  return () => {
+    window.removeEventListener('storage', handler)
+    window.removeEventListener(MALL_GROUPS_EVENT, handler)
+  }
+}
+
+function writeMallGroups(next: Record<string, string[]>) {
+  try {
+    const serialized = JSON.stringify(next)
+    cachedMallGroupsRaw = serialized
+    cachedMallGroupsValue = next
+    window.localStorage.setItem(MALL_GROUPS_STORAGE_KEY, serialized)
+    window.dispatchEvent(new Event(MALL_GROUPS_EVENT))
+  } catch {
+    /* Selection remains usable without storage. */
+  }
+}
+
+function useMallGroups(): Record<string, string[]> {
+  return useSyncExternalStore(subscribeMallGroups, getMallGroupsSnapshot, () => EMPTY_MALL_GROUPS)
+}
 
 const VIEW_ITEMS: Array<{ id: PriceTableView; label: string; icon: typeof Table2 }> = [
   { id: 'compare', label: '가격 비교', icon: PackageSearch },
@@ -68,21 +122,23 @@ export function PriceTableWorkspace(props: {
 function PriceCompareView({ rows, navigation, fees, canRegister, canEditPrices }: { canEditPrices: boolean; rows: PriceTableGridRow[]; navigation: PriceTableNavigation; fees: Record<string, number>; canRegister: boolean }) {
   const { width, resize } = usePriceColumnWidths('price-table-compare-widths-v1')
   const activeColumns = useMemo(() => getRegistrationTargets(navigation.sheetName, []), [navigation.sheetName])
-  const inactiveColumns = navigation.sheetName === '뉴도매' ? [] : getInactiveRegistrationMarketplaceColumns().filter((column) => !['b2b', 'b2c'].includes(column.id))
-  const columns = [...activeColumns, ...inactiveColumns]
+  const inactiveColumns = useMemo(
+    () => (navigation.sheetName === '뉴도매' ? [] : getInactiveRegistrationMarketplaceColumns().filter((column) => !['b2b', 'b2c'].includes(column.id))),
+    [navigation.sheetName],
+  )
+  const columns = useMemo(() => [...activeColumns, ...inactiveColumns], [activeColumns, inactiveColumns])
+  const identifierReaders = useMemo(
+    () => createMarketplaceIdentifierReaders(rows.map((row) => row.rawData), columns),
+    [rows, columns],
+  )
   const defaults = columns.map((column) => column.id)
   const [selected, setSelected] = useState<string[]>(defaults)
-  const [groups, setGroups] = useState<Record<string, string[]>>({})
+  const groups = useMallGroups()
   const [groupName, setGroupName] = useState('B2B몰')
-  useEffect(() => {
-    try { const saved: unknown = JSON.parse(localStorage.getItem('price-table-mall-groups-v1') || '{}'); if (saved && typeof saved === 'object' && !Array.isArray(saved)) setGroups(Object.fromEntries(Object.entries(saved).filter(([, ids]) => Array.isArray(ids) && ids.every(id => typeof id === 'string')))) } catch { /* Keep empty groups if storage is unavailable. */ }
-  }, [])
   function saveGroup() {
     const name = groupName.trim().slice(0, 40)
     if (!name) return
-    const next = { ...groups, [name]: selected }
-    setGroups(next)
-    try { localStorage.setItem('price-table-mall-groups-v1', JSON.stringify(next)) } catch { /* Selection remains usable without storage. */ }
+    writeMallGroups({ ...groups, [name]: selected })
   }
   function applyGroup(ids: string[]) {
     setSelected(ids.filter((id) => columns.some((column) => column.id === id)))
@@ -108,7 +164,7 @@ function PriceCompareView({ rows, navigation, fees, canRegister, canEditPrices }
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => setSelected(defaults)}>전체 선택</button>
           <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => setSelected([])}>몰 선택 해제</button>
-          {Object.entries(groups).filter(([, ids]) => Array.isArray(ids)).map(([name, ids]) => <span key={name} className="inline-flex rounded border bg-background"><button type="button" className="px-2 py-1 text-xs font-medium" onClick={() => applyGroup(ids)}>{name}</button><button type="button" aria-label={`${name} 그룹 삭제`} className="px-1 text-xs" onClick={() => { const next = { ...groups }; delete next[name]; setGroups(next); try { localStorage.setItem('price-table-mall-groups-v1', JSON.stringify(next)) } catch {} }}>×</button></span>)}
+          {Object.entries(groups).filter(([, ids]) => Array.isArray(ids)).map(([name, ids]) => <span key={name} className="inline-flex rounded border bg-background"><button type="button" className="px-2 py-1 text-xs font-medium" onClick={() => applyGroup(ids)}>{name}</button><button type="button" aria-label={`${name} 그룹 삭제`} className="px-1 text-xs" onClick={() => { const next = { ...groups }; delete next[name]; writeMallGroups(next) }}>×</button></span>)}
           <input aria-label="몰 그룹 이름" value={groupName} onChange={event => setGroupName(event.target.value)} className="h-7 w-32 rounded border bg-background px-2 text-xs" placeholder="B2B몰 / B2C몰" />
           <button type="button" onClick={saveGroup} className="rounded border px-2 py-1 text-xs">현재 선택을 그룹 저장</button>
           <span className="text-[11px] text-muted-foreground">그룹은 이 브라우저에 저장됩니다.</span>
@@ -199,11 +255,11 @@ function PriceCompareView({ rows, navigation, fees, canRegister, canEditPrices }
                   {priceAmount(row.rawData[key])?.toLocaleString('ko-KR') ?? '–'}
                 </td>)}
                 {selectedColumns.map((column) => {
-                  const identifiers = findMarketplaceProductIds(row.rawData, column)
+                  const identifiers = identifierReaders.get(row.rawData)?.(column) ?? []
                   const fee = fees[marketplaceFeeId(column.id)]
                   const base = getMallBasePrice(row.rawData, column.id, column.valueKey)
                   const { override, margin, shipping, price } = getRegistrationMargin(
-                    { ...row.rawData, '공통 판매가': base }, column.id, fee)
+                    row.rawData, column.id, fee, base)
                   const registration = identifiers.length ? identifiers.map((identifier) => {
                     const enteredDate = getPriceNumberDate(row.rawData, identifier.key) ?? row.directEntryDate
                     return (
@@ -240,21 +296,10 @@ function PriceCompareView({ rows, navigation, fees, canRegister, canEditPrices }
 function RegistrationReview({ rows, navigation, canRegister }: { rows: PriceTableGridRow[]; navigation: PriceTableNavigation; canRegister: boolean }) {
   const router = useRouter()
   const [selected, setSelected] = useState(navigation.malls ?? [])
-  const [groups, setGroups] = useState<Record<string, string[]>>({})
+  const groups = useMallGroups()
   const [pending, startTransition] = useTransition()
   const targets = getRegistrationTargets(navigation.sheetName, [])
   const showExcluded = Boolean(navigation.showExcluded)
-
-  useEffect(() => {
-    try {
-      const saved: unknown = JSON.parse(localStorage.getItem('price-table-mall-groups-v1') || '{}')
-      if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
-        setGroups(Object.fromEntries(Object.entries(saved).filter(([, ids]) =>
-          Array.isArray(ids) && ids.every((id) => typeof id === 'string'),
-        )))
-      }
-    } catch { /* Groups are optional. */ }
-  }, [])
 
   function selectGroup(ids: string[]) {
     const malls = targets.filter((column) => ids.includes(column.id)

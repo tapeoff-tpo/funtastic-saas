@@ -8,12 +8,11 @@
 import { unstable_cache } from 'next/cache'
 import { db } from '@/lib/db'
 import { orders, orderItems, claims, shipments, orderMemos, products, productVariants, inventory, shipmentGroups, shipmentGroupOrders, scanLogs, mappingCodes, mappingSources, mappingComponents, marketplaceConnections, giftRules } from '@/lib/db/schema'
-import { eq, and, or, ilike, gte, lte, desc, asc, sql, count, countDistinct, inArray, notInArray, isNotNull, isNull, exists } from 'drizzle-orm'
+import { eq, and, or, ilike, gte, lte, desc, asc, sql, count, countDistinct, inArray, notInArray, isNotNull, isNull, exists, getTableColumns } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import type { OrderFilters, MappingStatus, OrderStage, OrderStats } from './types'
 // re-export so existing imports `import { OrderStats } from '@/lib/orders/queries'` keep working
 export type { OrderStats }
-import { listInquiriesByOrderIds } from './inquiry-queries'
 import { EXACT_OPTION_ID, getRawMappingCandidateIdsForItem, isMappingSourceSnapshotCompatible, lookupCompatibleMappingRef, type MappingSource } from './mapping-match'
 import { getOrderChangeLogs } from './change-log'
 import { extractGiftRuleId, isGiftOrderItem } from './gift-item'
@@ -58,6 +57,206 @@ const SABANGNET_MALL_NAMES_BY_MARKETPLACE: Record<string, string[]> = {
   zigzag: ['카카오스타일 (지그재그, 포스티)', '지그재그'],
 }
 
+function extractExecuteRows<T>(result: unknown): T[] {
+  if (Array.isArray(result)) return result as T[]
+  if (result && typeof result === 'object' && 'rows' in result && Array.isArray((result as { rows: unknown }).rows)) {
+    return (result as { rows: T[] }).rows
+  }
+  return []
+}
+
+type OrderMappingAndInventoryBatchResult = {
+  productSkus: Array<{ sku: string }>
+  variantSkus: Array<{ sku: string }>
+  sources: Array<{
+    mappingCodeId: string
+    marketplaceId: string
+    marketplaceProductId: string
+    marketplaceOptionId: string
+    productNameSnapshot: string | null
+    optionNameSnapshot: string | null
+  }>
+  components: Array<{
+    mappingCodeId: string
+    sku: string
+    quantity: number
+    productName: string | null
+    optionName: string | null
+    availableStock: number | null
+  }>
+  pageInventoryBySku: Map<
+    string,
+    {
+      sku: string
+      productName: string | null
+      optionName: string | null
+      availableStock: number | null
+    }
+  >
+}
+
+async function getOrderMappingAndInventoryBatch(
+  userId: string,
+  candidates: {
+    pageSkus?: string[]
+    skus: string[]
+    marketplaceProductIds: string[]
+    includeMappingDetails: boolean
+    includeStock: boolean
+  },
+): Promise<OrderMappingAndInventoryBatchResult> {
+  const pageSkus = Array.from(new Set((candidates.pageSkus ?? []).map((sku) => sku.trim()).filter(Boolean)))
+  const skus = candidates.includeMappingDetails
+    ? Array.from(new Set(candidates.skus.map((sku) => sku.trim()).filter(Boolean)))
+    : []
+  const marketplaceProductIds = candidates.includeMappingDetails
+    ? Array.from(new Set(candidates.marketplaceProductIds.map((id) => id.trim()).filter(Boolean)))
+    : []
+
+  if (pageSkus.length === 0 && skus.length === 0 && marketplaceProductIds.length === 0) {
+    return {
+      productSkus: [],
+      variantSkus: [],
+      sources: [],
+      components: [],
+      pageInventoryBySku: new Map(),
+    }
+  }
+
+  const pageSkuParams = pageSkus.length > 0 ? sql.join(pageSkus.map((sku) => sql`${sku}`), sql`, `) : null
+  const candSkuParams = skus.length > 0 ? sql.join(skus.map((sku) => sql`${sku}`), sql`, `) : null
+  const mpIdParams =
+    marketplaceProductIds.length > 0
+      ? sql.join(marketplaceProductIds.map((id) => sql`${id}`), sql`, `)
+      : null
+
+  type BatchDbRow = {
+    productSkus: string[] | null
+    variantSkus: string[] | null
+    sources: Array<{
+      mappingCodeId: string
+      marketplaceId: string
+      marketplaceProductId: string
+      marketplaceOptionId: string
+      productNameSnapshot: string | null
+      optionNameSnapshot: string | null
+    }> | null
+    components: Array<{
+      mappingCodeId: string
+      sku: string
+      quantity: number
+    }> | null
+    inventoryRows: Array<{
+      sku: string
+      productName: string | null
+      optionName: string | null
+      availableStock: number | null
+    }> | null
+  }
+
+  const raw = await db.execute<BatchDbRow>(sql`
+    WITH matched_sources AS (
+      SELECT
+        ${mappingSources.mappingCodeId} AS "mappingCodeId",
+        ${mappingSources.marketplaceId} AS "marketplaceId",
+        ${mappingSources.marketplaceProductId} AS "marketplaceProductId",
+        ${mappingSources.marketplaceOptionId} AS "marketplaceOptionId",
+        ${mappingSources.productNameSnapshot} AS "productNameSnapshot",
+        ${mappingSources.optionNameSnapshot} AS "optionNameSnapshot"
+      FROM ${mappingSources}
+      INNER JOIN ${mappingCodes} ON ${mappingCodes.id} = ${mappingSources.mappingCodeId}
+      WHERE ${mpIdParams
+        ? sql`${mappingSources.userId} = ${userId}::uuid AND ${mappingCodes.isActive} = true AND ${mappingSources.marketplaceProductId} IN (${mpIdParams})`
+        : sql`false`}
+    ),
+    matched_components AS (
+      SELECT
+        ${mappingComponents.mappingCodeId} AS "mappingCodeId",
+        ${mappingComponents.sku} AS sku,
+        ${mappingComponents.quantity} AS quantity
+      FROM ${mappingComponents}
+      WHERE ${mappingComponents.userId} = ${userId}::uuid
+        AND ${mappingComponents.mappingCodeId} IN (SELECT DISTINCT "mappingCodeId" FROM matched_sources)
+    ),
+    all_inv_skus AS (
+      SELECT DISTINCT sku FROM (
+        SELECT sku FROM matched_components
+        ${pageSkuParams ? sql`UNION ALL SELECT unnest(ARRAY[${pageSkuParams}]::text[]) AS sku` : sql``}
+      ) s
+      WHERE sku IS NOT NULL
+    ),
+    inv_agg AS (
+      SELECT
+        ${inventory.sku} AS sku,
+        MAX(${inventory.productName}) AS "productName",
+        MAX(${inventory.optionName}) AS "optionName",
+        COALESCE(SUM(${inventory.availableStock}), 0)::int AS "availableStock"
+      FROM ${inventory}
+      WHERE ${inventory.userId} = ${userId}::uuid
+        AND ${inventory.sku} IN (SELECT sku FROM all_inv_skus)
+      GROUP BY ${inventory.sku}
+    )
+    SELECT
+      COALESCE(
+        (
+          SELECT json_agg(${products.internalSku})
+          FROM ${products}
+          WHERE ${candSkuParams
+            ? sql`${products.userId} = ${userId}::uuid AND ${products.internalSku} IN (${candSkuParams})`
+            : sql`false`}
+        ),
+        '[]'::json
+      ) AS "productSkus",
+      COALESCE(
+        (
+          SELECT json_agg(${productVariants.sku})
+          FROM ${productVariants}
+          INNER JOIN ${products} ON ${productVariants.productId} = ${products.id}
+          WHERE ${candSkuParams
+            ? sql`${products.userId} = ${userId}::uuid AND ${productVariants.sku} IN (${candSkuParams})`
+            : sql`false`}
+        ),
+        '[]'::json
+      ) AS "variantSkus",
+      COALESCE((SELECT json_agg(ms) FROM matched_sources ms), '[]'::json) AS sources,
+      COALESCE((SELECT json_agg(mc) FROM matched_components mc), '[]'::json) AS components,
+      COALESCE((SELECT json_agg(ia) FROM inv_agg ia), '[]'::json) AS "inventoryRows"
+  `)
+
+  const row = extractExecuteRows<BatchDbRow>(raw)[0]
+  const inventoryRows = row?.inventoryRows ?? []
+  const inventoryBySku = new Map(inventoryRows.map((inv) => [inv.sku, inv]))
+  const pageInventoryBySku = new Map(
+    inventoryRows.map((inv) => [
+      inv.sku,
+      {
+        sku: inv.sku,
+        productName: inv.productName ?? null,
+        optionName: inv.optionName ?? null,
+        availableStock: candidates.includeStock ? (inv.availableStock ?? null) : null,
+      },
+    ]),
+  )
+
+  const components = (row?.components ?? []).map((component) => {
+    const inv = inventoryBySku.get(component.sku)
+    return {
+      ...component,
+      productName: inv?.productName ?? null,
+      optionName: inv?.optionName ?? null,
+      availableStock: inv?.availableStock ?? null,
+    }
+  })
+
+  return {
+    productSkus: (row?.productSkus ?? []).map((sku) => ({ sku })),
+    variantSkus: (row?.variantSkus ?? []).map((sku) => ({ sku })),
+    sources: row?.sources ?? [],
+    components,
+    pageInventoryBySku,
+  }
+}
+
 /**
  * mappingStatus/displayName 계산용 매핑 조회.
  *
@@ -71,96 +270,15 @@ async function getMappingLookups(
     marketplaceProductIds: string[]
   },
 ) {
-  const skus = Array.from(new Set(candidates.skus.map((sku) => sku.trim()).filter(Boolean)))
-  const marketplaceProductIds = Array.from(
-    new Set(candidates.marketplaceProductIds.map((id) => id.trim()).filter(Boolean)),
+  const { productSkus, variantSkus, sources, components } = await getOrderMappingAndInventoryBatch(
+    userId,
+    {
+      skus: candidates.skus,
+      marketplaceProductIds: candidates.marketplaceProductIds,
+      includeMappingDetails: true,
+      includeStock: true,
+    },
   )
-
-  const [productSkus, variantSkus, sources] = await Promise.all([
-    skus.length > 0
-      ? db
-          .select({ sku: products.internalSku })
-          .from(products)
-          .where(and(eq(products.userId, userId), inArray(products.internalSku, skus)))
-      : Promise.resolve([] as Array<{ sku: string }>),
-    skus.length > 0
-      ? db
-          .select({ sku: productVariants.sku })
-          .from(productVariants)
-          .innerJoin(products, eq(productVariants.productId, products.id))
-          .where(and(eq(products.userId, userId), inArray(productVariants.sku, skus)))
-      : Promise.resolve([] as Array<{ sku: string }>),
-    marketplaceProductIds.length > 0
-      ? db
-          .select({
-            mappingCodeId: mappingSources.mappingCodeId,
-            marketplaceId: mappingSources.marketplaceId,
-            marketplaceProductId: mappingSources.marketplaceProductId,
-            marketplaceOptionId: mappingSources.marketplaceOptionId,
-            productNameSnapshot: mappingSources.productNameSnapshot,
-            optionNameSnapshot: mappingSources.optionNameSnapshot,
-          })
-          .from(mappingSources)
-          .innerJoin(mappingCodes, eq(mappingCodes.id, mappingSources.mappingCodeId))
-          .where(
-            and(
-              eq(mappingSources.userId, userId),
-              eq(mappingCodes.isActive, true),
-              inArray(mappingSources.marketplaceProductId, marketplaceProductIds),
-            ),
-          )
-      : Promise.resolve([] as Array<{
-          mappingCodeId: string
-          marketplaceId: string
-          marketplaceProductId: string
-          marketplaceOptionId: string
-          productNameSnapshot: string | null
-          optionNameSnapshot: string | null
-        }>),
-  ])
-
-  const mappingCodeIds = Array.from(new Set(sources.map((source) => source.mappingCodeId)))
-  const componentRows = mappingCodeIds.length > 0
-    ? await db
-        .select({
-          mappingCodeId: mappingComponents.mappingCodeId,
-          sku: mappingComponents.sku,
-          quantity: mappingComponents.quantity,
-        })
-        .from(mappingComponents)
-        .where(
-          and(
-            eq(mappingComponents.userId, userId),
-            inArray(mappingComponents.mappingCodeId, mappingCodeIds),
-          ),
-        )
-    : []
-
-  const componentSkus = Array.from(new Set(componentRows.map((component) => component.sku)))
-  const inventoryRows = componentSkus.length > 0
-    ? await db
-        .select({
-          sku: inventory.sku,
-          productName: sql<string | null>`MAX(${inventory.productName})`,
-          optionName: sql<string | null>`MAX(${inventory.optionName})`,
-          availableStock: sql<number | null>`COALESCE(SUM(${inventory.availableStock}), 0)::int`,
-        })
-        .from(inventory)
-        .where(and(eq(inventory.userId, userId), inArray(inventory.sku, componentSkus)))
-        .groupBy(inventory.sku)
-    : []
-  const inventoryBySku = new Map(inventoryRows.map((row) => [row.sku, row]))
-
-  const components = componentRows.map((component) => {
-    const inv = inventoryBySku.get(component.sku)
-    return {
-      ...component,
-      productName: inv?.productName ?? null,
-      optionName: inv?.optionName ?? null,
-      availableStock: inv?.availableStock ?? null,
-    }
-  })
-
   return { productSkus, variantSkus, sources, components }
 }
 
@@ -911,31 +1029,54 @@ export async function getOrders(
     && !filters.statuses?.length
     && !filters.hasGift
 
-  // userId-scoped mapping 인벤토리 (mappingStatus/displayName 계산용)
-  // orderRows + total count — claimType 분기 안에서도 두 쿼리는 같은 IDs 를 공유하므로
-  // 같은 IIFE 안에서 처리하되, 외부에서는 userScopedPromise 와 병렬 실행한다.
   const ordersAndCountPromise: Promise<{
     orderRows: (typeof orders.$inferSelect)[]
     total: number
   }> = (async () => {
-    const totalPromise = canUseCachedStatsTotal && userId
-      ? getOrderStats(userId).then((stats) => {
+    if (canUseCachedStatsTotal && userId) {
+      const [rows, total] = await Promise.all([
+        db
+          .select()
+          .from(orders)
+          .where(whereClause)
+          .orderBy(...orderByExpressions)
+          .limit(queryLimit)
+          .offset(queryOffset),
+        getOrderStats(userId).then((stats) => {
           if (filters.status) return stats[filters.status] ?? 0
           return stats.total ?? 0
-        })
-      : db.select({ value: count() }).from(orders).where(whereClause).then((countRows) => countRows[0]?.value ?? 0)
+        }),
+      ])
+      return { orderRows: rows, total }
+    }
 
-    const [rows, total] = await Promise.all([
-      db
-        .select()
-        .from(orders)
-        .where(whereClause)
-        .orderBy(...orderByExpressions)
-        .limit(queryLimit)
-        .offset(queryOffset),
-      totalPromise,
-    ])
-    return { orderRows: rows, total }
+    const rowsWithCount = await db
+      .select({
+        ...getTableColumns(orders),
+        __totalCount: sql<number>`count(*) over()::int`,
+      })
+      .from(orders)
+      .where(whereClause)
+      .orderBy(...orderByExpressions)
+      .limit(queryLimit)
+      .offset(queryOffset)
+
+    const orderRows: (typeof orders.$inferSelect)[] = rowsWithCount.map((row) => {
+      const { __totalCount, ...order } = row
+      void __totalCount
+      return order
+    })
+
+    if (rowsWithCount.length > 0) {
+      return { orderRows, total: Number(rowsWithCount[0]?.__totalCount ?? 0) }
+    }
+
+    if (queryOffset === 0) {
+      return { orderRows, total: 0 }
+    }
+
+    const countRows = await db.select({ value: count() }).from(orders).where(whereClause)
+    return { orderRows, total: countRows[0]?.value ?? 0 }
   })()
 
   const { orderRows, total: orderTotal } = await ordersAndCountPromise
@@ -957,103 +1098,201 @@ export async function getOrders(
     connectionNameRows.map((connection) => [connection.id, connection.systemMarketplaceName]),
   )
 
-  // Fetch items/claims/shipments/shipmentGroups/scan summary in parallel.
-  // Phase A 매핑 재설계: productNameMappings LEFT JOIN 제거. 확정상품명은
-  // SKU ↔ products.internalSku 직접 매칭(products.name) 으로만 해석.
+  type OrderItemBatchRow = {
+    id: string
+    orderId: string
+    marketplaceItemId: string | null
+    productName: string
+    optionText: string | null
+    quantity: number
+    unitPrice: string
+    sku: string | null
+    skuMultiplier: number
+    fulfillmentCode: string | null
+    lockedSku: string | null
+    lockedProductName: string | null
+    lockedOptionName: string | null
+    lockedQuantity: number | null
+    lockedMappingCodeId: string | null
+    lockedMappingCode: string | null
+    lockedAt: Date | string | null
+    productInternalName: string | null
+    shippingCost: string | null
+    orderMarketplaceId: string
+  }
+  type ClaimBatchRow = {
+    id: string
+    orderId: string
+    claimType: string
+    claimStatus: string
+    reason: string | null
+    requestedAt: Date | string
+    originalReason: unknown
+    reasonRegisteredAt: unknown
+    reasonHistory: unknown
+  }
+  type ShipmentBatchRow = {
+    orderId: string
+    uploadStatus: string | null
+    trackingNumber: string | null
+    carrierName: string | null
+  }
+  type GroupBatchRow = {
+    orderId: string
+    groupId: string
+    groupKey: string
+  }
+  type ScanBatchRow = {
+    orderId: string
+    status: string
+    trackingNumber: string
+    scannedAt: Date | string
+  }
+  type OrderDetailBatchDbRow = {
+    items: OrderItemBatchRow[] | null
+    claims: ClaimBatchRow[] | null
+    shipments: ShipmentBatchRow[] | null
+    groups: GroupBatchRow[] | null
+    inquiryOrderIds: string[] | null
+    scans: ScanBatchRow[] | null
+  }
+
+  // Fetch items/claims/shipments/shipmentGroups/inquiries/scan summary in 1 single DB round-trip.
   const orderIds = orderRows.map((o) => o.id)
-  const [itemRows, claimRows, shipmentRows, groupRows, inquiryRows, scanRows] = orderIds.length > 0
-    ? await Promise.all([
-        db
-          .select({
-            id: orderItems.id,
-            orderId: orderItems.orderId,
-            marketplaceItemId: orderItems.marketplaceItemId,
-            productName: orderItems.productName,
-            optionText: orderItems.optionText,
-            quantity: orderItems.quantity,
-            unitPrice: orderItems.unitPrice,
-            sku: orderItems.sku,
-            skuMultiplier: orderItems.skuMultiplier,
-            fulfillmentCode: orderItems.fulfillmentCode,
-            lockedSku: orderItems.lockedSku,
-            lockedProductName: orderItems.lockedProductName,
-            lockedOptionName: orderItems.lockedOptionName,
-            lockedQuantity: orderItems.lockedQuantity,
-            lockedMappingCodeId: orderItems.lockedMappingCodeId,
-            lockedMappingCode: orderItems.lockedMappingCode,
-            lockedAt: orderItems.lockedAt,
-            // 확정상품명 — SKU가 products에 직접 매칭된 경우만 해석
-            productInternalName: products.name,
-            shippingCost: products.shippingCost,
-            orderMarketplaceId: orders.marketplaceId,
-          })
-          .from(orderItems)
-          .innerJoin(orders, eq(orders.id, orderItems.orderId))
-          .leftJoin(
-            products,
-            and(
-              eq(products.userId, orders.userId),
-              eq(products.internalSku, orderItems.sku),
-            ),
-          )
-          .where(inArray(orderItems.orderId, orderIds)),
-        db.select().from(claims).where(inArray(claims.orderId, orderIds)),
-        db.select().from(shipments).where(inArray(shipments.orderId, orderIds)),
-        db
-          .select({
-            orderId: shipmentGroupOrders.orderId,
-            groupId: shipmentGroups.id,
-            groupKey: shipmentGroups.groupKey,
-          })
-          .from(shipmentGroupOrders)
-          .innerJoin(shipmentGroups, eq(shipmentGroupOrders.shipmentGroupId, shipmentGroups.id))
-          .where(inArray(shipmentGroupOrders.orderId, orderIds)),
-        listInquiriesByOrderIds(orderIds),
-        db
-          .select({
-            orderId: scanLogs.orderId,
-            status: scanLogs.status,
-            trackingNumber: scanLogs.trackingNumber,
-            scannedAt: scanLogs.scannedAt,
-          })
-          .from(scanLogs)
-          .where(inArray(scanLogs.orderId, orderIds))
-          .orderBy(desc(scanLogs.scannedAt)),
-      ])
-    : [
-        [] as Array<{
-          id: string
-          orderId: string
-          marketplaceItemId: string | null
-          productName: string
-          optionText: string | null
-          quantity: number
-          unitPrice: string
-          sku: string | null
-          skuMultiplier: number
-          fulfillmentCode: string | null
-          lockedSku: string | null
-          lockedProductName: string | null
-          lockedOptionName: string | null
-          lockedQuantity: number | null
-          lockedMappingCodeId: string | null
-          lockedMappingCode: string | null
-          lockedAt: Date | null
-          productInternalName: string | null
-          shippingCost: string | null
-          orderMarketplaceId: string
-        }>,
-        [] as (typeof claims.$inferSelect)[],
-        [] as (typeof shipments.$inferSelect)[],
-        [] as { orderId: string; groupId: string; groupKey: string }[],
-        [] as Awaited<ReturnType<typeof listInquiriesByOrderIds>>,
-        [] as Array<{
-          orderId: string | null
-          status: string
-          trackingNumber: string
-          scannedAt: Date
-        }>,
-      ]
+  let itemRows: Array<Omit<OrderItemBatchRow, 'lockedAt'> & { lockedAt: Date | null }> = []
+  let claimRows: ClaimBatchRow[] = []
+  let shipmentRows: ShipmentBatchRow[] = []
+  let groupRows: GroupBatchRow[] = []
+  let inquiryOrderIds: string[] = []
+  let scanRows: Array<Omit<ScanBatchRow, 'scannedAt'> & { scannedAt: Date }> = []
+
+  if (orderIds.length > 0) {
+    const orderIdParams = sql.join(orderIds.map((id) => sql`${id}::uuid`), sql`, `)
+    const batchRaw = await db.execute<OrderDetailBatchDbRow>(sql`
+      SELECT
+        COALESCE(
+          (
+            SELECT json_agg(it) FROM (
+              SELECT
+                ${orderItems.id} AS id,
+                ${orderItems.orderId} AS "orderId",
+                ${orderItems.marketplaceItemId} AS "marketplaceItemId",
+                ${orderItems.productName} AS "productName",
+                ${orderItems.optionText} AS "optionText",
+                ${orderItems.quantity} AS quantity,
+                ${orderItems.unitPrice} AS "unitPrice",
+                ${orderItems.sku} AS sku,
+                ${orderItems.skuMultiplier} AS "skuMultiplier",
+                ${orderItems.fulfillmentCode} AS "fulfillmentCode",
+                ${orderItems.lockedSku} AS "lockedSku",
+                ${orderItems.lockedProductName} AS "lockedProductName",
+                ${orderItems.lockedOptionName} AS "lockedOptionName",
+                ${orderItems.lockedQuantity} AS "lockedQuantity",
+                ${orderItems.lockedMappingCodeId} AS "lockedMappingCodeId",
+                ${orderItems.lockedMappingCode} AS "lockedMappingCode",
+                ${orderItems.lockedAt} AS "lockedAt",
+                ${products.name} AS "productInternalName",
+                ${products.shippingCost} AS "shippingCost",
+                ${orders.marketplaceId} AS "orderMarketplaceId"
+              FROM ${orderItems}
+              INNER JOIN ${orders} ON ${orders.id} = ${orderItems.orderId}
+              LEFT JOIN ${products}
+                ON ${products.userId} = ${orders.userId}
+                AND ${products.internalSku} = ${orderItems.sku}
+              WHERE ${orderItems.orderId} IN (${orderIdParams})
+            ) it
+          ),
+          '[]'::json
+        ) AS items,
+        COALESCE(
+          (
+            SELECT json_agg(cl) FROM (
+              SELECT DISTINCT ON (${claims.orderId})
+                ${claims.id} AS id,
+                ${claims.orderId} AS "orderId",
+                ${claims.claimType} AS "claimType",
+                ${claims.claimStatus} AS "claimStatus",
+                ${claims.reason} AS reason,
+                ${claims.requestedAt} AS "requestedAt",
+                ${claims.rawData}->'originalReason' AS "originalReason",
+                ${claims.rawData}->'reasonRegisteredAt' AS "reasonRegisteredAt",
+                ${claims.rawData}->'reasonHistory' AS "reasonHistory"
+              FROM ${claims}
+              WHERE ${claims.orderId} IN (${orderIdParams})
+                AND ${claims.claimStatus} NOT IN ('rejected', 'withdrawn')
+              ORDER BY ${claims.orderId}, ${claims.requestedAt} DESC
+            ) cl
+          ),
+          '[]'::json
+        ) AS claims,
+        COALESCE(
+          (
+            SELECT json_agg(sh) FROM (
+              SELECT DISTINCT ON (${shipments.orderId})
+                ${shipments.orderId} AS "orderId",
+                ${shipments.uploadStatus} AS "uploadStatus",
+                ${shipments.trackingNumber} AS "trackingNumber",
+                ${shipments.carrierName} AS "carrierName"
+              FROM ${shipments}
+              WHERE ${shipments.orderId} IN (${orderIdParams})
+              ORDER BY ${shipments.orderId}, ${shipments.createdAt} DESC
+            ) sh
+          ),
+          '[]'::json
+        ) AS shipments,
+        COALESCE(
+          (
+            SELECT json_agg(gr) FROM (
+              SELECT
+                ${shipmentGroupOrders.orderId} AS "orderId",
+                ${shipmentGroups.id} AS "groupId",
+                ${shipmentGroups.groupKey} AS "groupKey"
+              FROM ${shipmentGroupOrders}
+              INNER JOIN ${shipmentGroups} ON ${shipmentGroupOrders.shipmentGroupId} = ${shipmentGroups.id}
+              WHERE ${shipmentGroupOrders.orderId} IN (${orderIdParams})
+            ) gr
+          ),
+          '[]'::json
+        ) AS groups,
+        COALESCE(
+          (
+            SELECT json_agg(DISTINCT inq.order_id)
+            FROM inquiries inq
+            WHERE inq.order_id IN (${orderIdParams})
+          ),
+          '[]'::json
+        ) AS "inquiryOrderIds",
+        COALESCE(
+          (
+            SELECT json_agg(sc) FROM (
+              SELECT DISTINCT ON (${scanLogs.orderId})
+                ${scanLogs.orderId} AS "orderId",
+                ${scanLogs.status} AS status,
+                ${scanLogs.trackingNumber} AS "trackingNumber",
+                ${scanLogs.scannedAt} AS "scannedAt"
+              FROM ${scanLogs}
+              WHERE ${scanLogs.orderId} IN (${orderIdParams})
+              ORDER BY ${scanLogs.orderId}, ${scanLogs.scannedAt} DESC
+            ) sc
+          ),
+          '[]'::json
+        ) AS scans
+    `)
+
+    const batch = extractExecuteRows<OrderDetailBatchDbRow>(batchRaw)[0]
+    itemRows = (batch?.items ?? []).map((item) => ({
+      ...item,
+      lockedAt: item.lockedAt ? (item.lockedAt instanceof Date ? item.lockedAt : new Date(item.lockedAt)) : null,
+    }))
+    claimRows = batch?.claims ?? []
+    shipmentRows = batch?.shipments ?? []
+    groupRows = batch?.groups ?? []
+    inquiryOrderIds = batch?.inquiryOrderIds ?? []
+    scanRows = (batch?.scans ?? []).map((scan) => ({
+      ...scan,
+      scannedAt: scan.scannedAt instanceof Date ? scan.scannedAt : new Date(scan.scannedAt),
+    }))
+  }
 
   const rawDataByOrderId = new Map(orderRows.map((order) => [order.id, order.rawData]))
   const itemsWithRawData = itemRows.map((item) => ({
@@ -1066,21 +1305,6 @@ export async function getOrders(
       .map((item) => item.sku?.trim())
       .filter((sku): sku is string => Boolean(sku)),
   ))
-  const pageInventoryRows = userId && pageSkus.length > 0 && (includeMappingDetails || includeStock)
-    ? await db
-        .select({
-          sku: inventory.sku,
-          productName: sql<string | null>`MAX(${inventory.productName})`,
-          optionName: sql<string | null>`MAX(${inventory.optionName})`,
-          availableStock: includeStock
-            ? sql<number | null>`COALESCE(SUM(${inventory.availableStock}), 0)::int`
-            : sql<number | null>`NULL`,
-        })
-        .from(inventory)
-        .where(and(eq(inventory.userId, userId), inArray(inventory.sku, pageSkus)))
-        .groupBy(inventory.sku)
-    : []
-  const pageInventoryBySku = new Map(pageInventoryRows.map((row) => [row.sku, row]))
 
   // Phase 8 — base orderItems shape. displayName is enriched below after mapping sources are checked.
   const mappingCandidates = includeMappingDetails
@@ -1114,32 +1338,27 @@ export async function getOrders(
         marketplaceProductIds: new Set<string>(),
       }
 
-  const { productSkus, variantSkus, sources: mappingSourceRows, components: mappingComponentRows } =
-    userId && includeMappingDetails
-      ? await getMappingLookups(userId, {
-          skus: Array.from(mappingCandidates.skus),
-          marketplaceProductIds: Array.from(mappingCandidates.marketplaceProductIds),
-        })
-      : {
-          productSkus: [] as Array<{ sku: string }>,
-          variantSkus: [] as Array<{ sku: string }>,
-          sources: [] as Array<{
-            mappingCodeId: string
-            marketplaceId: string
-            marketplaceProductId: string
-            marketplaceOptionId: string
-            productNameSnapshot: string | null
-            optionNameSnapshot: string | null
-          }>,
-          components: [] as Array<{
-            mappingCodeId: string
-            sku: string
-            quantity: number
-            productName: string | null
-            optionName: string | null
-            availableStock: number | null
-          }>,
-        }
+  const {
+    productSkus,
+    variantSkus,
+    sources: mappingSourceRows,
+    components: mappingComponentRows,
+    pageInventoryBySku,
+  } = userId && (includeMappingDetails || includeStock)
+    ? await getOrderMappingAndInventoryBatch(userId, {
+        pageSkus,
+        skus: Array.from(mappingCandidates.skus),
+        marketplaceProductIds: Array.from(mappingCandidates.marketplaceProductIds),
+        includeMappingDetails,
+        includeStock,
+      })
+    : {
+        productSkus: [] as Array<{ sku: string }>,
+        variantSkus: [] as Array<{ sku: string }>,
+        sources: [] as OrderMappingAndInventoryBatchResult['sources'],
+        components: [] as OrderMappingAndInventoryBatchResult['components'],
+        pageInventoryBySku: new Map<string, { sku: string; productName: string | null; optionName: string | null; availableStock: number | null }>(),
+      }
 
   const baseItems = itemsWithRawData.map((r) => ({
     id: r.id,
@@ -1172,23 +1391,17 @@ export async function getOrders(
   }))
 
   // Phase 8 — Set of orderIds with at least one inquiry
-  const inquirySet = new Set<string>()
-  for (const inq of inquiryRows) {
-    if (inq.orderId) inquirySet.add(inq.orderId)
-  }
+  const inquirySet = new Set<string>(inquiryOrderIds)
 
   const groupByOrderId = new Map<string, { groupId: string; groupKey: string }>()
   for (const g of groupRows) {
     groupByOrderId.set(g.orderId, { groupId: g.groupId, groupKey: g.groupKey })
   }
 
-  // Map latest shipment per order
-  const shipmentByOrderId = new Map<string, typeof shipments.$inferSelect>()
+  // Latest shipment per order (already DISTINCT ON in SQL)
+  const shipmentByOrderId = new Map<string, ShipmentBatchRow>()
   for (const shipment of shipmentRows) {
-    const existing = shipmentByOrderId.get(shipment.orderId)
-    if (!existing || shipment.createdAt > existing.createdAt) {
-      shipmentByOrderId.set(shipment.orderId, shipment)
-    }
+    shipmentByOrderId.set(shipment.orderId, shipment)
   }
 
   const latestScanByOrderId = new Map<string, typeof scanRows[number]>()
@@ -1199,7 +1412,7 @@ export async function getOrders(
     }
   }
 
-  // Map first claim (most recent by requestedAt) per order — need id/status for inline CS actions
+  // Latest active claim per order (already DISTINCT ON in SQL)
   type ClaimSummary = {
     id: string
     claimType: string
@@ -1212,50 +1425,39 @@ export async function getOrders(
   const claimByOrderId = new Map<string, ClaimSummary>()
   for (const claim of claimRows) {
     if (!claim.orderId) continue
-    if (INACTIVE_CLAIM_STATUSES.includes(claim.claimStatus as (typeof INACTIVE_CLAIM_STATUSES)[number])) {
-      continue
-    }
-    const existing = claimByOrderId.get(claim.orderId)
-    if (!existing || claim.requestedAt > (claimRows.find((c) => c.id === existing.id)?.requestedAt ?? new Date(0))) {
-      const rawReason = claim.rawData && typeof claim.rawData === 'object'
-        ? (claim.rawData as { originalReason?: unknown }).originalReason
-        : null
-      const requestReason = typeof rawReason === 'string' && rawReason.trim()
-        ? rawReason.trim()
-        : claim.reason
-      const rawRegisteredAt = claim.rawData && typeof claim.rawData === 'object'
-        ? (claim.rawData as { reasonRegisteredAt?: unknown }).reasonRegisteredAt
-        : null
-      const requestReasonRegisteredAt = typeof rawRegisteredAt === 'string' && rawRegisteredAt
-        ? rawRegisteredAt
-        : claim.requestedAt
-      const rawHistory = claim.rawData && typeof claim.rawData === 'object'
-        ? (claim.rawData as { reasonHistory?: unknown }).reasonHistory
-        : null
-      const parsedHistory = Array.isArray(rawHistory)
-        ? rawHistory.flatMap((entry) => {
-            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return []
-            const row = entry as { reason?: unknown; registeredAt?: unknown }
-            if (typeof row.reason !== 'string' || !row.reason.trim() || typeof row.registeredAt !== 'string') return []
-            return [{ reason: row.reason.trim(), registeredAt: row.registeredAt }]
-          })
+    const requestedAt = claim.requestedAt instanceof Date ? claim.requestedAt : new Date(claim.requestedAt)
+    const rawReason = claim.originalReason
+    const requestReason = typeof rawReason === 'string' && rawReason.trim()
+      ? rawReason.trim()
+      : claim.reason
+    const rawRegisteredAt = claim.reasonRegisteredAt
+    const requestReasonRegisteredAt = typeof rawRegisteredAt === 'string' && rawRegisteredAt
+      ? rawRegisteredAt
+      : requestedAt
+    const rawHistory = claim.reasonHistory
+    const parsedHistory = Array.isArray(rawHistory)
+      ? rawHistory.flatMap((entry) => {
+          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return []
+          const row = entry as { reason?: unknown; registeredAt?: unknown }
+          if (typeof row.reason !== 'string' || !row.reason.trim() || typeof row.registeredAt !== 'string') return []
+          return [{ reason: row.reason.trim(), registeredAt: row.registeredAt }]
+        })
+      : []
+    const requestReasonHistory = parsedHistory.length > 0
+      ? parsedHistory
+      : requestReason
+        ? [{ reason: requestReason, registeredAt: requestReasonRegisteredAt }]
         : []
-      const requestReasonHistory = parsedHistory.length > 0
-        ? parsedHistory
-        : requestReason
-          ? [{ reason: requestReason, registeredAt: requestReasonRegisteredAt }]
-          : []
-      const latestReason = requestReasonHistory.at(-1)
-      claimByOrderId.set(claim.orderId, {
-        id: claim.id,
-        claimType: claim.claimType,
-        claimStatus: claim.claimStatus,
-        reason: claim.reason,
-        requestReason: latestReason?.reason ?? requestReason,
-        requestReasonRegisteredAt: latestReason?.registeredAt ?? requestReasonRegisteredAt,
-        requestReasonHistory,
-      })
-    }
+    const latestReason = requestReasonHistory.at(-1)
+    claimByOrderId.set(claim.orderId, {
+      id: claim.id,
+      claimType: claim.claimType,
+      claimStatus: claim.claimStatus,
+      reason: claim.reason,
+      requestReason: latestReason?.reason ?? requestReason,
+      requestReasonRegisteredAt: latestReason?.registeredAt ?? requestReasonRegisteredAt,
+      requestReasonHistory,
+    })
   }
 
   // perf: productSkus / variantSkus / mappingSources 는 위쪽 userScopedPromise 에서 이미 받아왔다.

@@ -526,43 +526,59 @@ export async function getCsTickets(
       ? sql`ORDER BY (CASE WHEN t.is_open THEN 0 ELSE 1 END) ASC, t.requested_at DESC, t.updated_at DESC, t.id ASC`
       : sql`ORDER BY t.requested_at DESC, t.updated_at DESC, t.id ASC`
 
-  const [statsResult, marketplacesResult, totalResult, pageResult] = await Promise.all([
-    db.execute<StatsDbRow>(sql`
-      WITH unified AS (${baseCte})
-      SELECT
-        COUNT(*)::int AS total,
-        COUNT(*) FILTER (WHERE is_open)::int AS open,
-        COUNT(*) FILTER (WHERE needs_logistics AND is_open)::int AS logistics,
-        COUNT(*) FILTER (WHERE needs_marketplace_reply)::int AS marketplace_reply,
-        COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
-      FROM unified
-    `),
-    db.execute<MarketplaceDbRow>(sql`
-      WITH unified AS (${baseCte})
-      SELECT
-        marketplace_id,
-        MAX(system_marketplace_name) AS system_marketplace_name
-      FROM unified
-      GROUP BY marketplace_id
-    `),
-    db.execute<{ total: number | string }>(sql`
-      WITH unified AS (${baseCte})
-      SELECT COUNT(*)::int AS total
-      FROM unified t
-      WHERE ${whereSql}
-    `),
-    db.execute<UnifiedTicketDbRow>(sql`
-      WITH unified AS (${baseCte})
+  type CombinedCsResultRow = {
+    stats: StatsDbRow | null
+    marketplaces: MarketplaceDbRow[] | null
+    total: number | string | null
+    tickets: UnifiedTicketDbRow[] | null
+  }
+
+  const combinedResult = await db.execute<CombinedCsResultRow>(sql`
+    WITH unified AS MATERIALIZED (${baseCte}),
+    filtered AS (
       SELECT t.*
       FROM unified t
       WHERE ${whereSql}
+    ),
+    paged AS (
+      SELECT t.*
+      FROM filtered t
       ${orderBySql}
       LIMIT ${pageSize}
       OFFSET ${offset}
-    `),
-  ])
+    )
+    SELECT
+      (
+        SELECT json_build_object(
+          'total', COUNT(*)::int,
+          'open', COUNT(*) FILTER (WHERE is_open)::int,
+          'logistics', COUNT(*) FILTER (WHERE needs_logistics AND is_open)::int,
+          'marketplace_reply', COUNT(*) FILTER (WHERE needs_marketplace_reply)::int,
+          'completed', COUNT(*) FILTER (WHERE status = 'completed')::int
+        )
+        FROM unified
+      ) AS stats,
+      COALESCE(
+        (
+          SELECT json_agg(m) FROM (
+            SELECT
+              marketplace_id,
+              MAX(system_marketplace_name) AS system_marketplace_name
+            FROM unified
+            GROUP BY marketplace_id
+          ) m
+        ),
+        '[]'::json
+      ) AS marketplaces,
+      (SELECT COUNT(*)::int FROM filtered) AS total,
+      COALESCE(
+        (SELECT json_agg(p) FROM paged p),
+        '[]'::json
+      ) AS tickets
+  `)
 
-  const statsRow = extractRows<StatsDbRow>(statsResult)[0]
+  const combined = extractRows<CombinedCsResultRow>(combinedResult)[0]
+  const statsRow = combined?.stats ?? undefined
   const stats: CsTicketStats = {
     total: toNumber(statsRow?.total),
     open: toNumber(statsRow?.open),
@@ -571,7 +587,7 @@ export async function getCsTickets(
     completed: toNumber(statsRow?.completed),
   }
 
-  const marketplaceRows = extractRows<MarketplaceDbRow>(marketplacesResult)
+  const marketplaceRows = Array.isArray(combined?.marketplaces) ? combined.marketplaces : []
   const marketplaces = marketplaceRows
     .map((row) => ({
       value: row.marketplace_id,
@@ -579,8 +595,8 @@ export async function getCsTickets(
     }))
     .sort((a, b) => a.label.localeCompare(b.label, 'ko-KR'))
 
-  const total = toNumber(extractRows<{ total: number | string }>(totalResult)[0]?.total)
-  const ticketRows = extractRows<UnifiedTicketDbRow>(pageResult)
+  const total = toNumber(combined?.total)
+  const ticketRows = Array.isArray(combined?.tickets) ? combined.tickets : []
 
   const tickets: CsTicket[] = ticketRows.map((row) => {
     const resolvedMarketplaceName = row.system_marketplace_name || marketplaceName(row.marketplace_id)

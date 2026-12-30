@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { inventory, orderItems, orders, products, shipments } from '@/lib/db/schema'
 
@@ -134,62 +134,226 @@ export async function loadLatestInquiryEvidenceBatch(
   const orderIds = Array.from(
     new Set(sources.map((s) => s.orderId).filter((id): id is string => Boolean(id))),
   )
+  const rawSkus = Array.from(
+    new Set(sources.flatMap((s) => extractRawSkus(s.rawData))),
+  )
 
-  const [orderRows, itemRows, shipmentRows] = orderIds.length > 0
-    ? await Promise.all([
-        db
-          .select({
-            id: orders.id,
-            internalNo: orders.internalNo,
-            marketplaceOrderId: orders.marketplaceOrderId,
-            status: orders.status,
-            marketplaceStatus: orders.marketplaceStatus,
-            orderedAt: orders.orderedAt,
-            collectedAt: orders.collectedAt,
-            updatedAt: orders.updatedAt,
-            buyerName: orders.buyerName,
-            recipientName: orders.recipientName,
-            deliveryMessage: orders.deliveryMessage,
-          })
-          .from(orders)
-          .where(and(eq(orders.userId, workspaceUserId), inArray(orders.id, orderIds))),
-        db
-          .select({
-            orderId: orderItems.orderId,
-            productName: orderItems.productName,
-            optionText: orderItems.optionText,
-            quantity: orderItems.quantity,
-            sku: orderItems.sku,
-            lockedSku: orderItems.lockedSku,
-            lockedProductName: orderItems.lockedProductName,
-            lockedOptionName: orderItems.lockedOptionName,
-            lockedQuantity: orderItems.lockedQuantity,
-          })
-          .from(orderItems)
-          .where(inArray(orderItems.orderId, orderIds)),
-        db
-          .select({
-            orderId: shipments.orderId,
-            carrierName: shipments.carrierName,
-            trackingNumber: shipments.trackingNumber,
-            shippedAt: shipments.shippedAt,
-            updatedAt: shipments.updatedAt,
-          })
-          .from(shipments)
-          .where(and(eq(shipments.userId, workspaceUserId), inArray(shipments.orderId, orderIds)))
-          .orderBy(desc(shipments.updatedAt)),
-      ])
-    : [[], [], []]
+  type EvidenceOrderRow = {
+    id: string
+    internalNo: string | null
+    marketplaceOrderId: string | null
+    status: string | null
+    marketplaceStatus: string | null
+    orderedAt: Date | string | null
+    collectedAt: Date | string | null
+    updatedAt: Date | string | null
+    buyerName: string | null
+    recipientName: string | null
+    deliveryMessage: string | null
+  }
+  type EvidenceItemRow = {
+    orderId: string
+    productName: string
+    optionText: string | null
+    quantity: number
+    sku: string | null
+    lockedSku: string | null
+    lockedProductName: string | null
+    lockedOptionName: string | null
+    lockedQuantity: number | null
+  }
+  type EvidenceShipmentRow = {
+    orderId: string
+    carrierName: string
+    trackingNumber: string
+    shippedAt: Date | string | null
+    updatedAt: Date | string
+  }
+  type EvidenceProductRow = {
+    sku: string
+    name: string
+    description: string | null
+    status: string | null
+    purchasingStatus: string | null
+    purchasingStatusNote: string | null
+    warehouseLocation: string | null
+    updatedAt: Date | string
+  }
+  type EvidenceInventoryRow = {
+    sku: string
+    productName: string
+    warehouseZone: string | null
+    sectorCode: string | null
+    optionName: string | null
+    totalStock: number
+    reservedStock: number
+    availableStock: number
+    defectiveStock: number
+    updatedAt: Date | string
+  }
+  type CombinedEvidenceRow = {
+    orders: EvidenceOrderRow[] | null
+    items: EvidenceItemRow[] | null
+    shipments: EvidenceShipmentRow[] | null
+    products: EvidenceProductRow[] | null
+    inventory: EvidenceInventoryRow[] | null
+  }
+
+  let orderRows: EvidenceOrderRow[] = []
+  let itemRows: EvidenceItemRow[] = []
+  let shipmentRows: EvidenceShipmentRow[] = []
+  let productRows: EvidenceProductRow[] = []
+  let inventoryRows: EvidenceInventoryRow[] = []
+
+  if (orderIds.length > 0 || rawSkus.length > 0) {
+    const orderIdParams = orderIds.length > 0 ? sql.join(orderIds.map((id) => sql`${id}::uuid`), sql`, `) : null
+    const rawSkuParams = rawSkus.length > 0 ? sql.join(rawSkus.map((sku) => sql`${sku}`), sql`, `) : null
+
+    const runEvidenceQuery = async (includeInventory: boolean) => {
+      const raw = await db.execute<CombinedEvidenceRow>(sql`
+        WITH matched_items AS (
+          SELECT
+            ${orderItems.orderId} AS "orderId",
+            ${orderItems.productName} AS "productName",
+            ${orderItems.optionText} AS "optionText",
+            ${orderItems.quantity} AS quantity,
+            ${orderItems.sku} AS sku,
+            ${orderItems.lockedSku} AS "lockedSku",
+            ${orderItems.lockedProductName} AS "lockedProductName",
+            ${orderItems.lockedOptionName} AS "lockedOptionName",
+            ${orderItems.lockedQuantity} AS "lockedQuantity"
+          FROM ${orderItems}
+          WHERE ${orderIdParams ? sql`${orderItems.orderId} IN (${orderIdParams})` : sql`false`}
+        ),
+        target_skus AS (
+          SELECT DISTINCT sku FROM (
+            SELECT NULLIF(btrim("lockedSku"), '') AS sku FROM matched_items
+            UNION ALL
+            SELECT NULLIF(btrim(sku), '') AS sku FROM matched_items
+            ${rawSkuParams ? sql`UNION ALL SELECT unnest(ARRAY[${rawSkuParams}]::text[]) AS sku` : sql``}
+          ) s
+          WHERE sku IS NOT NULL
+        )
+        SELECT
+          COALESCE(
+            (
+              SELECT json_agg(o) FROM (
+                SELECT
+                  ${orders.id} AS id,
+                  ${orders.internalNo} AS "internalNo",
+                  ${orders.marketplaceOrderId} AS "marketplaceOrderId",
+                  ${orders.status} AS status,
+                  ${orders.marketplaceStatus} AS "marketplaceStatus",
+                  ${orders.orderedAt} AS "orderedAt",
+                  ${orders.collectedAt} AS "collectedAt",
+                  ${orders.updatedAt} AS "updatedAt",
+                  ${orders.buyerName} AS "buyerName",
+                  ${orders.recipientName} AS "recipientName",
+                  ${orders.deliveryMessage} AS "deliveryMessage"
+                FROM ${orders}
+                WHERE ${orderIdParams ? sql`${orders.userId} = ${workspaceUserId}::uuid AND ${orders.id} IN (${orderIdParams})` : sql`false`}
+              ) o
+            ),
+            '[]'::json
+          ) AS orders,
+          COALESCE((SELECT json_agg(mi) FROM matched_items mi), '[]'::json) AS items,
+          COALESCE(
+            (
+              SELECT json_agg(sh) FROM (
+                SELECT
+                  ${shipments.orderId} AS "orderId",
+                  ${shipments.carrierName} AS "carrierName",
+                  ${shipments.trackingNumber} AS "trackingNumber",
+                  ${shipments.shippedAt} AS "shippedAt",
+                  ${shipments.updatedAt} AS "updatedAt"
+                FROM ${shipments}
+                WHERE ${orderIdParams ? sql`${shipments.userId} = ${workspaceUserId}::uuid AND ${shipments.orderId} IN (${orderIdParams})` : sql`false`}
+                ORDER BY ${shipments.updatedAt} DESC
+              ) sh
+            ),
+            '[]'::json
+          ) AS shipments,
+          COALESCE(
+            (
+              SELECT json_agg(p) FROM (
+                SELECT
+                  ${products.internalSku} AS sku,
+                  ${products.name} AS name,
+                  ${products.description} AS description,
+                  ${products.status} AS status,
+                  ${products.purchasingStatus} AS "purchasingStatus",
+                  ${products.purchasingStatusNote} AS "purchasingStatusNote",
+                  ${products.warehouseLocation} AS "warehouseLocation",
+                  ${products.updatedAt} AS "updatedAt"
+                FROM ${products}
+                WHERE ${products.userId} = ${workspaceUserId}::uuid
+                  AND ${products.internalSku} IN (SELECT sku FROM target_skus)
+              ) p
+            ),
+            '[]'::json
+          ) AS products,
+          ${includeInventory
+            ? sql`COALESCE(
+                (
+                  SELECT json_agg(inv) FROM (
+                    SELECT
+                      ${inventory.sku} AS sku,
+                      ${inventory.productName} AS "productName",
+                      ${inventory.warehouseZone} AS "warehouseZone",
+                      ${inventory.sectorCode} AS "sectorCode",
+                      ${inventory.optionName} AS "optionName",
+                      ${inventory.totalStock} AS "totalStock",
+                      ${inventory.reservedStock} AS "reservedStock",
+                      ${inventory.availableStock} AS "availableStock",
+                      ${inventory.defectiveStock} AS "defectiveStock",
+                      ${inventory.updatedAt} AS "updatedAt"
+                    FROM ${inventory}
+                    WHERE ${inventory.userId} = ${workspaceUserId}::uuid
+                      AND ${inventory.sku} IN (SELECT sku FROM target_skus)
+                    ORDER BY ${inventory.updatedAt} DESC
+                  ) inv
+                ),
+                '[]'::json
+              )`
+            : sql`'[]'::json`} AS inventory
+      `)
+
+      return (
+        Array.isArray(raw)
+          ? raw
+          : (raw && typeof raw === 'object' && 'rows' in raw && Array.isArray((raw as { rows: unknown }).rows))
+            ? (raw as { rows: CombinedEvidenceRow[] }).rows
+            : []
+      )[0]
+    }
+
+    let combined: CombinedEvidenceRow | undefined
+    try {
+      combined = await runEvidenceQuery(true)
+    } catch (error) {
+      if (isUndefinedTableError(error, 'inventory')) {
+        combined = await runEvidenceQuery(false)
+      } else {
+        throw error
+      }
+    }
+
+    orderRows = combined?.orders ?? []
+    itemRows = combined?.items ?? []
+    shipmentRows = combined?.shipments ?? []
+    productRows = combined?.products ?? []
+    inventoryRows = combined?.inventory ?? []
+  }
 
   const orderById = new Map(orderRows.map((row) => [row.id, row]))
-  const itemsByOrderId = new Map<string, typeof itemRows>()
+  const itemsByOrderId = new Map<string, EvidenceItemRow[]>()
   for (const item of itemRows) {
     const list = itemsByOrderId.get(item.orderId) ?? []
     list.push(item)
     itemsByOrderId.set(item.orderId, list)
   }
 
-  const shipmentsByOrderId = new Map<string, typeof shipmentRows>()
+  const shipmentsByOrderId = new Map<string, EvidenceShipmentRow[]>()
   for (const ship of shipmentRows) {
     const list = shipmentsByOrderId.get(ship.orderId) ?? []
     if (list.length < 5) {
@@ -198,9 +362,7 @@ export async function loadLatestInquiryEvidenceBatch(
     }
   }
 
-  const allSkus = new Set<string>()
   const skusByInquiryId = new Map<string, Set<string>>()
-
   for (const src of sources) {
     const skuSet = new Set<string>(extractRawSkus(src.rawData))
     if (src.orderId) {
@@ -210,47 +372,7 @@ export async function loadLatestInquiryEvidenceBatch(
       }
     }
     skusByInquiryId.set(src.inquiryId, skuSet)
-    for (const sku of skuSet) allSkus.add(sku)
   }
-
-  const skuList = Array.from(allSkus)
-  const [productRows, inventoryRows] = skuList.length > 0
-    ? await Promise.all([
-        db
-          .select({
-            sku: products.internalSku,
-            name: products.name,
-            description: products.description,
-            status: products.status,
-            purchasingStatus: products.purchasingStatus,
-            purchasingStatusNote: products.purchasingStatusNote,
-            warehouseLocation: products.warehouseLocation,
-            updatedAt: products.updatedAt,
-          })
-          .from(products)
-          .where(and(eq(products.userId, workspaceUserId), inArray(products.internalSku, skuList))),
-        db
-          .select({
-            sku: inventory.sku,
-            productName: inventory.productName,
-            warehouseZone: inventory.warehouseZone,
-            sectorCode: inventory.sectorCode,
-            optionName: inventory.optionName,
-            totalStock: inventory.totalStock,
-            reservedStock: inventory.reservedStock,
-            availableStock: inventory.availableStock,
-            defectiveStock: inventory.defectiveStock,
-            updatedAt: inventory.updatedAt,
-          })
-          .from(inventory)
-          .where(and(eq(inventory.userId, workspaceUserId), inArray(inventory.sku, skuList)))
-          .orderBy(desc(inventory.updatedAt))
-          .catch((error: unknown) => {
-            if (isUndefinedTableError(error, 'inventory')) return []
-            throw error
-          }),
-      ])
-    : [[], []]
 
   const productBySku = new Map(productRows.map((p) => [p.sku, p]))
   const inventoryBySku = new Map<string, LatestInquiryInventoryEvidence[]>()

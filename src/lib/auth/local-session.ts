@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { client } from '@/lib/db'
 import { cache } from 'react'
 import { keepDatabaseAliveUntilIdle } from '@/lib/db/connection-lifecycle'
+import { parseSidebarMenuOrderOrNull } from '@/components/layout/sidebar-menu-order'
 import type { MenuAccess } from './menu-permissions'
 
 export type SessionAuthorization = {
@@ -30,7 +31,15 @@ function mapSessionRow(row: Record<string, unknown>) {
       canDeletePurchases: Boolean(row.canDeletePurchases ?? false),
     },
   }
-  return { id: String(row.id), email: String(row.email), mustChangePassword: false, authorization }
+  return {
+    id: String(row.id),
+    email: String(row.email),
+    mustChangePassword: false,
+    authorization,
+    ...('sidebarMenuOrder' in row
+      ? { sidebarMenuOrder: parseSidebarMenuOrderOrNull(row.sidebarMenuOrder) }
+      : {}),
+  }
 }
 
 export async function createLocalSession(userId: string) {
@@ -66,10 +75,12 @@ export const validateLocalSession = cache(async (token?: string) => {
     SELECT a.user_id::text AS id, a.email, p.email AS "profileEmail", p.role,
       m.allowed_menus AS "allowedMenus", m.can_delete_purchases AS "canDeletePurchases",
       (to_jsonb(m)->>'new_products_read_only')::boolean AS "newProductsReadOnly",
-      to_jsonb(m)->'read_only_menus' AS "readOnlyMenus"
+      to_jsonb(m)->'read_only_menus' AS "readOnlyMenus",
+      sm.menu_order AS "sidebarMenuOrder"
     FROM app_auth_sessions s JOIN app_auth_accounts a ON a.user_id = s.user_id
     JOIN user_profiles p ON p.id = a.user_id
     LEFT JOIN user_menu_permissions m ON m.user_id = p.id
+    LEFT JOIN sidebar_menu_settings sm ON sm.user_id = p.id
     WHERE s.token_hash = ${digest(token)} AND s.expires_at > now()
       AND a.approval_status = 'approved' AND p.deactivated_at IS NULL
   `

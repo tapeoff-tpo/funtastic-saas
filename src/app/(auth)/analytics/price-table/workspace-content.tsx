@@ -1,9 +1,8 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
-import { products } from '@/lib/db/schema'
 import { Search, X } from 'lucide-react'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { formatPriceNumberDate } from '@/lib/analytics/price-number-date'
@@ -101,19 +100,38 @@ export default async function PriceTablePage({
     SHEET_ORDER.indexOf(left.name) - SHEET_ORDER.indexOf(right.name)
   ))
   const codes = [...new Set(data.rows.flatMap((row) => row.productCode ? [row.productCode] : []))]
-  const productCosts = activeView === 'compare' && codes.length ? await db
-    .select({ code: products.internalSku, cost: products.costPrice }).from(products)
-    .where(and(eq(products.userId, workspaceUserId), inArray(products.internalSku, codes))) : []
-  const workflowPrices = activeView === 'compare' && codes.length ? await db.execute<{
-    sku: string; b2b: number | null; b2c: number | null;
-  }>(sql`
-    SELECT DISTINCT ON (sabangnet_code) sabangnet_code AS sku, b2b_price AS b2b, b2c_price AS b2c
-    FROM new_product_workflow_items
-    WHERE user_id = ${workspaceUserId}::uuid AND sabangnet_code IN (${sql.join(codes.map((code) => sql`${code}`), sql`, `)})
-    ORDER BY sabangnet_code, created_at DESC, id DESC
-  `) : []
-  const workflowByCode = new Map(workflowPrices.map((item) => [item.sku, item]))
-  const costsByCode = new Map(productCosts.map(({ code, cost }) => [code, cost]))
+  const costsByCode = new Map<string, string | null>()
+  const workflowByCode = new Map<string, { sku: string; b2b: number | null; b2c: number | null }>()
+  if (activeView === 'compare' && codes.length) {
+    const codeParams = sql.join(codes.map((code) => sql`${code}`), sql`, `)
+    const [combinedRow] = await db.execute<{
+      costs: Array<{ code: string; cost: string | null }>
+      workflows: Array<{ sku: string; b2b: number | null; b2c: number | null }>
+    }>(sql`
+      SELECT
+        COALESCE(
+          (SELECT json_agg(json_build_object('code', internal_sku, 'cost', cost_price))
+           FROM products
+           WHERE user_id = ${workspaceUserId}::uuid AND internal_sku IN (${codeParams})),
+          '[]'::json
+        ) AS costs,
+        COALESCE(
+          (SELECT json_agg(w) FROM (
+            SELECT DISTINCT ON (sabangnet_code) sabangnet_code AS sku, b2b_price AS b2b, b2c_price AS b2c
+            FROM new_product_workflow_items
+            WHERE user_id = ${workspaceUserId}::uuid AND sabangnet_code IN (${codeParams})
+            ORDER BY sabangnet_code, created_at DESC, id DESC
+          ) w),
+          '[]'::json
+        ) AS workflows
+    `)
+    for (const item of combinedRow?.costs ?? []) {
+      costsByCode.set(item.code, item.cost)
+    }
+    for (const item of combinedRow?.workflows ?? []) {
+      workflowByCode.set(item.sku, item)
+    }
+  }
   const gridRows: PriceTableGridRow[] = data.rows.map((row) => ({
     id: row.id,
     rowNumber: row.rowNumber,

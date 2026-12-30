@@ -115,6 +115,31 @@ describe('request menu authorization', () => {
     const readOnlySessionRes = await proxy(request(path, 'POST'))
     expect(readOnlySessionRes.status).toBe(403)
   })
+  it('exempts /api/bot/health from login redirect for unauthenticated and bot-token callers while enforcing /dashboard permission for session cookies', async () => {
+    const path = '/api/bot/health'
+    const noCookieRes = await proxy(new NextRequest(`https://app.example${path}`, { method: 'GET' }))
+    expect(noCookieRes.headers.get('x-middleware-next')).toBe('1')
+    expect(noCookieRes.headers.get('location')).toBeNull()
+
+    const botTokenRes = await proxy(
+      new NextRequest(`https://app.example${path}`, {
+        method: 'GET',
+        headers: { authorization: 'Bearer bot-secret' },
+      }),
+    )
+    expect(botTokenRes.headers.get('x-middleware-next')).toBe('1')
+    expect(botTokenRes.headers.get('location')).toBeNull()
+    expect(mocks.user).not.toHaveBeenCalled()
+
+    // Session without /dashboard permission is blocked with 403
+    const forbiddenSessionRes = await proxy(request(path, 'GET'))
+    expect(forbiddenSessionRes.status).toBe(403)
+
+    // Admin session with /dashboard permission is allowed
+    mocks.access.mockResolvedValueOnce({ superAdmin: true, allowedMenus: null })
+    const allowedSessionRes = await proxy(request(path, 'GET'))
+    expect(allowedSessionRes.headers.get('x-middleware-next')).toBe('1')
+  })
   it('clears any residual proxy snapshot cookie when visiting /login', async () => {
     const req = new NextRequest('https://app.example/login', {
       headers: { cookie: 'funtastic_session=revoked; funtastic_proxy_session=stale.sig' },

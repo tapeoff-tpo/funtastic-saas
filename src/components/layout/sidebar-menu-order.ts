@@ -8,6 +8,26 @@ export interface SidebarMenuOrder {
   items: Record<string, string[]>
 }
 
+export function parseSidebarMenuOrderOrNull(value: unknown): SidebarMenuOrder | null {
+  if (!value || typeof value !== 'object') return null
+  const candidate = value as Partial<SidebarMenuOrder>
+  if (
+    candidate.version !== SIDEBAR_MENU_ORDER_VERSION ||
+    !Array.isArray(candidate.sections) ||
+    candidate.sections.some((section) => typeof section !== 'string') ||
+    !candidate.items ||
+    typeof candidate.items !== 'object' ||
+    Object.values(candidate.items).some((items) => !Array.isArray(items) || items.some((href) => typeof href !== 'string'))
+  ) {
+    return null
+  }
+  return {
+    version: candidate.version,
+    sections: candidate.sections,
+    items: candidate.items,
+  }
+}
+
 export interface OrderableNavItem {
   href: string
 }

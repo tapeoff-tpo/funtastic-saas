@@ -1942,30 +1942,34 @@ export function PurchasePaginationControls({
 }
 
 
-export function PurchaseBulkDeleteButton() {
+export function PurchaseBulkDeleteButton({ allMatchingIds }: { allMatchingIds?: readonly string[] }) {
   const router = useRouter()
   const context = useBulkSelection()
   const [message, setMessage] = useState<string | null>(null)
   const [isPending, startTransition] = useTransition()
-  const selectedCount = context.selectedIds.size
+  const selection = allMatchingIds ? allMatchingIds.filter((id) => context.selectedIds.has(id)) : [...context.selectedIds]
+  const selectedCount = selection.length
 
-  function removeSelected() {
-    const ids = Array.from(context.selectedIds)
-    if (ids.length === 0) return
-    if (!window.confirm(`선택한 ${ids.length.toLocaleString('ko-KR')}건을 삭제할까요?`)) return
+  function removeItems(ids: readonly string[], all: boolean) {
+    if (ids.length === 0 || isPending) return
+    const target = all ? '현재 조회 결과의 모든 페이지에 있는' : '선택한'
+    if (!window.confirm(`${target} ${ids.length.toLocaleString('ko-KR')}건을 삭제할까요?\n삭제한 발주 항목은 복구할 수 없습니다.`)) return
     setMessage(null)
     startTransition(async () => {
       let deletedCount = 0
       const failedMessages: string[] = []
+      const query = allMatchingIds ? '?expectedStatus=purchased' : ''
       for (const id of ids) {
-        const response = await fetch(`/api/purchasing/purchase-requests/${id}`, {
-          method: 'DELETE',
-        })
-        if (response.ok) {
-          deletedCount += 1
-        } else {
-          const body = await response.json().catch(() => ({}))
-          failedMessages.push(typeof body.error === 'string' ? body.error : '삭제하지 못한 항목이 있습니다.')
+        try {
+          const response = await fetch(`/api/purchasing/purchase-requests/${id}${query}`, { method: 'DELETE' })
+          if (response.ok) {
+            deletedCount += 1
+          } else {
+            const body = await response.json().catch(() => ({}))
+            failedMessages.push(typeof body.error === 'string' ? body.error : '삭제하지 못한 항목이 있습니다.')
+          }
+        } catch {
+          failedMessages.push('연결 오류로 삭제 결과를 확인하지 못했습니다.')
         }
       }
       context.clear()
@@ -1981,11 +1985,17 @@ export function PurchaseBulkDeleteButton() {
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Button type="button" size="sm" variant="destructive" onClick={removeSelected} disabled={isPending || selectedCount === 0}>
+      <Button type="button" size="sm" variant="destructive" onClick={() => removeItems(selection, false)} disabled={isPending || selectedCount === 0}>
         {isPending ? <Loader2 className="animate-spin" /> : <Trash2 />}
         선택 삭제 {selectedCount.toLocaleString('ko-KR')}
       </Button>
-      {message ? <span className="text-xs text-muted-foreground">{message}</span> : null}
+      {allMatchingIds && (
+        <Button type="button" size="sm" variant="outline" onClick={() => removeItems(allMatchingIds, true)}
+          disabled={isPending || selectedCount === 0} title="현재 조회 결과의 모든 페이지">
+          전체 삭제 {allMatchingIds.length.toLocaleString('ko-KR')}
+        </Button>
+      )}
+      {message ? <span role="status" className="text-xs text-muted-foreground">{message}</span> : null}
     </div>
   )
 }

@@ -107,7 +107,7 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const supabase = await createClient()
@@ -118,11 +118,16 @@ export async function DELETE(
   }
 
   const { id } = await params
+  const expectedStatus = request.nextUrl.searchParams.get('expectedStatus')
+  if (expectedStatus !== null && expectedStatus !== 'purchased') {
+    return NextResponse.json({ error: '유효하지 않은 발주 상태입니다.' }, { status: 400 })
+  }
   let row: Awaited<ReturnType<typeof deletePurchaseRequestItem>>
   try {
     row = await deletePurchaseRequestItem({
       userId: await getWorkspaceUserId(user.id),
       id,
+      ...(expectedStatus ? { expectedStatus } : {}),
     })
   } catch (error) {
     return NextResponse.json(

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
 
 const mocks = vi.hoisted(() => ({
   getWorkspaceUserId: vi.fn(),
@@ -103,11 +104,14 @@ describe('PATCH /api/purchasing/purchase-requests/[id]', () => {
     const { DELETE } = await import('./route')
 
     const response = await DELETE(
-      patchRequest({}) as never,
+      new NextRequest('http://localhost/api/purchasing/purchase-requests/purchase-item?expectedStatus=purchased', { method: 'DELETE' }),
       { params: Promise.resolve({ id: 'purchase-item' }) },
     )
 
     expect(response.status).toBe(409)
+    expect(mocks.deletePurchaseRequestItem).toHaveBeenCalledWith({
+      userId: 'workspace-user', id: 'purchase-item', expectedStatus: 'purchased',
+    })
     await expect(response.json()).resolves.toEqual({
       error: 'SaaS 중국재고 또는 중국출고와 연결된 발주는 삭제할 수 없습니다.',
     })

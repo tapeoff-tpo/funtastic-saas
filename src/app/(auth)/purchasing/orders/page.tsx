@@ -155,6 +155,8 @@ export async function PurchasingOrdersView({
   const canDelete = canDeletePurchaseRequests(access)
   const canOpenChinaShipments = Boolean(access && canUseMenu(access, '/purchasing/china-shipments'))
   const isMainOrders = basePath === '/purchasing/orders'
+  const useBulkOnlyDelete = isMainOrders && status === 'purchased' && !overdueOnly
+  const showRowDelete = canDelete && !useBulkOnlyDelete
   const arrivalWarehouse = isMainOrders
     ? PURCHASE_ARRIVAL_WAREHOUSES.find((warehouse) => warehouse === stringParam(params.arrivalWarehouse))
     : undefined
@@ -189,6 +191,7 @@ export async function PurchasingOrdersView({
       outboundDates: outboundDates.length > 0 ? outboundDates : undefined,
       exchangeRateKrw: exchangeRateReference.rate,
       arrivalWarehouse,
+      includeMatchingIds: canDelete && useBulkOnlyDelete,
       includeSaasArrival: isMainOrders && ['china_arrived', 'outbound_requested', 'completed'].includes(status),
     })
   const [initialPurchaseRequestResult, dataFreshness, completedOutboundDates] = await Promise.all([
@@ -293,7 +296,7 @@ export async function PurchasingOrdersView({
     ...(showPaymentControls ? [{ id: 'payment', label: paymentColumnLabel }] : []),
     ...(overdueOnly ? [{ id: 'delay', label: '지연 사유' }] : []),
     { id: 'actions', label: '상태 변경' },
-    ...(canDelete ? [{ id: 'delete', label: '삭제' }] : []),
+    ...(showRowDelete ? [{ id: 'delete', label: '삭제' }] : []),
   ]
   const listLabel = isPurchaseReviewList
     ? '발주검토'
@@ -431,7 +434,9 @@ export async function PurchasingOrdersView({
                   mode={status === 'inspecting' ? 'recollect' : 'initial'}
                 />
               ) : null}
-              {canDelete && <PurchaseBulkDeleteButton />}
+              {canDelete && <PurchaseBulkDeleteButton allMatchingIds={useBulkOnlyDelete && 'matchingIds' in purchaseRequestResult
+                ? purchaseRequestResult.matchingIds ?? []
+                : undefined} />}
               {status === 'completed' ? <PurchaseBulkInventoryReflectedButton /> : null}
               {overdueOnly || status === 'purchase_completed' || status === 'inspecting' ? null : <PurchaseBulkStatusButton />}
             </div>
@@ -872,7 +877,7 @@ export async function PurchasingOrdersView({
                   {showPaymentControls ? <th data-purchase-column="payment" className="w-px whitespace-nowrap px-2 py-2 text-center font-medium">{paymentColumnLabel}</th> : null}
                   {overdueOnly ? <th data-purchase-column="delay" className="min-w-[340px] px-3 py-2 font-medium">지연 사유</th> : null}
                   <th data-purchase-column="actions" className="w-px whitespace-nowrap px-2 py-2 text-center font-medium">상태 변경</th>
-                  {canDelete && <th data-purchase-column="delete" className="w-px whitespace-nowrap px-2 py-2 text-center font-medium">삭제</th>}
+                  {showRowDelete && <th data-purchase-column="delete" className="w-px whitespace-nowrap px-2 py-2 text-center font-medium">삭제</th>}
                 </tr>
               </thead>
               <tbody>
@@ -1224,7 +1229,7 @@ export async function PurchasingOrdersView({
                           />
                         ) : '-'}
                       </td>
-                      {canDelete && <td data-purchase-column="delete" className="px-3 py-2 text-center align-middle">
+                      {showRowDelete && <td data-purchase-column="delete" className="px-3 py-2 text-center align-middle">
                         {item.id ? <PurchaseDeleteButton id={item.id} productName={item.productName} /> : '-'}
                       </td>}
                       </tr>

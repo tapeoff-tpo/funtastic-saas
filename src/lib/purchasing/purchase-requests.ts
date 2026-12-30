@@ -1032,6 +1032,7 @@ export async function getPurchaseRequests(input: {
   exchangeRateKrw?: number
   includeSaasArrival?: boolean
   arrivalWarehouse?: PurchaseArrivalWarehouse
+  includeMatchingIds?: boolean
 }) {
   await Promise.all([
     ensurePurchasePaymentTrackingSchema(),
@@ -1224,6 +1225,7 @@ export async function getPurchaseRequests(input: {
       .groupBy(purchaseRequestItems.status),
     db
       .select({
+        id: purchaseRequestItems.id,
         status: purchaseRequestItems.status,
         sku: purchaseRequestItems.sku,
         productName: purchaseRequestItems.productName,
@@ -1285,6 +1287,7 @@ export async function getPurchaseRequests(input: {
         : null,
     })),
     total,
+    matchingIds: input.includeMatchingIds ? [...new Set(costRows.map((row) => row.id))] : undefined,
     costTotals: summarizePurchaseCosts(costRows, input.exchangeRateKrw),
     missingCostItems,
     overduePurchasedCount: overduePurchaseCompletedCount,
@@ -3144,6 +3147,7 @@ export function purchaseRequestOrderBy(sort?: string, order?: string, fallbackEx
 export async function deletePurchaseRequestItem(input: {
   userId: string
   id: string
+  expectedStatus?: PurchaseRequestStatus
 }) {
   const [, , exchangeRateReference] = await Promise.all([
     ensurePurchaseFundLedgerSchema(),
@@ -3152,18 +3156,23 @@ export async function deletePurchaseRequestItem(input: {
   ])
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`ecount-purchasing-sync:${input.userId}`}))`)
+    const [item] = await tx
+      .select({ id: purchaseRequestItems.id, status: purchaseRequestItems.status })
+      .from(purchaseRequestItems)
+      .where(and(eq(purchaseRequestItems.userId, input.userId), eq(purchaseRequestItems.id, input.id)))
+      .limit(1)
+      .for('update')
+
+    if (!item) return null
+    if (input.expectedStatus && item.status !== input.expectedStatus) {
+      throw new Error('발주 상태가 변경되어 삭제 대상에서 제외했습니다.')
+    }
+
     await reconcilePurchaseFundDebitsInTransaction(tx, {
       userId: input.userId,
       fallbackExchangeRateKrw: exchangeRateReference.rate,
       existingEntryMode: 'preserve',
     })
-    const [item] = await tx
-      .select({ id: purchaseRequestItems.id })
-      .from(purchaseRequestItems)
-      .where(and(eq(purchaseRequestItems.userId, input.userId), eq(purchaseRequestItems.id, input.id)))
-      .limit(1)
-
-    if (!item) return null
 
     if (await hasSaasChinaPurchaseLinkInTransaction({
       tx,

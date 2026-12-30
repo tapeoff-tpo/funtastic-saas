@@ -312,7 +312,7 @@ describe('purchase list summary reads', () => {
       { id: 'unknown', inboundWarehouseCode: null, rawData: {} },
     ]
     mocks.warehouses.mockResolvedValueOnce(new Map([['source', '대량창고']]))
-    const results = [candidates, [], [{ total: 2 }], [], []]
+    const results = [candidates, [], [{ total: 2 }], [], [{ id: 'manual' }, { id: 'source' }]]
     const clauses: SQL[] = []
     const offsets: number[] = []
     let queryIndex = 0
@@ -330,12 +330,15 @@ describe('purchase list summary reads', () => {
       return builder
     })
 
-    const result = await getPurchaseRequests({ userId: 'owner', status: 'purchased', arrivalWarehouse: '대량창고', page: 2, pageSize: 1 })
+    const result = await getPurchaseRequests({
+      userId: 'owner', status: 'purchased', arrivalWarehouse: '대량창고', page: 2, pageSize: 1, includeMatchingIds: true,
+    })
     expect(result.total).toBe(2)
+    expect(result.matchingIds).toEqual(['manual', 'source'])
     expect(offsets).toEqual([1])
     expect(mocks.warehouses).toHaveBeenCalledWith('owner', candidates)
     const dialect = new PgDialect()
-    for (const condition of [clauses[1], clauses[2]]) {
+    for (const condition of [clauses[1], clauses[2], clauses[4]]) {
       const query = dialect.sqlToQuery(condition)
       expect(query.params).toContain(JSON.stringify(['manual', 'source']))
       expect(query.sql).toContain('jsonb_array_elements_text')

@@ -8,6 +8,7 @@ import {
   hasUnconfirmedPlaceholder,
   INQUIRY_REPLY_STATES,
   isUndefinedInquiryReplyTableError,
+  UNCONFIRMED_PLACEHOLDER_APPROVE_ERROR,
   type InquiryAuthorType,
   type InquiryCompletionSource,
   type InquiryReplyState,
@@ -492,7 +493,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   if (action === 'approve' && hasUnconfirmedPlaceholder(text)) {
     return NextResponse.json(
-      { error: '확인 필요 항목을 작성한 뒤 승인해주세요.' },
+      { error: UNCONFIRMED_PLACEHOLDER_APPROVE_ERROR },
       { status: 400 },
     )
   }

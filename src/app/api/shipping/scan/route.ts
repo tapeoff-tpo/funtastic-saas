@@ -1,51 +1,75 @@
 /**
- * POST /api/shipping/scan
+ * GET / POST /api/shipping/scan
  *
- * 바코드 스캔 처리.
- * 운송장번호로 shipments 조회 → 정상/중복/비정상 판정.
+ * 바코드 스캔 캐시 조회 및 스캔 처리 (KST Asia/Seoul 기준).
+ * 운송장번호로 shipments 조회 → 정상/중복(기출고 포함)/비정상 판정.
  *
- * 정상: shippedAt 기록, uploadStatus = 'pending' (마켓 전송 대기)
- * 중복: 오늘 이미 스캔된 운송장
- * 비정상: 시스템에 없는 운송장번호
+ * - 기출고(orders.status IN shipped/delivering/delivered) 또는 전송완료(upload_status IN uploaded/confirmed):
+ *   DB 상태를 절대 다운그레이드하지 않고 duplicate + alreadyShipped=true 반환.
+ * - 정상: shippedAt 기록, uploadStatus = 'pending', orders.status preparing -> ready 승격.
+ * - 중복: 오늘(KST) 이미 스캔된 운송장.
+ * - 비정상: 시스템에 없거나 보류/취소/물류메세지 주문.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/auth/server'
 import { db } from '@/lib/db'
 import { shipments, orders, orderItems, scanLogs } from '@/lib/db/schema'
-import { eq, and, gte, count, isNull, or, inArray, sql } from 'drizzle-orm'
-import { startOfDay } from 'date-fns'
+import { eq, and, gte, count, or, inArray, notInArray, sql } from 'drizzle-orm'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
+import { getKstStartOfDay } from '@/lib/shipping/kst-date'
 import { normalizeTrackingNumber } from '@/lib/shipping/tracking-number'
+
+const SHIPPED_ORDER_STATUSES = new Set(['shipped', 'delivering', 'delivered'])
+const UPLOADED_SHIPMENT_STATUSES = new Set(['uploaded', 'confirmed'])
 
 export async function GET() {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const workspaceUserId = await getWorkspaceUserId(user.id)
-  const todayStart = startOfDay(new Date())
+  const todayStart = getKstStartOfDay()
 
-  const [rows, todayCountRows] = await Promise.all([
+  const [rows, todayCountRows, readyPendingRows] = await Promise.all([
     db
       .select({
         trackingNumber: shipments.trackingNumber,
         carrierName: shipments.carrierName,
         shippedAt: shipments.shippedAt,
+        uploadStatus: shipments.uploadStatus,
+        orderStatus: orders.status,
         recipientName: orders.recipientName,
         marketplaceId: orders.marketplaceId,
         marketplaceOrderId: orders.marketplaceOrderId,
       })
       .from(shipments)
-      .leftJoin(orders, eq(orders.id, shipments.orderId))
-      .where(and(
-        eq(shipments.userId, workspaceUserId),
-        or(isNull(shipments.shippedAt), gte(shipments.shippedAt, todayStart)),
-      )),
+      .innerJoin(orders, eq(orders.id, shipments.orderId))
+      .where(
+        and(
+          eq(shipments.userId, workspaceUserId),
+          eq(orders.isHeld, false),
+          inArray(orders.status, ['preparing', 'ready']),
+        ),
+      ),
     db
       .select({ value: count() })
       .from(shipments)
       .where(and(eq(shipments.userId, workspaceUserId), gte(shipments.shippedAt, todayStart))),
+    db
+      .select({ value: count() })
+      .from(shipments)
+      .innerJoin(orders, eq(orders.id, shipments.orderId))
+      .where(
+        and(
+          eq(shipments.userId, workspaceUserId),
+          eq(orders.isHeld, false),
+          eq(orders.status, 'ready'),
+          eq(shipments.uploadStatus, 'pending'),
+        ),
+      ),
   ])
 
   return NextResponse.json({
@@ -53,19 +77,26 @@ export async function GET() {
       trackingNumber: row.trackingNumber,
       carrierName: row.carrierName,
       shippedToday: Boolean(row.shippedAt && new Date(row.shippedAt) >= todayStart),
-      order: row.recipientName ? {
-        recipientName: row.recipientName,
-        marketplaceId: row.marketplaceId ?? '',
-        marketplaceOrderId: row.marketplaceOrderId ?? '',
-      } : null,
+      orderStatus: row.orderStatus,
+      uploadStatus: row.uploadStatus,
+      order: row.recipientName
+        ? {
+            recipientName: row.recipientName,
+            marketplaceId: row.marketplaceId ?? '',
+            marketplaceOrderId: row.marketplaceOrderId ?? '',
+          }
+        : null,
     })),
     todayCount: Number(todayCountRows[0]?.value ?? 0),
+    readyPendingCount: Number(readyPendingRows[0]?.value ?? 0),
   })
 }
 
 export async function POST(req: NextRequest) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   let body: { trackingNumber: string; includeTodayCount?: boolean }
@@ -82,9 +113,6 @@ export async function POST(req: NextRequest) {
   }
   const workspaceUserId = await getWorkspaceUserId(user.id)
 
-  // Look up all shipments for this tracking number. 등록된 송장번호는
-  // 여러 주문에 연결되어 있어도 함께 출고 처리한다. 취소/미발송/물류메세지
-  // 같은 명시적 보류 신호만 비정상으로 막는다.
   const shipmentSelect = {
     id: shipments.id,
     orderId: shipments.orderId,
@@ -102,48 +130,41 @@ export async function POST(req: NextRequest) {
   }
 
   const exactTrackingShipments = await db
-    .select({
-      id: shipments.id,
-      orderId: shipments.orderId,
-      trackingNumber: shipments.trackingNumber,
-      carrierId: shipments.carrierId,
-      carrierName: shipments.carrierName,
-      shippedAt: shipments.shippedAt,
-      uploadStatus: shipments.uploadStatus,
-      orderStatus: orders.status,
-      isHeld: orders.isHeld,
-      logisticsMessage: orders.logisticsMessage,
-      marketplaceStatus: orders.marketplaceStatus,
-      marketplaceId: orders.marketplaceId,
-      marketplaceOrderId: orders.marketplaceOrderId,
-    })
+    .select(shipmentSelect)
     .from(shipments)
     .innerJoin(orders, eq(orders.id, shipments.orderId))
-    .where(and(
-      eq(shipments.userId, workspaceUserId),
-      eq(shipments.normalizedTrackingNumber, scanValue),
-    ))
-
-  const matchingShipments = exactTrackingShipments.length > 0
-    ? exactTrackingShipments
-    : await db
-      .select(shipmentSelect)
-      .from(shipments)
-      .innerJoin(orders, eq(orders.id, shipments.orderId))
-      .where(and(
+    .where(
+      and(
         eq(shipments.userId, workspaceUserId),
-        or(
-          eq(sql<string>`upper(regexp_replace(${shipments.trackingNumber}, '[^0-9A-Za-z]', '', 'g'))`, scanValue),
-          eq(orders.marketplaceOrderId, rawScanValue),
-          eq(orders.marketplaceOrderId, scanValue),
-          eq(orders.internalNo, rawScanValue),
-          eq(orders.internalNo, scanValue),
-        ),
-      ))
+        eq(shipments.normalizedTrackingNumber, scanValue),
+      ),
+    )
+
+  const matchingShipments =
+    exactTrackingShipments.length > 0
+      ? exactTrackingShipments
+      : await db
+          .select(shipmentSelect)
+          .from(shipments)
+          .innerJoin(orders, eq(orders.id, shipments.orderId))
+          .where(
+            and(
+              eq(shipments.userId, workspaceUserId),
+              or(
+                eq(
+                  sql<string>`upper(regexp_replace(${shipments.trackingNumber}, '[^0-9A-Za-z]', '', 'g'))`,
+                  scanValue,
+                ),
+                eq(orders.marketplaceOrderId, rawScanValue),
+                eq(orders.marketplaceOrderId, scanValue),
+                eq(orders.internalNo, rawScanValue),
+                eq(orders.internalNo, scanValue),
+              ),
+            ),
+          )
 
   // 비정상: 시스템에 없는 운송장
   if (matchingShipments.length === 0) {
-    // 비정상 스캔도 이력으로 남김 (shipment_id/order_id = null)
     await db.insert(scanLogs).values({
       userId: workspaceUserId,
       shipmentId: null,
@@ -158,10 +179,15 @@ export async function POST(req: NextRequest) {
     })
   }
 
-  const matchedTrackingNumber = normalizeTrackingNumber(matchingShipments[0]?.trackingNumber ?? scanValue)
+  const matchedTrackingNumber = normalizeTrackingNumber(
+    matchingShipments[0]?.trackingNumber ?? scanValue,
+  )
   const groupedShipments = matchingShipments
-  const invalidGroup = groupedShipments.filter((shipment) =>
-    shipment.isHeld || shipment.orderStatus === 'cancelled' || Boolean(shipment.logisticsMessage?.trim()),
+  const invalidGroup = groupedShipments.filter(
+    (shipment) =>
+      shipment.isHeld
+      || shipment.orderStatus === 'cancelled'
+      || Boolean(shipment.logisticsMessage?.trim()),
   )
   if (invalidGroup.length > 0) {
     await db.insert(scanLogs).values(
@@ -180,15 +206,24 @@ export async function POST(req: NextRequest) {
     })
   }
 
-  // 중복: 오늘 이미 스캔됨
-  const todayStart = startOfDay(new Date())
-  const pendingShipments = groupedShipments.filter((shipment) => !shipment.shippedAt || new Date(shipment.shippedAt) < todayStart)
-  if (pendingShipments.length === 0) {
-    const shipment = groupedShipments[0]
-    // Fetch order info for display
+  // 안전 가드 1: 이미 출고완료(shipped/delivering/delivered) 또는 송장 전송 완료(uploaded/confirmed) 주문 재스캔 차단
+  // 절대 upload_status를 'pending'으로 다운그레이드하지 않습니다.
+  const alreadyShippedOrUploaded = groupedShipments.filter(
+    (shipment) =>
+      SHIPPED_ORDER_STATUSES.has(shipment.orderStatus)
+      || UPLOADED_SHIPMENT_STATUSES.has(shipment.uploadStatus),
+  )
+  if (alreadyShippedOrUploaded.length > 0) {
+    const shipment = alreadyShippedOrUploaded[0]
     const [order] = await db
-      .select({ recipientName: orders.recipientName, marketplaceId: orders.marketplaceId })
-      .from(orders).where(eq(orders.id, shipment.orderId)).limit(1)
+      .select({
+        recipientName: orders.recipientName,
+        marketplaceId: orders.marketplaceId,
+        marketplaceOrderId: orders.marketplaceOrderId,
+      })
+      .from(orders)
+      .where(eq(orders.id, shipment.orderId))
+      .limit(1)
 
     await db.insert(scanLogs).values({
       userId: workspaceUserId,
@@ -200,14 +235,48 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       status: 'duplicate',
+      alreadyShipped: true,
+      message: '이미 출고(송장 전송) 완료된 주문입니다',
+      tts: '이미 출고 완료된 주문입니다',
+      order: order ?? null,
+    })
+  }
+
+  // 안전 가드 2: KST(Asia/Seoul) 00:00 기준 오늘 이미 스캔된 송장 중복 판정
+  const todayStart = getKstStartOfDay()
+  const pendingShipments = groupedShipments.filter(
+    (shipment) => !shipment.shippedAt || new Date(shipment.shippedAt) < todayStart,
+  )
+  if (pendingShipments.length === 0) {
+    const shipment = groupedShipments[0]
+    const [order] = await db
+      .select({
+        recipientName: orders.recipientName,
+        marketplaceId: orders.marketplaceId,
+        marketplaceOrderId: orders.marketplaceOrderId,
+      })
+      .from(orders)
+      .where(eq(orders.id, shipment.orderId))
+      .limit(1)
+
+    await db.insert(scanLogs).values({
+      userId: workspaceUserId,
+      shipmentId: shipment.id,
+      orderId: shipment.orderId,
+      trackingNumber: matchedTrackingNumber,
+      status: 'duplicate',
+    })
+
+    return NextResponse.json({
+      status: 'duplicate',
+      alreadyShipped: false,
       message: '중복입니다',
       tts: '중복입니다',
       order: order ?? null,
     })
   }
 
-  // 정상: 출고 처리 + 주문 상태를 출고준비(ready)로 전환
-  // 출고대기(preparing) 상태일 때만 ready로 승격 (이미 ready 이상이면 변경 없음)
+  // 정상: 출고 스캔 기록 + 주문 상태를 출고준비(ready)로 전환
   const now = new Date()
   const pendingShipmentIds = pendingShipments.map((shipment) => shipment.id)
   const pendingOrderIds = pendingShipments.map((shipment) => shipment.orderId)
@@ -220,7 +289,12 @@ export async function POST(req: NextRequest) {
         uploadStatus: 'pending',
         updatedAt: now,
       })
-      .where(inArray(shipments.id, pendingShipmentIds))
+      .where(
+        and(
+          inArray(shipments.id, pendingShipmentIds),
+          notInArray(shipments.uploadStatus, ['uploaded', 'confirmed']),
+        ),
+      )
 
     if (pendingOrderIds.length > 0) {
       await tx
@@ -242,7 +316,6 @@ export async function POST(req: NextRequest) {
 
   const primaryShipment = pendingShipments[0]
 
-  // Fetch order + item info for display
   const [order] = await db
     .select({
       id: orders.id,
@@ -251,25 +324,26 @@ export async function POST(req: NextRequest) {
       marketplaceId: orders.marketplaceId,
       marketplaceOrderId: orders.marketplaceOrderId,
     })
-    .from(orders).where(eq(orders.id, primaryShipment.orderId)).limit(1)
+    .from(orders)
+    .where(eq(orders.id, primaryShipment.orderId))
+    .limit(1)
 
   const items = order
-    ? await db.select({ productName: orderItems.productName, quantity: orderItems.quantity })
-        .from(orderItems).where(eq(orderItems.orderId, order.id))
+    ? await db
+        .select({ productName: orderItems.productName, quantity: orderItems.quantity })
+        .from(orderItems)
+        .where(eq(orderItems.orderId, order.id))
     : []
 
-  // Today's scan count (after this scan)
-  const todayCount = body.includeTodayCount === false
-    ? null
-    : await db
-      .select({ value: count() })
-      .from(shipments)
-      .where(
-        and(
-          eq(shipments.userId, workspaceUserId),
-          gte(shipments.shippedAt, todayStart),
-        ),
-      )
+  const todayCount =
+    body.includeTodayCount === false
+      ? null
+      : await db
+          .select({ value: count() })
+          .from(shipments)
+          .where(
+            and(eq(shipments.userId, workspaceUserId), gte(shipments.shippedAt, todayStart)),
+          )
 
   return NextResponse.json({
     status: 'ok',

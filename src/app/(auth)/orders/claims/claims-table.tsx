@@ -1,8 +1,19 @@
 'use client'
 
 import { useState, useTransition } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ClaimWorkflowEditor } from '@/components/cs/claim-workflow-editor'
+import {
+  CsOrderDetailModal,
+  type CsOrderDetailFallback,
+} from '@/components/cs/cs-order-detail-modal'
+import {
+  CLAIM_INSPECTION_FAULT_LABELS,
+  CLAIM_INSPECTION_INVENTORY_ACTION_LABELS,
+  CLAIM_INSPECTION_VERDICT_LABELS,
+  INSPECTION_REQUIRED_MESSAGE,
+} from '@/lib/cs/claim-inspection'
 import { updateClaimStatus, updateClaimMemo } from '@/lib/orders/claims-actions'
 import {
   CLAIM_MAIN_STATUS_STEPS,
@@ -71,20 +82,43 @@ function ClaimImageThumbnail({ url, index }: { url: string; index: number }) {
   )
 }
 
-function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
+function ClaimRow({
+  claim,
+  onOpenOrderDetail,
+}: {
+  claim: ClaimWithOrder
+  onOpenOrderDetail: (target: { orderId: string | null; fallback: CsOrderDetailFallback }) => void
+}) {
   const initialProcessingMemo = claim.processingMemo ?? ''
   const [memo, setMemo] = useState(initialProcessingMemo)
   const [memoStatus, setMemoStatus] = useState<'idle' | 'saved' | 'error'>('idle')
+  const [statusError, setStatusError] = useState<string | null>(null)
   const [isPending, startTransition] = useTransition()
   const router = useRouter()
   const isCancelClaim = claim.claimType === 'cancel'
   const transitions = getClaimRowTransitions(claim.claimStatus)
   const originalReason = claim.originalReason ?? claim.reason ?? null
   const images = claim.images ?? []
+  const inspection = claim.inspection ?? null
+  const isInspectionDone = inspection?.status === 'done'
+  const requiresInspection = claim.claimType === 'return' || claim.claimType === 'exchange'
+  const isCompleteBlocked = requiresInspection && !isInspectionDone
+  const csInspectHref = `/cs?search=${encodeURIComponent(
+    claim.marketplaceOrderId ?? claim.marketplaceClaimId,
+  )}`
 
   function handleStatusUpdate(status: ClaimStatus) {
+    if (status === 'completed' && isCompleteBlocked) {
+      setStatusError(INSPECTION_REQUIRED_MESSAGE)
+      return
+    }
+    setStatusError(null)
     startTransition(async () => {
-      await updateClaimStatus(claim.id, status)
+      const res = await updateClaimStatus(claim.id, status)
+      if (!res.success) {
+        setStatusError(res.error ?? '상태 변경에 실패했습니다.')
+        return
+      }
       router.refresh()
     })
   }
@@ -116,7 +150,33 @@ function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
 
       {/* 주문번호 */}
       <td className="px-3 py-3 text-sm font-mono text-gray-600 max-w-[170px] break-all">
-        <div>{claim.marketplaceOrderId ?? '-'}</div>
+        {claim.marketplaceOrderId || claim.orderId ? (
+          <button
+            type="button"
+            onClick={() =>
+              onOpenOrderDetail({
+                orderId: claim.orderId,
+                fallback: {
+                  marketplaceName: claim.marketplaceName,
+                  marketplaceOrderId: claim.marketplaceOrderId,
+                  marketplaceReferenceId: claim.marketplaceClaimId,
+                  productName: claim.productName,
+                  optionName: claim.optionName,
+                  buyerName: claim.buyerName,
+                  recipientName: claim.recipientName,
+                  requestedAt: new Date(claim.requestedAt).toISOString(),
+                  description: originalReason,
+                  processingMemo: claim.processingMemo,
+                },
+              })
+            }
+            className="text-left font-mono text-blue-700 underline-offset-2 hover:underline"
+          >
+            {claim.marketplaceOrderId ?? '주문상세'}
+          </button>
+        ) : (
+          <div>-</div>
+        )}
         {!claim.orderId && (
           <span className="mt-1 inline-flex rounded bg-slate-100 px-1.5 py-0.5 font-sans text-[10px] font-medium text-slate-600">
             원주문 미연동
@@ -205,6 +265,60 @@ function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
             </div>
           )}
 
+          {!isCancelClaim && (
+            <div className="rounded border border-blue-100 bg-blue-50/50 px-2.5 py-1.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <span className="text-[10px] font-semibold text-blue-900">물류 상품검수</span>
+                {isInspectionDone && inspection ? (
+                  <span className="inline-flex rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                    검수 완료 · {CLAIM_INSPECTION_VERDICT_LABELS[inspection.verdict]} ({CLAIM_INSPECTION_FAULT_LABELS[inspection.faultParty]})
+                  </span>
+                ) : (
+                  <span className="inline-flex rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                    검수 대기
+                  </span>
+                )}
+              </div>
+              {isInspectionDone && inspection ? (
+                <div className="mt-1 space-y-1">
+                  {inspection.memo && (
+                    <p className="whitespace-pre-wrap break-words text-[11px] text-gray-800">
+                      {inspection.memo}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-gray-600">
+                    <span>
+                      재고: {CLAIM_INSPECTION_INVENTORY_ACTION_LABELS[inspection.inventoryAction]}
+                    </span>
+                    {inspection.inventoryReflectedAt && (
+                      <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-medium text-emerald-800">
+                        재고 반영 완료(중복 방지됨)
+                      </span>
+                    )}
+                  </div>
+                  {inspection.photos.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {inspection.photos.map((url, idx) => (
+                        <ClaimImageThumbnail
+                          key={`${claim.id}-insp-img-${idx}`}
+                          url={url}
+                          index={idx}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-gray-600">
+                  <span>검수 저장 후 완료 처리 가능</span>
+                  <Link href={csInspectHref} className="font-medium text-blue-700 hover:underline">
+                    검수 입력 →
+                  </Link>
+                </div>
+              )}
+            </div>
+          )}
+
           <div>
             <div className="mb-0.5 flex items-center justify-between text-[10px] font-semibold text-gray-500">
               <span>처리 메모</span>
@@ -238,28 +352,45 @@ function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
           <div className="flex flex-col gap-1">
             {transitions.mainSteps.map((nextStatus) => {
               const isPrimaryNext = nextStatus === transitions.primaryNext
+              const isBlocked = nextStatus === 'completed' && isCompleteBlocked
               const buttonTone =
-                nextStatus === 'requested'
-                  ? 'bg-amber-50 text-amber-800 hover:bg-amber-100'
-                  : nextStatus === 'processing'
-                    ? isPrimaryNext
-                      ? 'bg-blue-600 text-white hover:bg-blue-700'
-                      : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
-                    : isPrimaryNext
-                      ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                      : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                isBlocked
+                  ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
+                  : nextStatus === 'requested'
+                    ? 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+                    : nextStatus === 'processing'
+                      ? isPrimaryNext
+                        ? 'bg-blue-600 text-white hover:bg-blue-700'
+                        : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+                      : isPrimaryNext
+                        ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                        : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
               return (
                 <button
                   key={nextStatus}
                   type="button"
                   onClick={() => handleStatusUpdate(nextStatus)}
-                  disabled={isPending}
+                  disabled={isPending || isBlocked}
+                  title={isBlocked ? INSPECTION_REQUIRED_MESSAGE : undefined}
                   className={`whitespace-nowrap rounded px-2 py-1 text-xs font-medium disabled:opacity-50 ${buttonTone}`}
                 >
                   {CLAIM_STATUS_LABELS[nextStatus]}
                 </button>
               )
             })}
+            {isCompleteBlocked && claim.claimStatus !== 'completed' && (
+              <Link
+                href={csInspectHref}
+                className="text-center text-[10px] font-medium text-amber-700 hover:underline"
+              >
+                검수 후 완료 가능
+              </Link>
+            )}
+            {statusError && (
+              <p role="alert" className="max-w-28 text-[10px] leading-tight text-rose-600">
+                {statusError}
+              </p>
+            )}
             <div className="mt-1 flex flex-col gap-1 border-t border-gray-100 pt-1">
               {transitions.exceptionSteps.map((exStatus) => (
                 <button
@@ -286,6 +417,10 @@ function ClaimRow({ claim }: { claim: ClaimWithOrder }) {
 
 export function ClaimsTable({ claims, total, page, pageSize }: ClaimsTableProps) {
   const router = useRouter()
+  const [orderModalTarget, setOrderModalTarget] = useState<{
+    orderId: string | null
+    fallback: CsOrderDetailFallback
+  } | null>(null)
   const totalPages = Math.ceil(total / pageSize)
 
   if (claims.length === 0) {
@@ -316,7 +451,11 @@ export function ClaimsTable({ claims, total, page, pageSize }: ClaimsTableProps)
           </thead>
           <tbody className="divide-y divide-gray-100 bg-white">
             {claims.map((claim) => (
-              <ClaimRow key={claim.id} claim={claim} />
+              <ClaimRow
+                key={claim.id}
+                claim={claim}
+                onOpenOrderDetail={(target) => setOrderModalTarget(target)}
+              />
             ))}
           </tbody>
         </table>
@@ -360,6 +499,12 @@ export function ClaimsTable({ claims, total, page, pageSize }: ClaimsTableProps)
           </div>
         </div>
       )}
+      <CsOrderDetailModal
+        open={Boolean(orderModalTarget)}
+        onClose={() => setOrderModalTarget(null)}
+        orderId={orderModalTarget?.orderId ?? null}
+        fallback={orderModalTarget?.fallback ?? null}
+      />
     </div>
   )
 }

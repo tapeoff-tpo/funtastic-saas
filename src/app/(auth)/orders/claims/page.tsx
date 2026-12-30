@@ -87,11 +87,28 @@ export default async function ClaimsPage({
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-bold">클레임 관리</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          조회 {total.toLocaleString('ko-KR')}건 (전체 {statusCounts.total.toLocaleString('ko-KR')}건)
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold">클레임 관리</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            조회 {total.toLocaleString('ko-KR')}건 (전체 {statusCounts.total.toLocaleString('ko-KR')}건)
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <Link
+            href="/cs"
+            className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 font-medium text-blue-800 hover:bg-blue-100"
+          >
+            상품검수/CS에서 실물 검수하기
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+          <Link
+            href="/cs/inquiries"
+            className="inline-flex items-center gap-1 rounded-md border bg-white px-3 py-1.5 font-medium text-gray-700 hover:bg-gray-50"
+          >
+            일반 문의
+          </Link>
+        </div>
       </div>
 
       {/* Claim type tabs */}

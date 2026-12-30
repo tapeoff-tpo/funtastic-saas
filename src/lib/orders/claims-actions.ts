@@ -15,19 +15,27 @@ import { eq, and, sql } from 'drizzle-orm'
 import { createClient } from '@/lib/auth/server'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { MAX_CLAIM_MEMO_LENGTH } from './claim-attachments'
+import {
+  INSPECTION_REQUIRED_CODE,
+  INSPECTION_REQUIRED_MESSAGE,
+  isClaimInspectionDone,
+  requiresInspectionForCompletion,
+} from '@/lib/cs/claim-inspection'
 import type { ClaimStatus } from './types'
 
-type ActionResult = { success: boolean; error?: string }
+type ActionResult = { success: boolean; error?: string; code?: string }
 
 /**
  * Update the processing status of a claim.
  * Verifies claim belongs to the authenticated user before updating.
+ * Return/exchange claims require a completed logistics inspection (`_inspection.status === 'done'`)
+ * before transitioning to `completed`.
  */
 export async function updateClaimStatus(
   claimId: string,
   status: ClaimStatus,
 ): Promise<ActionResult> {
-  await assertMenuEdit('/orders/claims')
+  await assertMenuEdit('/orders/claims', '/cs')
   const supabase = await createClient()
   const {
     data: { user },
@@ -38,6 +46,33 @@ export async function updateClaimStatus(
   }
 
   const workspaceUserId = await getWorkspaceUserId(user.id)
+
+  if (status === 'completed') {
+    const [existing] = await db
+      .select({
+        id: claims.id,
+        claimType: claims.claimType,
+        rawData: claims.rawData,
+      })
+      .from(claims)
+      .where(and(eq(claims.id, claimId), eq(claims.userId, workspaceUserId)))
+      .limit(1)
+
+    if (!existing) {
+      return { success: false, error: 'Claim not found or access denied' }
+    }
+
+    if (
+      requiresInspectionForCompletion(existing.claimType, status)
+      && !isClaimInspectionDone(existing.rawData)
+    ) {
+      return {
+        success: false,
+        code: INSPECTION_REQUIRED_CODE,
+        error: INSPECTION_REQUIRED_MESSAGE,
+      }
+    }
+  }
 
   // 사스 클레임 상태 변경은 주문 취소나 외부 몰 처리를 수행하지 않습니다.
 

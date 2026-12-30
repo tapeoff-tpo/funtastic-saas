@@ -4,12 +4,20 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { revalidatePath, revalidateTag } from 'next/cache'
 import { and, eq, isNotNull, or, sql } from 'drizzle-orm'
 import { createClient } from '@/lib/auth/server'
 import { db } from '@/lib/db'
 import { claims, inventory, orders } from '@/lib/db/schema'
 import { completeReturnClaim, getReturnableItemsForClaim } from '@/lib/inventory/actions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
+import {
+  INSPECTION_REQUIRED_CODE,
+  INSPECTION_REQUIRED_MESSAGE,
+  extractClaimInspectionFromRawData,
+  isClaimInspectionDone,
+  requiresInspectionForCompletion,
+} from '@/lib/cs/claim-inspection'
 
 const VALID_STATUSES = ['requested', 'processing', 'completed', 'rejected', 'withdrawn'] as const
 type ClaimStatus = (typeof VALID_STATUSES)[number]
@@ -45,21 +53,38 @@ export async function GET(
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const workspaceUserId = await getWorkspaceUserId(user.id)
 
-  const items = await getReturnableItemsForClaim(workspaceUserId, id)
-  const warehouseRows = await db
-    .selectDistinct({ warehouseZone: inventory.warehouseZone })
-    .from(inventory)
-    .where(and(
-      eq(inventory.userId, workspaceUserId),
-      isNotNull(inventory.warehouseZone),
-      sql`TRIM(${inventory.warehouseZone}) <> ''`,
-    ))
-    .orderBy(inventory.warehouseZone)
+  const [items, warehouseRows, [claimRow]] = await Promise.all([
+    getReturnableItemsForClaim(workspaceUserId, id),
+    db
+      .selectDistinct({ warehouseZone: inventory.warehouseZone })
+      .from(inventory)
+      .where(and(
+        eq(inventory.userId, workspaceUserId),
+        isNotNull(inventory.warehouseZone),
+        sql`TRIM(${inventory.warehouseZone}) <> ''`,
+      ))
+      .orderBy(inventory.warehouseZone),
+    db
+      .select({
+        id: claims.id,
+        orderId: claims.orderId,
+        claimType: claims.claimType,
+        claimStatus: claims.claimStatus,
+        rawData: claims.rawData,
+      })
+      .from(claims)
+      .where(and(eq(claims.id, id), eq(claims.userId, workspaceUserId)))
+      .limit(1),
+  ])
   const warehouseZones = warehouseRows
     .map((row) => row.warehouseZone)
     .filter((zone): zone is string => Boolean(zone))
 
-  return NextResponse.json({ items, warehouseZones })
+  return NextResponse.json({
+    items,
+    warehouseZones,
+    inspection: claimRow ? extractClaimInspectionFromRawData(claimRow.rawData) : null,
+  })
 }
 
 export async function PATCH(
@@ -131,6 +156,32 @@ export async function PATCH(
   }
 
   // 사스 클레임 상태 변경은 주문 취소나 외부 몰 처리를 수행하지 않습니다.
+  // 교환/반품 클레임은 물류 실물 검수 완료(_inspection.status === 'done') 전에는 완료 전환을 차단합니다.
+  if (body.claimStatus === 'completed') {
+    const [existing] = await db
+      .select({
+        id: claims.id,
+        claimType: claims.claimType,
+        rawData: claims.rawData,
+      })
+      .from(claims)
+      .where(and(eq(claims.id, id), eq(claims.userId, workspaceUserId)))
+      .limit(1)
+
+    if (!existing) {
+      return NextResponse.json({ error: '클레임을 찾을 수 없습니다.' }, { status: 404 })
+    }
+
+    if (
+      requiresInspectionForCompletion(existing.claimType, body.claimStatus)
+      && !isClaimInspectionDone(existing.rawData)
+    ) {
+      return NextResponse.json(
+        { error: INSPECTION_REQUIRED_MESSAGE, code: INSPECTION_REQUIRED_CODE },
+        { status: 409 },
+      )
+    }
+  }
 
   if (body.claimStatus === 'completed' && body.returnCompletion) {
     const quantities = body.returnCompletion.quantities
@@ -140,8 +191,15 @@ export async function PATCH(
 
     const result = await completeReturnClaim(workspaceUserId, id, quantities)
     if (!result.success) {
-      return NextResponse.json({ error: result.error ?? '반품완료 처리 실패' }, { status: 400 })
+      const statusCode = result.code === INSPECTION_REQUIRED_CODE ? 409 : 400
+      return NextResponse.json(
+        { error: result.error ?? '반품완료 처리 실패', ...(result.code ? { code: result.code } : {}) },
+        { status: statusCode },
+      )
     }
+    revalidatePath('/cs')
+    revalidatePath('/orders/claims')
+    revalidateTag('orders', 'max')
     return NextResponse.json({ success: true, claim: { id, claimStatus: 'completed' } })
   }
 
@@ -161,6 +219,10 @@ export async function PATCH(
       .set({ marketplaceStatus: null, updatedAt: new Date() })
       .where(and(eq(orders.id, updated[0].orderId), eq(orders.userId, workspaceUserId)))
   }
+
+  revalidatePath('/cs')
+  revalidatePath('/orders/claims')
+  revalidateTag('orders', 'max')
 
   return NextResponse.json({ success: true, claim: updated[0] })
 }

@@ -3,6 +3,14 @@ import { db } from '@/lib/db'
 import { claims, inquiries, marketplaceConnections, orderItems, orders } from '@/lib/db/schema'
 import { MARKETPLACE_DISPLAY_NAMES } from '@/lib/marketplace/collect-options'
 import type { ClaimStatus, ClaimType } from '@/lib/orders/types'
+import {
+  extractClaimImagesFromRawData,
+  extractClaimProcessingMemoFromRawData,
+} from '@/lib/orders/claim-attachments'
+import {
+  extractClaimInspectionFromRawData,
+  type ClaimInspectionRecord,
+} from './claim-inspection'
 import { loadLatestInquiryEvidence, type LatestInquiryEvidence } from './inquiry-evidence'
 
 type CountRow<T extends string> = {
@@ -80,6 +88,10 @@ export interface CsTicket {
   draftAuthorType?: 'manual' | 'bot' | 'external' | null
   channelName?: string | null
   sourceUrl?: string | null
+  optionName?: string | null
+  processingMemo?: string | null
+  images?: string[]
+  inspection?: ClaimInspectionRecord | null
 }
 
 export interface CsTicketStats {
@@ -288,6 +300,8 @@ type UnifiedTicketDbRow = {
   needs_logistics: boolean
   needs_marketplace_reply: boolean
   is_open: boolean
+  option_name: string | null
+  raw_data: Record<string, unknown> | null
 }
 
 type StatsDbRow = {
@@ -323,7 +337,12 @@ function buildUnifiedTicketsCte(userId: string, sourceFilter?: CsTicketSource | 
       ${claims.orderId}::text AS order_id,
       ${orders.internalNo} AS internal_no,
       COALESCE(${orders.marketplaceOrderId}, ${claims.rawData}->>'marketplaceOrderId') AS marketplace_order_id,
-      ${orders.buyerName} AS buyer_name,
+      COALESCE(
+        ${orders.buyerName},
+        NULLIF(${claims.rawData}->>'buyerName', ''),
+        NULLIF(${claims.rawData}->>'ordererCompanyName', ''),
+        NULLIF(${claims.rawData}->>'ordererName', '')
+      ) AS buyer_name,
       ${orders.recipientName} AS recipient_name,
       COALESCE(
         (SELECT ${orderItems.productName} FROM ${orderItems} WHERE ${orderItems.orderId} = ${claims.orderId} LIMIT 1),
@@ -333,9 +352,15 @@ function buildUnifiedTicketsCte(userId: string, sourceFilter?: CsTicketSource | 
       ) AS product_name,
       ${claims.requestedAt} AS requested_at,
       ${claims.updatedAt} AS updated_at,
-      (${claims.claimType}::text IN ('return', 'exchange')) AS needs_logistics,
+      (${claims.claimType}::text IN ('return', 'exchange') AND COALESCE(${claims.rawData}->'_inspection'->>'status', 'pending') <> 'done') AS needs_logistics,
       (${claims.claimStatus}::text IN ('requested', 'processing')) AS needs_marketplace_reply,
-      (${claims.claimStatus}::text NOT IN ('completed', 'rejected', 'withdrawn')) AS is_open
+      (${claims.claimStatus}::text NOT IN ('completed', 'rejected', 'withdrawn')) AS is_open,
+      COALESCE(
+        (SELECT ${orderItems.optionText} FROM ${orderItems} WHERE ${orderItems.orderId} = ${claims.orderId} LIMIT 1),
+        NULLIF(${claims.rawData}->>'optionName', ''),
+        NULLIF(${claims.rawData}->>'optionText', '')
+      ) AS option_name,
+      ${claims.rawData} AS raw_data
     FROM ${claims}
     LEFT JOIN ${orders} ON ${claims.orderId} = ${orders.id}
     LEFT JOIN ${marketplaceConnections} ON ${marketplaceConnections.id} = ${orders.connectionId}
@@ -371,7 +396,9 @@ function buildUnifiedTicketsCte(userId: string, sourceFilter?: CsTicketSource | 
       ${inquiries.updatedAt} AS updated_at,
       false AS needs_logistics,
       (${inquiries.answeredAt} IS NULL) AS needs_marketplace_reply,
-      (${inquiries.answeredAt} IS NULL) AS is_open
+      (${inquiries.answeredAt} IS NULL) AS is_open,
+      NULL::text AS option_name,
+      NULL::jsonb AS raw_data
     FROM ${inquiries}
     LEFT JOIN ${orders} ON ${inquiries.orderId} = ${orders.id}
     LEFT JOIN ${marketplaceConnections} ON ${marketplaceConnections.id} = ${orders.connectionId}
@@ -585,6 +612,10 @@ export async function getCsTickets(
         updatedAt: toDate(row.updated_at),
         needsLogistics: Boolean(row.needs_logistics),
         needsMarketplaceReply: Boolean(row.needs_marketplace_reply),
+        optionName: row.option_name,
+        processingMemo: extractClaimProcessingMemoFromRawData(row.raw_data),
+        images: extractClaimImagesFromRawData(row.raw_data),
+        inspection: extractClaimInspectionFromRawData(row.raw_data),
       }
     }
 

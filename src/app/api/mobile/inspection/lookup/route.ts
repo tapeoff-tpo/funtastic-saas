@@ -1,15 +1,28 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { and, desc, eq, or } from 'drizzle-orm'
+import { and, desc, eq, or, sql } from 'drizzle-orm'
 import { createClient } from '@/lib/auth/server'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
+import { extractClaimInspectionFromRawData } from '@/lib/cs/claim-inspection'
 import { db } from '@/lib/db'
 import { claims, orderItems, orders, shipments } from '@/lib/db/schema'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+function readRawString(rawData: unknown, keys: readonly string[]): string | null {
+  if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return null
+  const record = rawData as Record<string, unknown>
+  for (const key of keys) {
+    const val = record[key]
+    if (typeof val === 'string' && val.trim()) return val.trim()
+  }
+  return null
+}
+
 export async function GET(req: NextRequest) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const workspaceUserId = await getWorkspaceUserId(user.id)
@@ -50,7 +63,67 @@ export async function GET(req: NextRequest) {
     orderId = orderMatch?.id ?? null
   }
 
-  if (!orderId) return NextResponse.json({ error: '주문을 찾을 수 없습니다.' }, { status: 404 })
+  if (!orderId) {
+    // Support looking up orderless claims (order_id IS NULL) by claim ID, marketplaceClaimId, or raw marketplaceOrderId.
+    const claimPredicates = [
+      eq(claims.marketplaceClaimId, q),
+      sql`${claims.rawData}->>'marketplaceOrderId' = ${q}`,
+    ]
+    if (UUID_RE.test(q)) {
+      claimPredicates.push(eq(claims.id, q))
+    }
+    const [standalone] = await db
+      .select({
+        id: claims.id,
+        orderId: claims.orderId,
+        marketplaceId: claims.marketplaceId,
+        marketplaceClaimId: claims.marketplaceClaimId,
+        claimType: claims.claimType,
+        claimStatus: claims.claimStatus,
+        reason: claims.reason,
+        rawData: claims.rawData,
+        requestedAt: claims.requestedAt,
+      })
+      .from(claims)
+      .where(and(eq(claims.userId, workspaceUserId), or(...claimPredicates)))
+      .orderBy(desc(claims.requestedAt))
+      .limit(1)
+
+    if (!standalone) {
+      return NextResponse.json({ error: '주문 또는 클레임을 찾을 수 없습니다.' }, { status: 404 })
+    }
+
+    if (standalone.orderId) {
+      orderId = standalone.orderId
+    } else {
+      return NextResponse.json({
+        order: null,
+        standaloneClaim: {
+          id: standalone.id,
+          marketplaceId: standalone.marketplaceId,
+          marketplaceClaimId: standalone.marketplaceClaimId,
+          marketplaceOrderId: readRawString(standalone.rawData, ['marketplaceOrderId']),
+          claimType: standalone.claimType,
+          claimStatus: standalone.claimStatus,
+          reason: standalone.reason,
+          productName: readRawString(standalone.rawData, [
+            'productName',
+            'productTitle',
+            'itemTitle',
+            'goods_name',
+          ]),
+          optionName: readRawString(standalone.rawData, ['optionName', 'optionText']),
+          buyerName: readRawString(standalone.rawData, [
+            'buyerName',
+            'ordererCompanyName',
+            'ordererName',
+          ]),
+          requestedAt: standalone.requestedAt,
+          inspection: extractClaimInspectionFromRawData(standalone.rawData),
+        },
+      })
+    }
+  }
 
   const [order] = await db
     .select({
@@ -91,6 +164,7 @@ export async function GET(req: NextRequest) {
         claimType: claims.claimType,
         claimStatus: claims.claimStatus,
         reason: claims.reason,
+        rawData: claims.rawData,
         requestedAt: claims.requestedAt,
       })
       .from(claims)
@@ -112,8 +186,16 @@ export async function GET(req: NextRequest) {
     order: {
       ...order,
       items,
-      claims: claimRows,
+      claims: claimRows.map((row) => ({
+        id: row.id,
+        claimType: row.claimType,
+        claimStatus: row.claimStatus,
+        reason: row.reason,
+        requestedAt: row.requestedAt,
+        inspection: extractClaimInspectionFromRawData(row.rawData),
+      })),
       shipments: shipmentRows,
     },
+    standaloneClaim: null,
   })
 }

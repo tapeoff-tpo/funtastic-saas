@@ -1,10 +1,15 @@
 'use client'
 
 import { useEffect, useState, useTransition } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { format } from 'date-fns'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
+import {
+  INSPECTION_REQUIRED_MESSAGE,
+  type ClaimInspectionRecord,
+} from '@/lib/cs/claim-inspection'
 import {
   CLAIM_STATUS_LABELS,
   CLAIM_STATUS_STYLES,
@@ -61,6 +66,7 @@ export function ClaimStatusActions({
   const [returnWarehouseZone, setReturnWarehouseZone] = useState('')
   const [availableQuantities, setAvailableQuantities] = useState<Record<string, number>>({})
   const [defectiveQuantities, setDefectiveQuantities] = useState<Record<string, number>>({})
+  const [inspection, setInspection] = useState<ClaimInspectionRecord | null>(null)
   const [returnItemsLoading, setReturnItemsLoading] = useState(false)
   const initialReasonHistory = requestReasonHistory.length > 0
     ? requestReasonHistory
@@ -75,6 +81,9 @@ export function ClaimStatusActions({
   const isCancelClaim = claimType === 'cancel'
   const nextStates = isCancelClaim ? [] : NEXT_STATES[claimStatus]
   const canWithdraw = !isCancelClaim && (claimStatus === 'requested' || claimStatus === 'processing')
+  const isInspectionDone = inspection?.status === 'done'
+  const isInventoryAlreadyReflected = Boolean(inspection?.inventoryReflectedAt)
+  const isCompleteBlocked = !isCancelClaim && !isInspectionDone
   const canCompletePickup = claimStatus !== 'completed'
     && (claimType === 'return' || (claimType === 'exchange' && (reason?.includes('회수준비') || reason?.includes('접수'))))
 
@@ -113,10 +122,11 @@ export function ClaimStatusActions({
   }
 
   useEffect(() => {
-    if (!canCompletePickup) {
+    if (isCancelClaim) {
       setReturnItems(null)
       setReturnWarehouseZones([])
       setReturnWarehouseZone('')
+      setInspection(null)
       return
     }
 
@@ -128,13 +138,18 @@ export function ClaimStatusActions({
           const { error } = await res.json().catch(() => ({ error: `HTTP ${res.status}` }))
           throw new Error(error ?? '회수 상품 조회 실패')
         }
-        return res.json() as Promise<{ items?: Array<{ sku: string; quantity: number }>; warehouseZones?: string[] }>
+        return res.json() as Promise<{
+          items?: Array<{ sku: string; quantity: number }>
+          warehouseZones?: string[]
+          inspection?: ClaimInspectionRecord | null
+        }>
       })
       .then((data) => {
         if (cancelled) return
         const items = data.items ?? []
         const warehouseZones = data.warehouseZones ?? []
         const defaultWarehouseZone = warehouseZones.includes('1창고') ? '1창고' : warehouseZones[0] ?? ''
+        setInspection(data.inspection ?? null)
         setReturnItems(items)
         setReturnWarehouseZones(warehouseZones)
         setReturnWarehouseZone(defaultWarehouseZone)
@@ -153,7 +168,7 @@ export function ClaimStatusActions({
     return () => {
       cancelled = true
     }
-  }, [canCompletePickup, claimId])
+  }, [isCancelClaim, claimId])
 
   function changeStatus(next: ClaimStatus) {
     setPendingStatus(next)
@@ -266,107 +281,143 @@ export function ClaimStatusActions({
         </div>
       </div>
       {(nextStates.length > 0 || canWithdraw) && (
-        <div className="flex gap-1">
-          {nextStates.map((next) => (
-            <button
-              key={next}
-              type="button"
-              onClick={() => changeStatus(next)}
-              disabled={pendingStatus !== null}
-              className={`rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-50 ${
-                next === 'rejected'
-                  ? 'border-red-300 text-red-700 hover:bg-red-50'
-                  : 'border-primary/40 text-primary hover:bg-primary/10'
-              }`}
-            >
-              → {STATUS_LABELS[next]}
-            </button>
-          ))}
-          {canWithdraw && (
-            <button
-              type="button"
-              onClick={() => changeStatus('withdrawn')}
-              disabled={pendingStatus !== null}
-              className="rounded border border-purple-300 px-1.5 py-0.5 text-[10px] font-medium text-purple-700 transition-colors hover:bg-purple-50 disabled:opacity-50"
-            >
-              철회
-            </button>
+        <div className="space-y-1">
+          {isCompleteBlocked && claimStatus !== 'completed' && (
+            <div className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-900">
+              {INSPECTION_REQUIRED_MESSAGE}{' '}
+              <Link href="/cs" className="font-semibold underline">
+                상품검수/CS 이동
+              </Link>
+            </div>
           )}
+          <div className="flex gap-1">
+            {nextStates.map((next) => {
+              const blocked = next === 'completed' && isCompleteBlocked
+              return (
+                <button
+                  key={next}
+                  type="button"
+                  onClick={() => changeStatus(next)}
+                  disabled={pendingStatus !== null || blocked}
+                  title={blocked ? INSPECTION_REQUIRED_MESSAGE : undefined}
+                  className={`rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-50 ${
+                    next === 'rejected'
+                      ? 'border-red-300 text-red-700 hover:bg-red-50'
+                      : 'border-primary/40 text-primary hover:bg-primary/10'
+                  }`}
+                >
+                  → {STATUS_LABELS[next]}
+                </button>
+              )
+            })}
+            {canWithdraw && (
+              <button
+                type="button"
+                onClick={() => changeStatus('withdrawn')}
+                disabled={pendingStatus !== null}
+                className="rounded border border-purple-300 px-1.5 py-0.5 text-[10px] font-medium text-purple-700 transition-colors hover:bg-purple-50 disabled:opacity-50"
+              >
+                철회
+              </button>
+            )}
+          </div>
         </div>
       )}
       {canCompletePickup && (
         <div className="mt-3 rounded-md border p-3">
-          <h4 className="mb-2 text-sm font-semibold">{claimType === 'exchange' ? '교환회수완료 처리' : '반품회수완료 처리'}</h4>
-          <label className="mb-2 block text-xs font-medium text-muted-foreground">
-            입고 창고
-            <select
-              value={returnWarehouseZone}
-              onChange={(event) => setReturnWarehouseZone(event.target.value)}
-              disabled={returnItemsLoading || pendingStatus !== null}
-              className="mt-1 h-8 w-full rounded border bg-background px-2 text-sm text-foreground"
-            >
-              <option value="">창고 선택</option>
-              {returnWarehouseZones.map((zone) => (
-                <option key={zone} value={zone}>{zone}</option>
-              ))}
-            </select>
-          </label>
-          <div className="max-h-64 overflow-auto rounded border">
-            {returnItemsLoading ? (
-              <div className="p-3 text-sm text-muted-foreground">회수 상품을 불러오는 중입니다.</div>
-            ) : (returnItems ?? []).length === 0 ? (
-              <div className="p-3 text-sm text-muted-foreground">회수 처리할 매핑 상품이 없습니다.</div>
-            ) : returnWarehouseZones.length === 0 ? (
-              <div className="p-3 text-sm text-muted-foreground">선택할 수 있는 창고 재고가 없습니다.</div>
-            ) : (
-              (returnItems ?? []).map((item) => (
-                <div key={item.sku} className="grid grid-cols-[1fr_78px_78px] items-end gap-2 border-b p-2 last:border-b-0">
-                  <div>
-                    <div data-no-translate className="font-mono text-xs">{item.sku}</div>
-                    <div className="text-[11px] text-muted-foreground">최대 {item.quantity}개</div>
-                  </div>
-                  <label className="text-[11px] font-medium text-green-700">
-                    가용
-                    <input
-                      type="number"
-                      min={0}
-                      max={item.quantity}
-                      value={availableQuantities[item.sku] ?? 0}
-                      onChange={(event) => setAvailableQuantities((prev) => ({
-                        ...prev,
-                        [item.sku]: Number(event.target.value),
-                      }))}
-                      className="mt-1 h-8 w-full rounded border px-2 text-right text-sm text-foreground"
-                    />
-                  </label>
-                  <label className="text-[11px] font-medium text-red-700">
-                    불용
-                    <input
-                      type="number"
-                      min={0}
-                      max={item.quantity}
-                      value={defectiveQuantities[item.sku] ?? 0}
-                      onChange={(event) => setDefectiveQuantities((prev) => ({
-                        ...prev,
-                        [item.sku]: Number(event.target.value),
-                      }))}
-                      className="mt-1 h-8 w-full rounded border px-2 text-right text-sm text-foreground"
-                    />
-                  </label>
-                </div>
-              ))
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h4 className="text-sm font-semibold">{claimType === 'exchange' ? '교환회수완료 처리' : '반품회수완료 처리'}</h4>
+            {isInventoryAlreadyReflected && (
+              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                재고 반영 완료(중복 방지됨)
+              </span>
             )}
           </div>
-          <div className="mt-3 flex justify-end">
-            <button
-              type="button"
-              onClick={completeReturn}
-              disabled={pendingStatus !== null || returnItemsLoading || (returnItems ?? []).length === 0 || !returnWarehouseZone}
-              className="rounded bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-50"
-            >
-              회수완료 처리
-            </button>
-          </div>
+          {isInventoryAlreadyReflected ? (
+            <p className="text-xs text-emerald-800">
+              물류 검수 단계에서 이미 재고가 반영되었습니다. 중복 재입고 방지를 위해 상단의 → 완료 버튼으로 최종 완료 처리해 주세요.
+            </p>
+          ) : (
+            <>
+              <label className="mb-2 block text-xs font-medium text-muted-foreground">
+                입고 창고
+                <select
+                  value={returnWarehouseZone}
+                  onChange={(event) => setReturnWarehouseZone(event.target.value)}
+                  disabled={returnItemsLoading || pendingStatus !== null}
+                  className="mt-1 h-8 w-full rounded border bg-background px-2 text-sm text-foreground"
+                >
+                  <option value="">창고 선택</option>
+                  {returnWarehouseZones.map((zone) => (
+                    <option key={zone} value={zone}>{zone}</option>
+                  ))}
+                </select>
+              </label>
+              <div className="max-h-64 overflow-auto rounded border">
+                {returnItemsLoading ? (
+                  <div className="p-3 text-sm text-muted-foreground">회수 상품을 불러오는 중입니다.</div>
+                ) : (returnItems ?? []).length === 0 ? (
+                  <div className="p-3 text-sm text-muted-foreground">회수 처리할 매핑 상품이 없습니다.</div>
+                ) : returnWarehouseZones.length === 0 ? (
+                  <div className="p-3 text-sm text-muted-foreground">선택할 수 있는 창고 재고가 없습니다.</div>
+                ) : (
+                  (returnItems ?? []).map((item) => (
+                    <div key={item.sku} className="grid grid-cols-[1fr_78px_78px] items-end gap-2 border-b p-2 last:border-b-0">
+                      <div>
+                        <div data-no-translate className="font-mono text-xs">{item.sku}</div>
+                        <div className="text-[11px] text-muted-foreground">최대 {item.quantity}개</div>
+                      </div>
+                      <label className="text-[11px] font-medium text-green-700">
+                        가용
+                        <input
+                          type="number"
+                          min={0}
+                          max={item.quantity}
+                          value={availableQuantities[item.sku] ?? 0}
+                          onChange={(event) => setAvailableQuantities((prev) => ({
+                            ...prev,
+                            [item.sku]: Number(event.target.value),
+                          }))}
+                          className="mt-1 h-8 w-full rounded border px-2 text-right text-sm text-foreground"
+                        />
+                      </label>
+                      <label className="text-[11px] font-medium text-red-700">
+                        불용
+                        <input
+                          type="number"
+                          min={0}
+                          max={item.quantity}
+                          value={defectiveQuantities[item.sku] ?? 0}
+                          onChange={(event) => setDefectiveQuantities((prev) => ({
+                            ...prev,
+                            [item.sku]: Number(event.target.value),
+                          }))}
+                          className="mt-1 h-8 w-full rounded border px-2 text-right text-sm text-foreground"
+                        />
+                      </label>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="mt-3 flex justify-end">
+                <button
+                  type="button"
+                  onClick={completeReturn}
+                  disabled={
+                    pendingStatus !== null
+                    || returnItemsLoading
+                    || isCompleteBlocked
+                    || (returnItems ?? []).length === 0
+                    || !returnWarehouseZone
+                  }
+                  title={isCompleteBlocked ? INSPECTION_REQUIRED_MESSAGE : undefined}
+                  className="rounded bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-50"
+                >
+                  회수완료 처리
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

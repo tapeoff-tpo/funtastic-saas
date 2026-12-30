@@ -217,13 +217,13 @@ export async function authenticateBotIngestRequest(
     if (options.dryRun) {
       await assertMenuAccess('/orders/import', '/orders/claims', '/cs/inquiries', '/cs')
     } else if (options.entityTypes.size === 0) {
-      await assertMenuEdit('/orders/import', '/orders/claims', '/cs/inquiries')
+      await assertMenuEdit('/orders/import', '/orders/claims', '/cs/inquiries', '/cs')
     } else {
       if (options.entityTypes.has('order')) {
         await assertMenuEdit('/orders/import')
       }
       if (options.entityTypes.has('claim')) {
-        await assertMenuEdit('/orders/import', '/orders/claims')
+        await assertMenuEdit('/orders/import', '/orders/claims', '/cs')
       }
       if (options.entityTypes.has('inquiry')) {
         await assertMenuEdit('/orders/import', '/cs/inquiries')

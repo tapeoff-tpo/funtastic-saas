@@ -193,8 +193,20 @@ describe('/api/cs/inquiries/[id] Phase 1 reply workflow & CAS safety', () => {
 
   it('rejects empty drafts, unconfirmed placeholders on approve, and invalid actions', async () => {
     expect((await POST(postReq({ action: 'save', text: '   ', draftVersion: 0 }), { params })).status).toBe(400)
-    expect((await POST(postReq({ action: 'approve', text: '안내 [확인 필요: 일정]', draftVersion: 0 }), { params })).status).toBe(400)
-    expect((await POST(postReq({ action: 'dispatch_to_mall', text: '답변', draftVersion: 0 }), { params })).status).toBe(400)
+    const closedPlaceholderRes = await POST(postReq({ action: 'approve', text: '안내 [확인 필요: 일정]', draftVersion: 0 }), { params })
+    expect(closedPlaceholderRes.status).toBe(400)
+    expect((await closedPlaceholderRes.json()).error).toBe(
+      '답변 본문에 내부 메모([확인 필요])가 남아 있습니다. 제거 후 승인해 주세요.',
+    )
+    const unclosedPlaceholderRes = await POST(postReq({ action: 'approve', text: '안내 [확인 필요 미제거', draftVersion: 0 }), { params })
+    expect(unclosedPlaceholderRes.status).toBe(400)
+    expect((await unclosedPlaceholderRes.json()).error).toBe(
+      '답변 본문에 내부 메모([확인 필요])가 남아 있습니다. 제거 후 승인해 주세요.',
+    )
+    // Save and hold remain allowed when [확인 필요] is still present
+    expect((await POST(postReq({ action: 'save', text: '안내 [확인 필요: 임시저장]', draftVersion: 0 }), { params })).status).toBe(200)
+    expect((await POST(postReq({ action: 'hold', text: '안내 [확인 필요: 보류]', reason: '재고 확인중', draftVersion: 1 }), { params })).status).toBe(200)
+    expect((await POST(postReq({ action: 'dispatch_to_mall', text: '답변', draftVersion: 2 }), { params })).status).toBe(400)
   })
 
   it('returns latest order, product, delivery, and inventory evidence while completely excluding past answers', async () => {

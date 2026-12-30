@@ -11,16 +11,16 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/auth/server'
 import { db } from '@/lib/db'
 import { shipments, orders, marketplaceConnections, jobLogs } from '@/lib/db/schema'
-import { eq, and, inArray, isNotNull, gte, or } from 'drizzle-orm'
+import { eq, and, inArray, isNotNull, gte, ne, or } from 'drizzle-orm'
 import { readCredential } from '@/lib/auth/admin'
 import { marketplaceRegistry } from '@/lib/marketplace/registry'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getIntegrationMethod } from '@/lib/marketplace/integration-methods'
+import { getKstStartOfDay } from '@/lib/shipping/kst-date'
 import { markShipmentUploadedAndOrderShipped } from '@/lib/shipping/upload-status'
 import { logOrderChange } from '@/lib/orders/change-log'
 import { getMarketplaceScrapeQueue, queueInvoiceUploadJob } from '@/lib/jobs/queues'
 import '@/lib/marketplace/adapters/configs'
-import { startOfDay } from 'date-fns'
 
 export async function POST(req: NextRequest) {
   const supabase = await createClient()
@@ -31,8 +31,8 @@ export async function POST(req: NextRequest) {
   let body: { shipmentIds?: string[]; orderIds?: string[] } = {}
   try { body = await req.json() } catch { /* empty body = upload all today's pending */ }
 
-  // Fetch target shipments
-  const todayStart = startOfDay(new Date())
+  // Fetch target shipments (KST Asia/Seoul day boundary + include prior-day 'ready' pending uploads)
+  const todayStart = getKstStartOfDay()
   const targetConditions = [
     eq(shipments.userId, workspaceUserId),
     isNotNull(shipments.trackingNumber),
@@ -44,9 +44,14 @@ export async function POST(req: NextRequest) {
   } else if (body.orderIds?.length) {
     targetConditions.push(inArray(shipments.orderId, body.orderIds))
   } else {
-    targetConditions.push(isNotNull(shipments.shippedAt))
-    targetConditions.push(gte(shipments.shippedAt, todayStart))
+    targetConditions.push(ne(orders.status, 'cancelled'))
     targetConditions.push(eq(shipments.uploadStatus, 'pending'))
+    targetConditions.push(
+      or(
+        and(isNotNull(shipments.shippedAt), gte(shipments.shippedAt, todayStart)),
+        eq(orders.status, 'ready'),
+      )!,
+    )
   }
 
   let targetShipments = await db

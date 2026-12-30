@@ -1300,6 +1300,8 @@ function normalizeSingleClaim(
   delete sanitizedRawSource.attachments
   delete sanitizedRawSource.photoUrls
   delete sanitizedRawSource.photos
+  delete sanitizedRawSource._inspection
+  delete sanitizedRawSource._csWorkflow
 
   return {
     ok: true,

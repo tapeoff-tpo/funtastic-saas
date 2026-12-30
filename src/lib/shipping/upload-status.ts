@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { orders, shipments } from '@/lib/db/schema'
 import { deductForOrder } from '@/lib/inventory/actions'
 import { logOrderChange } from '@/lib/orders/change-log'
+import { lockOrderItemsForOrders } from '@/lib/orders/locking'
 
 export async function markShipmentUploadedAndOrderShipped(
   shipmentId: string,
@@ -111,6 +112,7 @@ export async function markShipmentUploadedAndOrderShipped(
         after: { status: 'shipped' },
         metadata: { shipmentId: related?.shipmentId ?? shipmentId, sourceShipmentId: shipmentId },
       }, tx)
+      await lockOrderItemsForOrders(tx, order.userId, [order.id])
       await deductForOrder(tx, order.userId, order.id)
     }
   })

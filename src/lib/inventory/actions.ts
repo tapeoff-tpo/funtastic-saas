@@ -17,8 +17,15 @@ import type { AdjustmentReason } from './types'
 import { buildMappingIndex, lookupMappingRef, type MappingSource } from '@/lib/orders/mapping-match'
 import { getOrderInventoryWarehouseZone } from '@/lib/orders/fulfillment-channel'
 import { normalizeInventoryProductName } from './product-name'
+import {
+  INSPECTION_REQUIRED_CODE,
+  INSPECTION_REQUIRED_MESSAGE,
+  extractClaimInspectionFromRawData,
+  isClaimInspectionDone,
+  requiresInspectionForCompletion,
+} from '@/lib/cs/claim-inspection'
 
-export type InventoryActionResult = { success: boolean; error?: string; newTotal?: number }
+export type InventoryActionResult = { success: boolean; error?: string; code?: string; newTotal?: number }
 export type StockAdjustmentOptions = { note?: string; orderId?: string; warehouseZone?: string | null }
 
 // Use the transaction type from Drizzle's callback parameter
@@ -521,6 +528,23 @@ export async function completeReturnClaim(
       .limit(1)
 
     if (!claim) return { success: false, error: '반품/교환 클레임을 찾을 수 없습니다.' }
+    if (
+      requiresInspectionForCompletion(claim.claimType, 'completed')
+      && !isClaimInspectionDone(claim.rawData)
+    ) {
+      return {
+        success: false,
+        code: INSPECTION_REQUIRED_CODE,
+        error: INSPECTION_REQUIRED_MESSAGE,
+      }
+    }
+    const existingInspection = extractClaimInspectionFromRawData(claim.rawData)
+    if (existingInspection?.inventoryReflectedAt) {
+      return {
+        success: false,
+        error: '이미 물류 검수 단계에서 재고가 반영된 클레임입니다. 중복 재입고가 차단되었습니다.',
+      }
+    }
     if (!claim.orderId) return { success: false, error: '연결된 주문이 없어 재고를 반영할 수 없습니다.' }
     if (claim.claimStatus === 'completed') return { success: false, error: '이미 완료 처리된 건입니다.' }
 
@@ -641,11 +665,46 @@ export async function completeReturnClaim(
       }
     }
 
+    const nowIso = new Date().toISOString()
+    const reflectedItems = Array.from(requested.entries())
+      .filter(([, entry]) => entry.availableQuantity + entry.defectiveQuantity > 0)
+      .map(([key, entry]) => ({
+        sku: key.split('::')[0],
+        warehouseZone: entry.warehouseZone,
+        availableQuantity: entry.availableQuantity,
+        defectiveQuantity: entry.defectiveQuantity,
+      }))
+    const totalAvailableQuantity = reflectedItems.reduce((sum, item) => sum + item.availableQuantity, 0)
+    const totalDefectiveQuantity = reflectedItems.reduce((sum, item) => sum + item.defectiveQuantity, 0)
+    const updatedInspection = existingInspection
+      ? {
+          ...existingInspection,
+          inventoryAction: totalDefectiveQuantity > 0 && totalAvailableQuantity === 0
+            ? 'restock_defective'
+            : 'restock_usable',
+          inventoryReflectedAt: nowIso,
+          inventoryReflectionSummary: {
+            action: totalDefectiveQuantity > 0 && totalAvailableQuantity === 0
+              ? 'restock_defective'
+              : 'restock_usable',
+            warehouseZone: reflectedItems[0]?.warehouseZone ?? null,
+            totalAvailableQuantity,
+            totalDefectiveQuantity,
+            items: reflectedItems,
+          },
+        }
+      : null
+
     await tx
       .update(claims)
       .set({
         claimStatus: 'completed',
         reason: claim.claimType === 'exchange' ? '교환회수완료' : '반품회수완료',
+        ...(updatedInspection
+          ? {
+              rawData: sql`jsonb_set(COALESCE(${claims.rawData}, '{}'::jsonb), '{_inspection}', ${JSON.stringify(updatedInspection)}::jsonb, true)`,
+            }
+          : {}),
         updatedAt: new Date(),
       })
       .where(eq(claims.id, claim.id))

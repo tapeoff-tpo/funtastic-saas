@@ -90,6 +90,7 @@ const orderRelatedGroups: NavGroup[] = [
     title: 'CS',
     items: [
       { href: '/cs', label: '상품검수/CS', icon: Headphones },
+      { href: '/orders/claims', label: '클레임 관리', icon: ClipboardList },
       { href: '/cs/inquiries', label: '문의', icon: MessageSquareText },
     ],
   },

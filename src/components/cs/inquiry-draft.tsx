@@ -5,6 +5,7 @@ import {
   formatInquiryFailureMessage,
   hasUnconfirmedPlaceholder,
   INQUIRY_REPLY_STATE_LABELS,
+  UNCONFIRMED_PLACEHOLDER_APPROVE_ERROR,
   type InquiryAuthorType,
   type InquiryCompletionSource,
   type InquiryReplyState,
@@ -318,6 +319,10 @@ export function InquiryDraft({
 
   async function submit(action: PostAction) {
     if (!data || !reply) return
+    if (action === 'approve' && hasUnconfirmedPlaceholder(text)) {
+      setError(UNCONFIRMED_PLACEHOLDER_APPROVE_ERROR)
+      return
+    }
     if (
       action === 'cancel_approval'
       && !window.confirm('등록 요청을 취소하고 답변을 다시 수정하시겠습니까?')
@@ -755,7 +760,7 @@ export function InquiryDraft({
               disabled={busy || !text.trim() || hasPlaceholder}
               title={
                 hasPlaceholder
-                  ? '[확인 필요] 항목을 모두 수정한 뒤 승인할 수 있습니다.'
+                  ? UNCONFIRMED_PLACEHOLDER_APPROVE_ERROR
                   : !text.trim()
                     ? '답변 내용을 입력해주세요.'
                     : undefined
@@ -832,8 +837,8 @@ export function InquiryDraft({
       )}
 
       {hasPlaceholder && !editorReadOnly && (
-        <p className="text-xs text-amber-800">
-          본문에 <code>[확인 필요]</code> 문구가 남아 있어 수정 후 승인할 수 있습니다.
+        <p role="alert" className="text-xs font-medium text-amber-800">
+          {UNCONFIRMED_PLACEHOLDER_APPROVE_ERROR}
         </p>
       )}
 

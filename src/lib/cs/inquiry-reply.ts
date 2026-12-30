@@ -150,12 +150,15 @@ export function stateToSummaryBucket(state: InquiryReplyState): InquirySummaryBu
   }
 }
 
+export const UNCONFIRMED_PLACEHOLDER_APPROVE_ERROR =
+  '답변 본문에 내부 메모([확인 필요])가 남아 있습니다. 제거 후 승인해 주세요.'
+
 export function hasUnconfirmedPlaceholder(text: string): boolean {
-  return /\[확인 필요[^\]]*\]/.test(text)
+  return /\[\s*확인\s*필요/i.test(text)
 }
 
 export function extractUnconfirmedPlaceholderReason(text: string): string | null {
-  const match = text.match(/\[확인 필요(?:\s*[:：-]\s*([^\]]+))?\]/)
+  const match = text.match(/\[\s*확인\s*필요(?:\s*[:：-]\s*([^\]\n]+))?\]?/)
   if (!match) return null
   const detail = match[1]?.trim()
   return detail || '초안에 [확인 필요] 표시가 포함되어 있습니다.'

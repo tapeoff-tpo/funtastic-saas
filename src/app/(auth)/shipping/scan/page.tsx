@@ -7,6 +7,7 @@ type QueueStatus = 'queued' | 'processing' | ScanStatus
 
 interface ScanResult {
   status: ScanStatus
+  alreadyShipped?: boolean
   message: string
   tts?: string
   trackingNumber?: string
@@ -73,6 +74,7 @@ export default function ScanPage() {
   const [cacheReady, setCacheReady] = useState(false)
   const [cacheCount, setCacheCount] = useState(0)
   const [todayCount, setTodayCount] = useState(0)
+  const [readyPendingCount, setReadyPendingCount] = useState(0)
   const [uploading, setUploading] = useState(false)
   const [uploadResult, setUploadResult] = useState<{ uploaded: number; failed: number; total: number } | null>(null)
 
@@ -96,7 +98,11 @@ export default function ScanPage() {
     async function loadScanCache() {
       try {
         const res = await fetch('/api/shipping/scan', { method: 'GET', cache: 'no-store' })
-        const data: { shipments?: ScanCacheEntry[]; todayCount?: number } = await res.json()
+        const data: {
+          shipments?: ScanCacheEntry[]
+          todayCount?: number
+          readyPendingCount?: number
+        } = await res.json()
         if (cancelled) return
 
         const next = new Map<string, ScanCacheEntry>()
@@ -109,6 +115,7 @@ export default function ScanPage() {
         cacheRef.current = next
         setCacheCount(next.size)
         setTodayCount(data.todayCount ?? 0)
+        setReadyPendingCount(data.readyPendingCount ?? 0)
         setCacheReady(true)
         refocus()
       } catch {
@@ -196,6 +203,10 @@ export default function ScanPage() {
           scannedRef.current.add(trackingNumber)
           const cached = cacheRef.current.get(trackingNumber)
           if (cached) cacheRef.current.set(trackingNumber, { ...cached, shippedToday: true })
+          if (!currentItem || currentItem.status === 'processing') {
+            setTodayCount((count) => count + 1)
+            setReadyPendingCount((count) => count + 1)
+          }
         }
         syncQueue([corrected, ...queueRef.current.filter((item) => item.id !== optimisticId)].slice(0, 80))
         setResult(nextResult)
@@ -276,6 +287,7 @@ export default function ScanPage() {
       scannedRef.current.add(normalized)
       cacheRef.current.set(normalized, { ...cached, shippedToday: true })
       setTodayCount((count) => count + 1)
+      setReadyPendingCount((count) => count + 1)
     }
 
     syncQueue([nextItem, ...queueRef.current].slice(0, 80))
@@ -322,7 +334,11 @@ export default function ScanPage() {
               disabled={uploading || backgroundCount > 0 || paused}
               className="rounded-lg bg-white/20 px-4 py-2 text-sm font-medium text-white hover:bg-white/30 disabled:opacity-50 transition-colors"
             >
-              {uploading ? '전송 중...' : '오늘 출고분 전송'}
+              {uploading
+                ? '전송 중...'
+                : readyPendingCount > 0
+                  ? `출고준비 미전송 일괄 전송 (${readyPendingCount}건)`
+                  : '오늘 출고분 전송'}
             </button>
             {uploadResult && (
               <div className={`text-xs font-medium ${uploadResult.failed > 0 ? 'text-amber-300' : 'text-green-300'}`}>
@@ -414,8 +430,10 @@ export default function ScanPage() {
             )}
 
             {result.status === 'duplicate' && (
-              <div className="mt-3 text-center text-lg text-white/80">
-                오늘 이미 출고 처리된 운송장입니다
+              <div className="mt-3 text-center text-lg text-white/90">
+                {result.alreadyShipped
+                  ? (result.message || '이미 출고(송장 전송) 완료된 주문입니다')
+                  : '오늘 이미 출고 처리된 운송장입니다'}
               </div>
             )}
 

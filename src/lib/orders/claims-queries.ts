@@ -17,6 +17,10 @@ import {
   extractClaimProcessingMemoFromRawData,
 } from './claim-attachments'
 import type { ClaimWorkflow } from '@/lib/cs/claim-workflow'
+import {
+  extractClaimInspectionFromRawData,
+  type ClaimInspectionRecord,
+} from '@/lib/cs/claim-inspection'
 
 const DEFAULT_PAGE_SIZE = 50
 
@@ -58,6 +62,7 @@ export interface ClaimWithOrder {
   processingMemo: string | null
   images: string[]
   workflow: ClaimWorkflow | null
+  inspection: ClaimInspectionRecord | null
   requestedAt: Date
   createdAt: Date
   updatedAt: Date
@@ -293,6 +298,7 @@ export async function getClaims(
       processingMemo: extractClaimProcessingMemoFromRawData(row.rawData),
       images: extractClaimImagesFromRawData(row.rawData),
       workflow: row.workflow ?? null,
+      inspection: extractClaimInspectionFromRawData(row.rawData),
       requestedAt: row.requestedAt,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,

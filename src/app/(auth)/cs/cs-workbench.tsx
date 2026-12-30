@@ -6,7 +6,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useTransition,
   type FormEvent,
   type MouseEvent,
 } from 'react'
@@ -14,7 +13,6 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
   Barcode,
-  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -22,18 +20,28 @@ import {
   ChevronUp,
   Clipboard,
   ExternalLink,
-  FileImage,
   MessageSquareReply,
   PackageCheck,
   PackageSearch,
   Search,
   Send,
+  ShieldCheck,
   X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { ClaimInspectionPanel } from '@/components/cs/claim-inspection-panel'
+import {
+  CsOrderDetailModal,
+  type CsOrderDetailFallback,
+} from '@/components/cs/cs-order-detail-modal'
 import { InquiryDraft, type InquiryDetailData } from '@/components/cs/inquiry-draft'
 import { InquiryMarketplaceSummary } from '@/components/cs/inquiry-marketplace-summary'
+import {
+  CLAIM_INSPECTION_FAULT_LABELS,
+  CLAIM_INSPECTION_VERDICT_LABELS,
+  type ClaimInspectionRecord,
+} from '@/lib/cs/claim-inspection'
 import {
   DEFAULT_INQUIRY_PAGE_SIZE,
   INQUIRY_PAGE_SIZE_OPTIONS,
@@ -44,6 +52,8 @@ import {
 import type { InquiryMarketplaceSummary as InquiryMarketplaceSummaryData } from '@/lib/cs/inquiry-workbench-queries'
 import { isSafeInquirySourceUrl } from '@/lib/cs/kakaobiz'
 import type { CsTicketStats, CsTicketSource, CsWorkstream } from '@/lib/cs/queries'
+import { CLAIM_STATUS_LABELS } from '@/lib/orders/claim-status'
+import type { ClaimStatus } from '@/lib/orders/types'
 
 export interface SerializableCsTicket {
   id: string
@@ -75,6 +85,10 @@ export interface SerializableCsTicket {
   draftAuthorType?: 'manual' | 'bot' | 'external' | null
   channelName?: string | null
   sourceUrl?: string | null
+  optionName?: string | null
+  processingMemo?: string | null
+  images?: string[]
+  inspection?: ClaimInspectionRecord | null
 }
 
 interface CsWorkbenchProps {
@@ -100,13 +114,6 @@ interface CsWorkbenchProps {
     search: string
     sort?: string
   }
-}
-
-interface CompressedAttachment {
-  name: string
-  type: string
-  dataUrl: string
-  size: number
 }
 
 interface BarcodeLookupOrder {
@@ -143,15 +150,14 @@ const SOURCE_OPTIONS = [
 
 const WORKSTREAM_OPTIONS = [
   { value: 'all', label: '전체' },
-  { value: 'cs', label: 'CS 처리' },
-  { value: 'logistics', label: '물류 확인' },
-  { value: 'marketplace', label: '마켓 회신' },
+  { value: 'logistics', label: '검수 대기' },
+  { value: 'marketplace', label: '진행 필요' },
 ]
 
 const STATUS_OPTIONS = [
   { value: '', label: '전체 상태' },
   { value: 'open', label: '미처리 전체' },
-  { value: 'requested', label: '접수/미답변' },
+  { value: 'requested', label: '접수' },
   { value: 'processing', label: '진행중' },
   { value: 'completed', label: '완료' },
   { value: 'rejected', label: '반려' },
@@ -161,15 +167,6 @@ const STATUS_OPTIONS = [
 const SORT_OPTIONS = [
   { value: 'open_first', label: '미처리 우선' },
   { value: 'latest', label: '최신순' },
-]
-
-const INSPECTION_OPTIONS = [
-  '정상 입고',
-  '파손',
-  '오배송',
-  '구성품 누락',
-  '사용 흔적',
-  '기타',
 ]
 
 function formatDateTime(value: string) {
@@ -201,55 +198,41 @@ function statusClass(status: string) {
   return 'bg-amber-50 text-amber-700 ring-amber-200'
 }
 
-function buildReplyDraft(ticket: SerializableCsTicket, inspection: string, note: string) {
+function buildReplyDraft(
+  ticket: SerializableCsTicket,
+  inspectionContext: {
+    verdictLabel: string
+    faultLabel: string
+    memo: string
+    photoCount: number
+  } | null,
+) {
   if (ticket.source === 'inquiry') {
     return [
       '안녕하세요. 문의해 주셔서 감사합니다.',
       '[확인 필요: 최신 상품·주문·배송·재고 정보를 확인해 답변을 작성해 주세요]',
     ].join('\n')
   }
+  const saved = ticket.inspection
+  const verdictLabel =
+    inspectionContext?.verdictLabel
+    ?? (saved ? CLAIM_INSPECTION_VERDICT_LABELS[saved.verdict] : '')
+  const faultLabel =
+    inspectionContext?.faultLabel
+    ?? (saved ? CLAIM_INSPECTION_FAULT_LABELS[saved.faultParty] : '')
+  const memoText = inspectionContext?.memo ?? saved?.memo ?? ''
+  const photoCount = inspectionContext?.photoCount ?? saved?.photos.length ?? 0
+
   const lines = [
-    `[${ticket.marketplaceName}] ${ticket.typeLabel} 건 확인드립니다.`,
+    `[${ticket.marketplaceName}] ${ticket.typeLabel} 건 물류 검수 결과 안내드립니다.`,
     ticket.marketplaceOrderId ? `주문번호: ${ticket.marketplaceOrderId}` : null,
     ticket.productName ? `상품: ${ticket.productName}` : null,
-    inspection ? `물류 검수 결과: ${inspection}` : null,
-    note.trim() ? `검수 메모: ${note.trim()}` : null,
-    '첨부 사진 확인 후 처리 부탁드립니다.',
+    verdictLabel ? `물류 검수 판정: ${verdictLabel}${faultLabel ? ` (${faultLabel})` : ''}` : null,
+    memoText.trim() ? `검수 메모: ${memoText.trim()}` : null,
+    photoCount > 0 ? `검수 사진: ${photoCount}장 등록됨` : null,
+    '확인 후 처리 부탁드립니다.',
   ].filter(Boolean)
   return lines.join('\n')
-}
-
-async function compressImage(file: File): Promise<CompressedAttachment> {
-  const bitmap = await createImageBitmap(file)
-  const maxSide = 1200
-  const ratio = Math.min(maxSide / bitmap.width, maxSide / bitmap.height, 1)
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.max(Math.round(bitmap.width * ratio), 1)
-  canvas.height = Math.max(Math.round(bitmap.height * ratio), 1)
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('이미지 압축을 준비하지 못했습니다.')
-  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((result) => {
-      if (!result) reject(new Error('이미지 압축에 실패했습니다.'))
-      else resolve(result)
-    }, 'image/jpeg', 0.72)
-  })
-
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result))
-    reader.onerror = () => reject(new Error('이미지를 읽지 못했습니다.'))
-    reader.readAsDataURL(blob)
-  })
-
-  return {
-    name: file.name.replace(/\.[^.]+$/, '.jpg'),
-    type: 'image/jpeg',
-    dataUrl,
-    size: blob.size,
-  }
 }
 
 function StatTile({
@@ -294,18 +277,31 @@ export function CsWorkbench({
   const [closedManually, setClosedManually] = useState(false)
   const [invalidatedBootstrap, setInvalidatedBootstrap] = useState(false)
   const [localTicketOverrides, setLocalTicketOverrides] = useState<
-    Record<string, { status: string; statusLabel: string }>
+    Record<
+      string,
+      {
+        status?: string
+        statusLabel?: string
+        inspection?: ClaimInspectionRecord | null
+      }
+    >
   >({})
-  const [inspection, setInspection] = useState(INSPECTION_OPTIONS[0])
-  const [note, setNote] = useState('')
   const [draftDirty, setDraftDirty] = useState(false)
-  const [attachments, setAttachments] = useState<CompressedAttachment[]>([])
-  const [message, setMessage] = useState<string | null>(null)
+  const [draftContext, setDraftContext] = useState<{
+    verdictLabel: string
+    faultLabel: string
+    memo: string
+    photoCount: number
+  } | null>(null)
+  const [copyMessage, setCopyMessage] = useState<string | null>(null)
   const [trackingNumber, setTrackingNumber] = useState('')
   const [barcodeOrder, setBarcodeOrder] = useState<BarcodeLookupOrder | null>(null)
   const [barcodeMessage, setBarcodeMessage] = useState<string | null>(null)
   const [barcodeSearching, setBarcodeSearching] = useState(false)
-  const [isPending, startTransition] = useTransition()
+  const [orderModalTarget, setOrderModalTarget] = useState<{
+    orderId: string | null
+    fallback: CsOrderDetailFallback | null
+  } | null>(null)
   const inquiryRowRefs = useRef(new Map<string, HTMLElement>())
 
   const totalPages = Math.max(Math.ceil(total / pageSize), 1)
@@ -317,11 +313,19 @@ export function CsWorkbench({
       tickets.map((ticket) => {
         const override = localTicketOverrides[`${ticket.source}-${ticket.id}`]
         if (!override) return ticket
+        const nextStatus = override.status ?? ticket.status
+        const nextInspection =
+          override.inspection !== undefined ? override.inspection : ticket.inspection
         return {
           ...ticket,
-          status: override.status,
-          statusLabel: override.statusLabel,
-          needsMarketplaceReply: override.status !== 'completed',
+          status: nextStatus,
+          statusLabel: override.statusLabel ?? ticket.statusLabel,
+          inspection: nextInspection,
+          needsLogistics:
+            ticket.source === 'claim'
+              ? nextInspection?.status !== 'done'
+              : ticket.needsLogistics,
+          needsMarketplaceReply: nextStatus !== 'completed' && nextStatus !== 'rejected' && nextStatus !== 'withdrawn',
         }
       }),
     [tickets, localTicketOverrides],
@@ -426,7 +430,7 @@ export function CsWorkbench({
     && (activeSelectedIndex === -1 || activeSelectedIndex < mergedTickets.length - 1)
 
   const replyDraft = activeSelected
-    ? buildReplyDraft(activeSelected, showInspectionTools ? inspection : '', note)
+    ? buildReplyDraft(activeSelected, showInspectionTools ? draftContext : null)
     : ''
 
   const confirmNavigationIfDirty = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -517,53 +521,9 @@ export function CsWorkbench({
       || page > 1,
   )
 
-  async function handleFiles(files: FileList | null) {
-    if (!files) return
-    setMessage('사진을 압축하는 중입니다.')
-    try {
-      const next = await Promise.all(Array.from(files).slice(0, 5).map(compressImage))
-      const valid = next.filter((item) => item.size <= 1024 * 1024)
-      setAttachments(valid)
-      setMessage(
-        valid.length === next.length
-          ? '사진 압축이 완료되었습니다.'
-          : '1MB 이하로 압축된 사진만 추가했습니다.',
-      )
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : '사진 처리에 실패했습니다.')
-    }
-  }
-
-  function saveInspection() {
-    if (!activeSelected?.orderId) {
-      setMessage('주문과 연결된 CS 건만 물류 검수 메모를 저장할 수 있습니다.')
-      return
-    }
-
-    startTransition(async () => {
-      setMessage(null)
-      const res = await fetch(`/api/orders/${activeSelected.orderId}/memos`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          memoType: 'return_inspection',
-          content: replyDraft,
-          attachments,
-        }),
-      })
-      if (!res.ok) {
-        const body = await res.json().catch(() => null)
-        setMessage(body?.error ?? '검수 메모 저장에 실패했습니다.')
-        return
-      }
-      setMessage('물류 검수 내용이 CS 메모에 저장되었습니다.')
-      router.refresh()
-    })
-  }
-
   async function copyReplyDraft() {
     await navigator.clipboard.writeText(replyDraft)
-    setMessage('마켓 회신 문구를 복사했습니다.')
+    setCopyMessage('마켓 회신 문구를 복사했습니다.')
   }
 
   async function searchBarcode(event: FormEvent<HTMLFormElement>) {
@@ -845,11 +805,22 @@ export function CsWorkbench({
                       </dd>
                     </dl>
                     <Button
+                      type="button"
                       variant="outline"
                       size="sm"
                       className="mt-2"
-                      nativeButton={false}
-                      render={<Link href={`/orders/${barcodeOrder.orderId}`} />}
+                      onClick={() =>
+                        setOrderModalTarget({
+                          orderId: barcodeOrder.orderId,
+                          fallback: {
+                            marketplaceName: barcodeOrder.marketplaceName,
+                            marketplaceOrderId: barcodeOrder.marketplaceOrderId,
+                            recipientName: barcodeOrder.recipientName,
+                            trackingNumber: barcodeOrder.trackingNumber,
+                            carrierName: barcodeOrder.carrierName,
+                          },
+                        })
+                      }
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                       주문 상세
@@ -1189,6 +1160,11 @@ export function CsWorkbench({
                       <div className="text-xs text-gray-400">
                         {ticket.internalNo ? `#${ticket.internalNo}` : ticket.marketplaceReferenceId}
                       </div>
+                      {ticket.source === 'claim' && !ticket.orderId && (
+                        <span className="mt-1 inline-flex rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                          원주문 미연동
+                        </span>
+                      )}
                     </td>
                     <td className="px-3 py-3 align-top">
                       {ticket.productName ? (
@@ -1201,19 +1177,35 @@ export function CsWorkbench({
                       <div className="mt-1 line-clamp-2 text-xs text-gray-500">
                         {ticket.description ?? '내용 없음'}
                       </div>
+                      {ticket.inspection?.memo && (
+                        <div className="mt-1 line-clamp-1 text-[11px] text-blue-700">
+                          검수: {ticket.inspection.memo}
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-3 align-top">
                       <div className="flex flex-col gap-1">
-                        {ticket.needsLogistics && (
-                          <span className="inline-flex items-center gap-1 text-xs font-medium text-blue-700">
+                        {ticket.source === 'claim' && ticket.inspection?.status === 'done' ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
+                            <CheckCircle2 className="h-3 w-3" />
+                            검수 완료 · {CLAIM_INSPECTION_VERDICT_LABELS[ticket.inspection.verdict]}
+                          </span>
+                        ) : ticket.needsLogistics ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700">
                             <PackageCheck className="h-3 w-3" />
-                            물류 확인
+                            검수 대기
+                          </span>
+                        ) : null}
+                        {ticket.inspection?.inventoryReflectedAt && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                            <ShieldCheck className="h-3 w-3" />
+                            재고 반영됨
                           </span>
                         )}
                         {ticket.needsMarketplaceReply && (
                           <span className="inline-flex items-center gap-1 text-xs font-medium text-red-700">
                             <MessageSquareReply className="h-3 w-3" />
-                            회신 필요
+                            처리 필요
                           </span>
                         )}
                       </div>
@@ -1360,11 +1352,45 @@ export function CsWorkbench({
                   <dl className="grid grid-cols-[90px_1fr] gap-y-1 text-sm">
                     <dt className="text-gray-500">주문번호</dt>
                     <dd className="font-mono text-xs text-gray-900">
-                      {activeSelected.marketplaceOrderId ?? '-'}
+                      {activeSelected.marketplaceOrderId || activeSelected.orderId ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOrderModalTarget({
+                              orderId: activeSelected.orderId,
+                              fallback: {
+                                marketplaceName: activeSelected.marketplaceName,
+                                marketplaceOrderId: activeSelected.marketplaceOrderId,
+                                marketplaceReferenceId: activeSelected.marketplaceReferenceId,
+                                productName: activeSelected.productName,
+                                optionName: activeSelected.optionName,
+                                buyerName: activeSelected.buyerName,
+                                recipientName: activeSelected.recipientName,
+                                requestedAt: activeSelected.requestedAt,
+                                description: activeSelected.description,
+                                processingMemo: activeSelected.processingMemo,
+                              },
+                            })
+                          }
+                          className="font-mono text-xs font-medium text-blue-700 underline-offset-2 hover:underline"
+                        >
+                          {activeSelected.marketplaceOrderId ?? '주문 요약 보기'}
+                        </button>
+                      ) : (
+                        <span>-</span>
+                      )}
+                      {activeSelected.source === 'claim' && !activeSelected.orderId && (
+                        <span className="ml-1.5 inline-flex rounded bg-slate-100 px-1.5 py-0.5 font-sans text-[10px] font-medium text-slate-600">
+                          원주문 미연동
+                        </span>
+                      )}
                     </dd>
                     <dt className="text-gray-500">상품</dt>
                     <dd data-no-translate className="text-gray-900">
                       {activeSelected.productName ?? '-'}
+                      {activeSelected.optionName && (
+                        <span className="ml-1 text-xs text-gray-500">({activeSelected.optionName})</span>
+                      )}
                     </dd>
                     <dt className="text-gray-500">고객</dt>
                     <dd className="text-gray-900">
@@ -1372,26 +1398,96 @@ export function CsWorkbench({
                     </dd>
                     {activeSelected.source !== 'inquiry' && (
                       <>
-                        <dt className="text-gray-500">내용</dt>
+                        <dt className="text-gray-500">사유</dt>
                         <dd className="whitespace-pre-wrap text-gray-900">
                           {activeSelected.description ?? '-'}
                         </dd>
+                        {activeSelected.processingMemo && (
+                          <>
+                            <dt className="text-gray-500">처리메모</dt>
+                            <dd className="whitespace-pre-wrap text-xs text-gray-700">
+                              {activeSelected.processingMemo}
+                            </dd>
+                          </>
+                        )}
                       </>
                     )}
                     {activeSelected.answeredAt && (<> <dt className="text-gray-500">답변일시</dt><dd className="text-gray-900">{formatDateTime(activeSelected.answeredAt)}</dd> </>)}
                     {activeSelected.answerText && (<> <dt className="text-gray-500">답변</dt><dd className="whitespace-pre-wrap rounded bg-emerald-50/60 p-2 text-xs text-gray-900">{activeSelected.answerText}</dd> </>)}
                   </dl>
-                  {activeSelected.orderId && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      nativeButton={false}
-                      render={<Link href={`/orders/${activeSelected.orderId}`} />}
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      주문 상세
-                    </Button>
+                  {activeSelected.source === 'claim' && (activeSelected.images?.length ?? 0) > 0 && (
+                    <div className="space-y-1 pt-1">
+                      <div className="text-[11px] font-medium text-gray-500">
+                        고객 첨부 사진 ({activeSelected.images!.length}장)
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {activeSelected.images!.map((url, idx) => (
+                          <a
+                            key={`${activeSelected.id}-cust-img-${idx}`}
+                            href={url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="block h-14 w-14 overflow-hidden rounded border bg-gray-50 hover:border-blue-400"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={url}
+                              alt={`고객 첨부 사진 ${idx + 1}`}
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              className="h-full w-full object-cover"
+                            />
+                          </a>
+                        ))}
+                      </div>
+                    </div>
                   )}
+                  <div className="flex flex-wrap gap-1.5">
+                    {(activeSelected.orderId || activeSelected.marketplaceOrderId) && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          setOrderModalTarget({
+                            orderId: activeSelected.orderId,
+                            fallback: {
+                              marketplaceName: activeSelected.marketplaceName,
+                              marketplaceOrderId: activeSelected.marketplaceOrderId,
+                              marketplaceReferenceId: activeSelected.marketplaceReferenceId,
+                              productName: activeSelected.productName,
+                              optionName: activeSelected.optionName,
+                              buyerName: activeSelected.buyerName,
+                              recipientName: activeSelected.recipientName,
+                              requestedAt: activeSelected.requestedAt,
+                              description: activeSelected.description,
+                              processingMemo: activeSelected.processingMemo,
+                            },
+                          })
+                        }
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        주문 상세
+                      </Button>
+                    )}
+                    {activeSelected.source === 'claim' && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        nativeButton={false}
+                        render={
+                          <Link
+                            href={`/orders/claims?search=${encodeURIComponent(
+                              activeSelected.marketplaceOrderId ?? activeSelected.marketplaceReferenceId,
+                            )}`}
+                          />
+                        }
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        클레임 관리에서 보기
+                      </Button>
+                    )}
+                  </div>
                 </section>
 
                 {activeSelected.source === 'inquiry' && (
@@ -1408,70 +1504,39 @@ export function CsWorkbench({
                   </section>
                 )}
 
-                {showInspectionTools && (
-                  <section className="rounded border bg-gray-50 p-3">
-                    <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-gray-950">
-                      <PackageCheck className="h-4 w-4" />
-                      물류 검수
-                    </div>
-                    <label className="text-xs font-medium text-gray-600">검수 결과</label>
-                    <select
-                      value={inspection}
-                      onChange={(e) => setInspection(e.target.value)}
-                      className="mt-1 h-8 w-full rounded border bg-white px-2 text-sm"
-                    >
-                      {INSPECTION_OPTIONS.map((option) => (
-                        <option key={option} value={option}>
-                          {option}
-                        </option>
-                      ))}
-                    </select>
-
-                    <label className="mt-3 block text-xs font-medium text-gray-600">검수 메모</label>
-                    <textarea
-                      value={note}
-                      onChange={(e) => setNote(e.target.value)}
-                      rows={4}
-                      placeholder="파손 위치, 구성품 누락, 재판매 가능 여부 등을 남겨주세요."
-                      className="mt-1 w-full resize-none rounded border bg-white px-2 py-2 text-sm outline-none focus:border-gray-400"
-                    />
-
-                    <div className="mt-3">
-                      <label className="flex h-24 cursor-pointer flex-col items-center justify-center rounded border border-dashed bg-white text-sm text-gray-500 hover:bg-gray-50">
-                        <Camera className="mb-1 h-5 w-5" />
-                        문제 사진 추가
-                        <span className="text-[11px] text-gray-400">
-                          최대 5장, 업로드 전 1MB 이하 압축
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          multiple
-                          className="hidden"
-                          onChange={(e) => handleFiles(e.target.files)}
-                        />
-                      </label>
-                      {attachments.length > 0 && (
-                        <div className="mt-2 grid grid-cols-2 gap-2">
-                          {attachments.map((attachment) => (
-                            <div
-                              key={attachment.name}
-                              className="flex items-center gap-2 rounded border bg-white px-2 py-1 text-xs"
-                            >
-                              <FileImage className="h-3.5 w-3.5 text-gray-500" />
-                              <span className="min-w-0 flex-1 truncate">{attachment.name}</span>
-                              <span className="text-gray-400">
-                                {Math.ceil(attachment.size / 1024)}KB
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      <p className="mt-2 text-[11px] text-gray-500">
-                        저장된 검수 첨부는 30일 보관 대상으로 표시됩니다.
-                      </p>
-                    </div>
-                  </section>
+                {showInspectionTools && activeSelected.source === 'claim' && (
+                  <ClaimInspectionPanel
+                    key={activeSelected.id}
+                    claimId={activeSelected.id}
+                    claimType={activeSelected.type}
+                    claimStatus={activeSelected.status}
+                    orderId={activeSelected.orderId}
+                    initialInspection={activeSelected.inspection ?? null}
+                    onDraftContextChange={setDraftContext}
+                    onInspectionSaved={({ claimStatus: nextStatus, inspection: nextInspection }) => {
+                      setLocalTicketOverrides((current) => ({
+                        ...current,
+                        [`claim-${activeSelected.id}`]: {
+                          status: nextStatus,
+                          statusLabel:
+                            CLAIM_STATUS_LABELS[nextStatus as ClaimStatus] ?? nextStatus,
+                          inspection: nextInspection,
+                        },
+                      }))
+                      router.refresh()
+                    }}
+                    onStatusChanged={(nextStatus) => {
+                      setLocalTicketOverrides((current) => ({
+                        ...current,
+                        [`claim-${activeSelected.id}`]: {
+                          ...current[`claim-${activeSelected.id}`],
+                          status: nextStatus,
+                          statusLabel: CLAIM_STATUS_LABELS[nextStatus] ?? nextStatus,
+                        },
+                      }))
+                      router.refresh()
+                    }}
+                  />
                 )}
 
                 {activeSelected.source === 'inquiry' ? (
@@ -1509,7 +1574,7 @@ export function CsWorkbench({
                     <textarea
                       value={replyDraft}
                       readOnly
-                      rows={7}
+                      rows={6}
                       className="w-full resize-none rounded border bg-gray-50 px-2 py-2 text-sm text-gray-700"
                     />
                     <div className="flex gap-2">
@@ -1517,19 +1582,8 @@ export function CsWorkbench({
                         <Clipboard className="h-3.5 w-3.5" />
                         문구 복사
                       </Button>
-                      {showInspectionTools && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={saveInspection}
-                          disabled={isPending}
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          검수 저장
-                        </Button>
-                      )}
                     </div>
-                    {message && <p className="text-xs text-gray-600">{message}</p>}
+                    {copyMessage && <p className="text-xs text-gray-600">{copyMessage}</p>}
                   </section>
                 )}
               </div>
@@ -1541,6 +1595,12 @@ export function CsWorkbench({
           )}
         </aside>
       </div>
+      <CsOrderDetailModal
+        open={Boolean(orderModalTarget)}
+        onClose={() => setOrderModalTarget(null)}
+        orderId={orderModalTarget?.orderId ?? null}
+        fallback={orderModalTarget?.fallback ?? null}
+      />
     </div>
   )
 }

@@ -39,6 +39,7 @@ import {
   PURCHASE_URGENCY_STATUS_LABELS,
 } from '@/lib/purchasing/purchase-urgency'
 import { Purchase1688History } from './purchase-1688-history'
+import { PurchaseBulkPaymentField } from './purchase-bulk-payment-field'
 import { PurchaseRequestMemo } from './purchase-request-memo'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -251,6 +252,8 @@ export async function PurchasingOrdersView({
   const showPriceComparison = isMainOrders && status === 'purchase_completed'
   const isSsj = authorization?.email?.trim().toLowerCase().split('@')[0] === 'ssj'
   const showPaymentControls = !isSsj && (status === 'purchased' || status === 'purchase_completed')
+  const showPurchasePaymentStatus = status === 'purchase_completed'
+  const paymentColumnLabel = showPurchasePaymentStatus ? '결제 상태 / 대량' : '대량결제대기'
   const showPurchaseDateColumn = isMainOrders && ['china_arrived', 'outbound_requested', 'completed'].includes(status)
   const showCostColumns = !isPurchaseReviewList && (isMainOrders || showCosts)
   const newProductFirstSaleItems = isRequestedStatus
@@ -287,7 +290,7 @@ export async function PurchasingOrdersView({
     ...(showPurchaseDateColumn ? [{ id: 'purchase-date', label: '구매날짜' }] : []),
     ...(isMainOrders && (status === 'purchase_completed' || status === 'inspecting') ? [{ id: 'purchase-date', label: '구매날짜', field: true }] : []),
     ...(showPriceComparison ? [{ id: 'price', label: '구매가격' }] : []),
-    ...(showPaymentControls ? [{ id: 'payment', label: '결제 상태 / 대량' }] : []),
+    ...(showPaymentControls ? [{ id: 'payment', label: paymentColumnLabel }] : []),
     ...(overdueOnly ? [{ id: 'delay', label: '지연 사유' }] : []),
     { id: 'actions', label: '상태 변경' },
     ...(canDelete ? [{ id: 'delete', label: '삭제' }] : []),
@@ -866,7 +869,7 @@ export async function PurchasingOrdersView({
                   )}
                   {showPurchaseDateColumn && <th data-purchase-column="purchase-date" className="whitespace-nowrap px-3 py-2 text-center font-medium">구매날짜</th>}
                   {showPriceComparison && <th data-purchase-column="price" className="w-px whitespace-nowrap px-2 py-2 text-center font-medium">구매가격</th>}
-                  {showPaymentControls ? <th data-purchase-column="payment" className="w-px whitespace-nowrap px-2 py-2 text-center font-medium">결제 상태 / 대량</th> : null}
+                  {showPaymentControls ? <th data-purchase-column="payment" className="w-px whitespace-nowrap px-2 py-2 text-center font-medium">{paymentColumnLabel}</th> : null}
                   {overdueOnly ? <th data-purchase-column="delay" className="min-w-[340px] px-3 py-2 font-medium">지연 사유</th> : null}
                   <th data-purchase-column="actions" className="w-px whitespace-nowrap px-2 py-2 text-center font-medium">상태 변경</th>
                   {canDelete && <th data-purchase-column="delete" className="w-px whitespace-nowrap px-2 py-2 text-center font-medium">삭제</th>}
@@ -1185,15 +1188,15 @@ export async function PurchasingOrdersView({
                       {showPaymentControls ? (
                         <td data-purchase-column="payment" className="px-2 py-2 text-center align-middle">
                           {item.id ? (
-                            <PurchasePaymentStatusField
-                              key={`${item.id}:${item.paymentStatus}:${item.bulkPaymentPending}:${item.bulkPaymentDueDate ?? ''}`}
-                              id={item.id}
-                              paymentStatus={item.paymentStatus}
-                              paidAt={item.paymentPaidAt}
-                              enabled={item.status !== 'purchased'}
-                              bulkPaymentPending={item.bulkPaymentPending}
-                              bulkPaymentDueDate={item.bulkPaymentDueDate}
-                            />
+                            <div className="flex flex-col items-center">
+                              {showPurchasePaymentStatus && (
+                                <PurchasePaymentStatusField key={`${item.id}:${item.paymentStatus}`} id={item.id}
+                                  paymentStatus={item.paymentStatus} paidAt={item.paymentPaidAt} />
+                              )}
+                              <PurchaseBulkPaymentField key={`${item.id}:${item.bulkPaymentPending}:${item.bulkPaymentDueDate ?? ''}`}
+                                id={item.id} productName={item.productName} bulkPaymentPending={item.bulkPaymentPending}
+                                bulkPaymentDueDate={item.bulkPaymentDueDate} />
+                            </div>
                           ) : '-'}
                         </td>
                       ) : null}

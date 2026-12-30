@@ -1,10 +1,11 @@
 import type { Metadata } from 'next'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { analyticsMonthKey, type MarketplaceSalesRow } from '@/lib/analytics/sales-dashboard'
+import type { MarketplaceSalesRow } from '@/lib/analytics/sales-dashboard'
 import { SalesTable } from './sales-table'
 import { loadDashboardSales } from './dashboard-sales'
 import { SalesSummary } from './sales-summary'
+import { SalesComparison } from './sales-comparison'
 
 export const metadata: Metadata = { title: '매출 대시보드' }
 
@@ -12,17 +13,21 @@ export default async function AnalyticsOverviewPage({ searchParams }: { searchPa
   const user = await getCurrentUser()
   if (!user) return null
   const params = await searchParams
-  const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(params.month ?? '') ? params.month! : analyticsMonthKey()
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+  const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(params.month ?? '') ? params.month! : today.slice(0, 7)
   const userId = await getWorkspaceUserId(user.id)
   const [year, monthNumber] = month.split('-').map(Number)
   const previousDate = new Date(Date.UTC(year, monthNumber - 2, 1))
+  const twoMonthsAgoDate = new Date(Date.UTC(year, monthNumber - 3, 1))
   const nextDate = new Date(Date.UTC(year, monthNumber, 1))
   const previousMonth = previousDate.toISOString().slice(0, 7)
+  const twoMonthsAgo = twoMonthsAgoDate.toISOString().slice(0, 7)
   const nextMonth = nextDate.toISOString().slice(0, 7)
   const currentDays = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate()
   const previousDays = new Date(Date.UTC(year, monthNumber - 1, 0)).getUTCDate()
+  const throughDay = month === today.slice(0, 7) ? Number(today.slice(8, 10)) : month < today.slice(0, 7) ? currentDays : 0
   let source: Awaited<ReturnType<typeof loadDashboardSales>> | null = null
-  try { source = await loadDashboardSales(userId, `${previousMonth}-01`, `${nextMonth}-01`) }
+  try { source = await loadDashboardSales(userId, `${twoMonthsAgo}-01`, `${nextMonth}-01`, throughDay) }
   catch (error) { console.error('sales dashboard summary failed:', error instanceof Error ? error.message : 'unknown error') }
   const toRows = (key: string): MarketplaceSalesRow[] => (source ?? []).filter((row) => row.month === key).map((row) => ({
     marketplaceId: row.marketplaceId, marketplaceName: row.marketplaceName,
@@ -31,6 +36,7 @@ export default async function AnalyticsOverviewPage({ searchParams }: { searchPa
   })).sort((a, b) => b.sales - a.sales)
   const rows = toRows(month)
   const previous = toRows(previousMonth)
+  const previousSamePeriod = throughDay > 0 && source ? Object.fromEntries(source.filter((row) => row.month === previousMonth).map((row) => [row.marketplaceId, Number(row.samePeriodSales)])) : undefined
   const totals: MarketplaceSalesRow = { marketplaceId: 'total', marketplaceName: '합계', sales: rows.reduce((sum, row) => sum + row.sales, 0), paidShippingFee: rows.reduce((sum, row) => sum + row.paidShippingFee, 0), marketplaceFee: 0, productCost: 0, actualShippingFee: 0, shippingMargin: 0, boxCost: 0, finalProfit: 0, profitRate: null, hasProfitData: false }
 
   return <div className="space-y-5 text-center">
@@ -38,8 +44,10 @@ export default async function AnalyticsOverviewPage({ searchParams }: { searchPa
     <p className="border-l-2 border-amber-500 px-3 py-2 text-sm text-muted-foreground">출고반영 및 로켓·대량 매출 기준입니다. 예상 매출과 이익은 보고파일 기준 집계 연결 중입니다.</p>
     {source === null && <div role="alert" className="border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">매출 자료를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.</div>}
     <SalesSummary sales={source === null ? null : totals.sales} paidShippingFee={source === null ? null : totals.paidShippingFee} />
+    <SalesComparison months={[previousMonth, twoMonthsAgo]} throughDay={throughDay} rows={source} />
     {source !== null && <>
-      <SalesTable rows={rows} totals={totals} previousRows={previous} completeMonth={month < analyticsMonthKey() && currentDays >= previousDays} costsUnavailable />
+      <p className="text-xs text-muted-foreground">상단 비교는 결제배송비 포함, 쇼핑몰별 전달 비교는 상품매출 기준입니다.</p>
+      <SalesTable rows={rows} totals={totals} previousRows={previous} previousSamePeriod={previousSamePeriod} completeMonth={month < today.slice(0, 7) && currentDays >= previousDays} costsUnavailable />
     </>}
   </div>
 }

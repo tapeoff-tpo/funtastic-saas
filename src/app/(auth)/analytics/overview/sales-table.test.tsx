@@ -22,6 +22,12 @@ describe('SalesTable', () => {
     expect(cells.slice(-3).map((cell) => cell.textContent)).toEqual(['100', '-', '-'])
   })
 
+  it('shows actual same-period values for an incomplete month when available', () => {
+    render(<SalesTable rows={[row]} totals={row} previousRows={[{ ...row, sales: 100 }]} previousSamePeriod={{ shop: 60 }} completeMonth={false} />)
+    const cells = within(within(screen.getByRole('table')).getAllByRole('row')[1]).getAllByRole('cell')
+    expect(cells.slice(-3).map((cell) => cell.textContent)).toEqual(['100', '60', '+100.0%'])
+  })
+
   it('does not show zero for unavailable costs', () => {
     render(<SalesTable rows={[row]} totals={row} previousRows={[]} completeMonth={false} costsUnavailable />)
     const cells = within(within(screen.getByRole('table')).getAllByRole('row')[1]).getAllByRole('cell')

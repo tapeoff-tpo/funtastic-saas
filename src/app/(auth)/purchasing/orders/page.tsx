@@ -940,9 +940,15 @@ export async function PurchasingOrdersView({
                         item.masterPurchaseShippingCny,
                       )
                       : null
-                    const displayStatusLabel = isPurchaseReviewList && item.reviewStatus
-                      ? PURCHASE_REVIEW_LIST_STATUS_LABELS[item.reviewStatus]
-                      : PURCHASE_REQUEST_STATUS_LABELS[item.status]
+                    const isUrgentRequest = isMainOrders && item.status === 'purchased' && purchaseUrgencyStatus === 'urgent'
+                    const statusBadgeClassName = isUrgentRequest
+                      ? 'border-orange-400 bg-orange-100 font-semibold text-orange-950 dark:border-orange-400 dark:bg-orange-950 dark:text-orange-200'
+                      : undefined
+                    const displayStatusLabel = isUrgentRequest
+                      ? PURCHASE_URGENCY_STATUS_LABELS.urgent
+                      : isPurchaseReviewList && item.reviewStatus
+                        ? PURCHASE_REVIEW_LIST_STATUS_LABELS[item.reviewStatus]
+                        : PURCHASE_REQUEST_STATUS_LABELS[item.status]
                     const priorityRank = 'purchasePriorityRank' in item ? item.purchasePriorityRank : null
                      const inspectionImageId = ['purchase_completed', 'inspecting', 'china_arrived'].includes(item.status) ? item.id : null
                     return (
@@ -958,9 +964,10 @@ export async function PurchasingOrdersView({
                       </td>
                       <td data-purchase-column="status" className="px-2 py-2 text-center align-middle">
                         {isMainOrders && item.status !== 'requested' && item.id ? (
-                          <PurchaseRequestMemo key={item.memo} id={item.id} label={displayStatusLabel} completed={item.status === 'completed'} memo={item.memo} productName={item.productName} />
+                          <PurchaseRequestMemo key={item.memo} id={item.id} label={displayStatusLabel} completed={item.status === 'completed'}
+                            badgeClassName={statusBadgeClassName} memo={item.memo} productName={item.productName} />
                         ) : (
-                          <Badge variant={item.status === 'completed' ? 'default' : 'secondary'}>{displayStatusLabel}</Badge>
+                          <Badge variant={item.status === 'completed' ? 'default' : 'secondary'} className={statusBadgeClassName}>{displayStatusLabel}</Badge>
                         )}
                         {priorityRank !== null && <PurchaseReviewPriority rank={priorityRank} rawData={item.rawData} />}
                         {item.id && inspectionIssueCount > 0 && <div className="mt-1">
@@ -979,7 +986,7 @@ export async function PurchasingOrdersView({
                             이카운트 확인 {formatNumber(ecountConfirmedWithoutRemainingStock)}개 · 잔량 0개
                           </div>
                         )}
-                        {!isPurchaseReviewList && purchaseUrgencyStatus ? (
+                        {!isPurchaseReviewList && !isUrgentRequest && purchaseUrgencyStatus ? (
                           <div className="mt-1">
                             <Badge
                               className="border-orange-300 bg-orange-100 px-1.5 text-[11px] font-semibold text-orange-800 hover:bg-orange-100"

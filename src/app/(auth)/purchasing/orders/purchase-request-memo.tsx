@@ -4,10 +4,11 @@ import { useRef, useState, type FormEvent } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 
-export function PurchaseRequestMemo({ id, label, memo, productName, completed = false }: {
+export function PurchaseRequestMemo({ id, label, memo, productName, completed = false, badgeClassName }: {
   id: string
   label: string
   completed?: boolean
+  badgeClassName?: string
   memo: string | null
   productName: string
 }) {
@@ -55,7 +56,8 @@ export function PurchaseRequestMemo({ id, label, memo, productName, completed = 
         dialog.current?.showModal()
       }}
     >
-      <Badge variant={completed && !savedMemo ? 'default' : 'secondary'} className={savedMemo ? 'border-amber-300 bg-amber-100 text-amber-900' : undefined}>
+      <Badge variant={completed && !savedMemo ? 'default' : 'secondary'}
+        className={badgeClassName ?? (savedMemo ? 'border-amber-300 bg-amber-100 text-amber-900' : undefined)}>
         {label}{savedMemo && ' (특이사항)'}
       </Badge>
     </button>

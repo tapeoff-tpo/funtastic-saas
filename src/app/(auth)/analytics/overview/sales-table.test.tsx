@@ -33,4 +33,13 @@ describe('SalesTable', () => {
     const cells = within(within(screen.getByRole('table')).getAllByRole('row')[1]).getAllByRole('cell')
     expect([cells[3].textContent, cells[5].textContent, cells[6].textContent]).toEqual(['-', '-', '-'])
   })
+
+  it('shows a matched estimated fee but never a partial total as complete', () => {
+    const other = { ...row, marketplaceId: 'unknown', marketplaceName: '미설정' }
+    render(<SalesTable rows={[row, other]} totals={row} previousRows={[]} completeMonth={false} costsUnavailable fees={{ shop: 12 }} />)
+    const tableRows = within(screen.getByRole('table')).getAllByRole('row')
+    expect(within(tableRows[1]).getAllByRole('cell')[3]).toHaveTextContent('12')
+    expect(within(tableRows[2]).getAllByRole('cell')[3]).toHaveTextContent('확인 필요')
+    expect(within(tableRows[3]).getAllByRole('cell')[3]).toHaveTextContent('확인 필요')
+  })
 })

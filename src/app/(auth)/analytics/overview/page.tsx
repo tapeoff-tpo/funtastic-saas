@@ -6,6 +6,7 @@ import { SalesTable } from './sales-table'
 import { loadDashboardSales } from './dashboard-sales'
 import { SalesSummary } from './sales-summary'
 import { SalesComparison } from './sales-comparison'
+import { loadDashboardFeeRates } from './dashboard-fees'
 
 export const metadata: Metadata = { title: '매출 대시보드' }
 
@@ -29,12 +30,19 @@ export default async function AnalyticsOverviewPage({ searchParams }: { searchPa
   let source: Awaited<ReturnType<typeof loadDashboardSales>> | null = null
   try { source = await loadDashboardSales(userId, `${twoMonthsAgo}-01`, `${nextMonth}-01`, throughDay) }
   catch (error) { console.error('sales dashboard summary failed:', error instanceof Error ? error.message : 'unknown error') }
+  let feeRates = new Map<string, number>()
+  try { feeRates = await loadDashboardFeeRates(userId) }
+  catch (error) { console.error('sales dashboard fee settings failed:', error instanceof Error ? error.message : 'unknown error') }
   const toRows = (key: string): MarketplaceSalesRow[] => (source ?? []).filter((row) => row.month === key).map((row) => ({
     marketplaceId: row.marketplaceId, marketplaceName: row.marketplaceName,
     sales: Number(row.sales), paidShippingFee: Number(row.paidShippingFee), marketplaceFee: 0, productCost: 0,
     actualShippingFee: 0, shippingMargin: 0, boxCost: 0, finalProfit: 0, profitRate: null, hasProfitData: false,
   })).sort((a, b) => b.sales - a.sales)
   const rows = toRows(month)
+  const fees = Object.fromEntries(rows.flatMap((row) => {
+    const rate = feeRates.get(row.marketplaceId)
+    return rate === undefined ? [] : [[row.marketplaceId, row.sales * rate / 100]]
+  })) as Record<string, number>
   const previous = toRows(previousMonth)
   const previousSamePeriod = throughDay > 0 && source ? Object.fromEntries(source.filter((row) => row.month === previousMonth).map((row) => [row.marketplaceId, Number(row.samePeriodSales)])) : undefined
   const totals: MarketplaceSalesRow = { marketplaceId: 'total', marketplaceName: '합계', sales: rows.reduce((sum, row) => sum + row.sales, 0), paidShippingFee: rows.reduce((sum, row) => sum + row.paidShippingFee, 0), marketplaceFee: 0, productCost: 0, actualShippingFee: 0, shippingMargin: 0, boxCost: 0, finalProfit: 0, profitRate: null, hasProfitData: false }
@@ -46,8 +54,8 @@ export default async function AnalyticsOverviewPage({ searchParams }: { searchPa
     <SalesSummary sales={source === null ? null : totals.sales} paidShippingFee={source === null ? null : totals.paidShippingFee} />
     <SalesComparison months={[previousMonth, twoMonthsAgo]} throughDay={throughDay} rows={source} />
     {source !== null && <>
-      <p className="text-xs text-muted-foreground">상단 비교는 결제배송비 포함, 쇼핑몰별 전달 비교는 상품매출 기준입니다.</p>
-      <SalesTable rows={rows} totals={totals} previousRows={previous} previousSamePeriod={previousSamePeriod} completeMonth={month < today.slice(0, 7) && currentDays >= previousDays} costsUnavailable />
+      <p className="text-xs text-muted-foreground">상단 비교는 결제배송비 포함, 쇼핑몰별 전달 비교는 상품매출 기준입니다. 수수료는 상품매출에 설정 수수료율을 적용한 예상 금액입니다.</p>
+      <SalesTable rows={rows} totals={totals} previousRows={previous} previousSamePeriod={previousSamePeriod} fees={fees} completeMonth={month < today.slice(0, 7) && currentDays >= previousDays} costsUnavailable />
     </>}
   </div>
 }

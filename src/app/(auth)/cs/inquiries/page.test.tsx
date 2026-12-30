@@ -230,7 +230,7 @@ describe('/cs/inquiries page top cleanup & preserved panels', () => {
       },
       total: 0,
       marketplaces: [],
-      normalizedReplyStatus: '',
+      normalizedReplyStatus: 'active',
     })
 
     const el50 = await CsInquiriesPage({

@@ -88,6 +88,35 @@ const VALID_POST_ACTIONS = [
 ] as const
 type PostAction = (typeof VALID_POST_ACTIONS)[number]
 
+interface OrcaInquiryWebhookPayload {
+  event: 'inquiry.approved' | 'inquiry.held'
+  inquiryId: string
+  marketplaceId: string
+  externalInquiryId: string
+  triggeredAt: string
+  holdReason?: string
+}
+
+async function notifyOrcaInquiryWebhook(payload: OrcaInquiryWebhookPayload): Promise<void> {
+  const rawUrl = process.env.ORCA_INQUIRY_WEBHOOK_URL?.trim()
+  if (!rawUrl) return
+
+  let parsedUrl: URL
+  try {
+    parsedUrl = new URL(rawUrl)
+  } catch {
+    return
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') return
+
+  await fetch(parsedUrl.toString(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(4000),
+  }).catch(() => {})
+}
+
 function isKnownState(value: string | null | undefined): value is InquiryReplyState {
   return Boolean(value && (INQUIRY_REPLY_STATES as readonly string[]).includes(value))
 }
@@ -513,7 +542,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     | { status: 404; payload: Record<string, unknown> }
     | { status: 409; payload: Record<string, unknown> }
     | { status: 503; payload: Record<string, unknown> }
-    | { status: 200; payload: Record<string, unknown> }
+    | { status: 200; payload: Record<string, unknown>; webhookPayload?: OrcaInquiryWebhookPayload }
 
   let outcome: TxOutcome
   try {
@@ -522,6 +551,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       .select({
         id: inquiries.id,
         marketplaceId: inquiries.marketplaceId,
+        marketplaceInquiryId: inquiries.marketplaceInquiryId,
         answeredAt: inquiries.answeredAt,
         rawData: inquiries.rawData,
       })
@@ -991,6 +1021,27 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     )
     const nextEvents = serializeEvents(await loadEvents())
 
+    let webhookPayload: OrcaInquiryWebhookPayload | undefined
+    if (action === 'approve' && savedJob.state === 'approved') {
+      webhookPayload = {
+        event: 'inquiry.approved',
+        inquiryId: inquiryRow.id,
+        marketplaceId: inquiryRow.marketplaceId,
+        externalInquiryId: inquiryRow.marketplaceInquiryId,
+        triggeredAt: now.toISOString(),
+      }
+    } else if (action === 'hold' && savedJob.state === 'held') {
+      const holdSummary = nextHoldReason?.trim().slice(0, 200)
+      webhookPayload = {
+        event: 'inquiry.held',
+        inquiryId: inquiryRow.id,
+        marketplaceId: inquiryRow.marketplaceId,
+        externalInquiryId: inquiryRow.marketplaceInquiryId,
+        triggeredAt: now.toISOString(),
+        ...(holdSummary ? { holdReason: holdSummary } : {}),
+      }
+    }
+
     return {
       status: 200,
       payload: {
@@ -999,6 +1050,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         draft: buildBackwardCompatibleDraft(nextSnapshot),
         answeredAt: syncedInquiry[0]?.answeredAt ? syncedInquiry[0].answeredAt.toISOString() : null,
       },
+      ...(webhookPayload ? { webhookPayload } : {}),
     }
     })
   } catch (error) {
@@ -1076,15 +1128,32 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           condition,
         ),
       )
-      .returning({ id: inquiries.id })
+      .returning({
+        id: inquiries.id,
+        marketplaceId: inquiries.marketplaceId,
+        marketplaceInquiryId: inquiries.marketplaceInquiryId,
+      })
     if (!rows.length) {
       return NextResponse.json(
         { error: '초안이 변경되었거나 이미 답변된 문의입니다. 다시 불러와 확인해주세요.' },
         { status: 409 },
       )
     }
+    if (action === 'approve') {
+      await notifyOrcaInquiryWebhook({
+        event: 'inquiry.approved',
+        inquiryId: rows[0].id,
+        marketplaceId: rows[0].marketplaceId,
+        externalInquiryId: rows[0].marketplaceInquiryId,
+        triggeredAt: nowIso,
+      })
+    }
     const fallbackReply = buildReplySnapshot(null, { _csDraft: draft }, null)
     return NextResponse.json({ draft, reply: fallbackReply, events: [] })
+  }
+
+  if (outcome.status === 200 && outcome.webhookPayload) {
+    await notifyOrcaInquiryWebhook(outcome.webhookPayload)
   }
 
   return NextResponse.json(outcome.payload, { status: outcome.status })

@@ -44,11 +44,20 @@ export type InquiryReplyEventType = (typeof INQUIRY_REPLY_EVENT_TYPES)[number]
 export const INQUIRY_SUMMARY_BUCKETS = [
   { key: 'unanswered', label: '미답변', states: ['pending', 'drafted'] as const },
   { key: 'queued_processing', label: '등록대기·처리중', states: ['approved', 'processing'] as const },
-  { key: 'completed', label: '등록완료', states: ['completed'] as const },
   { key: 'failed_held', label: '보류·실패', states: ['held', 'failed'] as const },
+  { key: 'completed', label: '등록완료', states: ['completed'] as const },
 ] as const
 
 export type InquirySummaryBucketKey = (typeof INQUIRY_SUMMARY_BUCKETS)[number]['key']
+
+export const ACTIVE_INQUIRY_REPLY_STATES: readonly InquiryReplyState[] = [
+  'pending',
+  'drafted',
+  'approved',
+  'processing',
+  'failed',
+  'held',
+]
 
 export const INQUIRY_PAGE_SIZE_OPTIONS = [15, 25, 50] as const
 export type InquiryPageSizeOption = (typeof INQUIRY_PAGE_SIZE_OPTIONS)[number]
@@ -63,7 +72,8 @@ export function normalizeInquiryPageSize(raw?: string | number | null): InquiryP
 }
 
 export type InquiryReplyStatusFilterValue =
-  | ''
+  | 'active'
+  | 'all'
   | InquirySummaryBucketKey
   | 'pending'
   | 'drafted'
@@ -76,17 +86,18 @@ export const INQUIRY_STATUS_FILTER_OPTIONS: ReadonlyArray<{
   value: InquiryReplyStatusFilterValue
   label: string
 }> = [
-  { value: '', label: '전체 상태' },
+  { value: 'active', label: '진행·미답변 (완료 숨김)' },
+  { value: 'all', label: '전체 상태 (완료 포함)' },
   { value: 'unanswered', label: '미답변 (미작성+초안)' },
   { value: 'pending', label: '미답변 · 초안 없음' },
   { value: 'drafted', label: '미답변 · 초안 준비' },
   { value: 'queued_processing', label: '등록대기·처리중' },
   { value: 'approved', label: '등록대기' },
   { value: 'processing', label: '처리중' },
-  { value: 'completed', label: '등록완료' },
   { value: 'failed_held', label: '보류·실패' },
   { value: 'held', label: '보류' },
   { value: 'failed', label: '등록실패' },
+  { value: 'completed', label: '등록완료' },
 ]
 
 export function normalizeInquiryReplyStatusFilter(
@@ -97,8 +108,11 @@ export function normalizeInquiryReplyStatusFilter(
   states: InquiryReplyState[] | null
 } {
   const raw = (replyStatus?.trim() || legacyStatus?.trim() || '').toLowerCase()
-  if (!raw || raw === 'all') {
-    return { filterValue: '', states: null }
+  if (!raw || raw === 'active') {
+    return { filterValue: 'active', states: [...ACTIVE_INQUIRY_REPLY_STATES] }
+  }
+  if (raw === 'all') {
+    return { filterValue: 'all', states: null }
   }
 
   switch (raw) {
@@ -112,6 +126,7 @@ export function normalizeInquiryReplyStatusFilter(
     case 'draft':
       return { filterValue: 'drafted', states: ['drafted'] }
     case 'queued_processing':
+    case 'queued':
     case 'dispatching':
     case 'in_progress':
       return { filterValue: 'queued_processing', states: ['approved', 'processing'] }
@@ -123,6 +138,7 @@ export function normalizeInquiryReplyStatusFilter(
       return { filterValue: 'completed', states: ['completed'] }
     case 'failed_held':
     case 'held_failed':
+    case 'attention':
     case 'rejected':
       return { filterValue: 'failed_held', states: ['held', 'failed'] }
     case 'failed':
@@ -130,7 +146,7 @@ export function normalizeInquiryReplyStatusFilter(
     case 'held':
       return { filterValue: 'held', states: ['held'] }
     default:
-      return { filterValue: '', states: null }
+      return { filterValue: 'active', states: [...ACTIVE_INQUIRY_REPLY_STATES] }
   }
 }
 

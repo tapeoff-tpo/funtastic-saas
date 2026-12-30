@@ -276,16 +276,31 @@ describe('Phase 1 inquiry recollection protection', () => {
 
 describe('Phase 1 inquiry summary GROUP BY & filters (claim separation + backward compatibility)', () => {
 
-  it('preserves open-first and latest ordering and marketplace answer details', async () => {
+  it('hides completed inquiries by default, shows them with replyStatus=all or completed, and preserves open-first/latest ordering and marketplace answer details', async () => {
     await db.insert(inquiries).values([
       { userId: WORKSPACE_MAIN, marketplaceId: 'ohouse', marketplaceInquiryId: 'old-open', inquiryType: 'product', question: 'open', requestedAt: new Date('2026-12-01T00:00:00Z') },
       { userId: WORKSPACE_MAIN, marketplaceId: 'ohouse', marketplaceInquiryId: 'new-done', inquiryType: 'product', question: 'done', requestedAt: new Date('2026-12-02T00:00:00Z'), answeredAt: new Date('2026-12-03T00:00:00Z'), rawData: { answer: 'marketplace reply' } },
     ])
-    const openFirst = await getInquiryWorkbenchData(WORKSPACE_MAIN)
+    // Default view (no replyStatus) hides completed inquiries while summary still counts all
+    const defaultActive = await getInquiryWorkbenchData(WORKSPACE_MAIN)
+    expect(defaultActive.normalizedReplyStatus).toBe('active')
+    expect(defaultActive.total).toBe(1)
+    expect(defaultActive.tickets.map((ticket) => ticket.marketplaceReferenceId)).toEqual(['old-open'])
+    expect(defaultActive.summary.totals).toMatchObject({ total: 2, unanswered: 1, completed: 1 })
+
+    // Explicit replyStatus='all' includes completed with open-first and latest ordering
+    const openFirst = await getInquiryWorkbenchData(WORKSPACE_MAIN, { replyStatus: 'all' })
+    expect(openFirst.normalizedReplyStatus).toBe('all')
     expect(openFirst.tickets.map((ticket) => ticket.marketplaceReferenceId)).toEqual(['old-open', 'new-done'])
     expect(openFirst.tickets[1]).toMatchObject({ answerText: 'marketplace reply', answeredAt: new Date('2026-12-03T00:00:00Z') })
-    const latest = await getInquiryWorkbenchData(WORKSPACE_MAIN, { sort: 'latest' })
+    const latest = await getInquiryWorkbenchData(WORKSPACE_MAIN, { replyStatus: 'all', sort: 'latest' })
     expect(latest.tickets.map((ticket) => ticket.marketplaceReferenceId)).toEqual(['new-done', 'old-open'])
+
+    // Explicit replyStatus='completed' returns only completed inquiries
+    const completedOnly = await getInquiryWorkbenchData(WORKSPACE_MAIN, { replyStatus: 'completed' })
+    expect(completedOnly.normalizedReplyStatus).toBe('completed')
+    expect(completedOnly.total).toBe(1)
+    expect(completedOnly.tickets.map((ticket) => ticket.marketplaceReferenceId)).toEqual(['new-done'])
   })
 
   it('separates inquiry summary/stats from claims, scopes to canonical workspace, and supports marketplace + replyStatus + legacy filters', async () => {
@@ -454,17 +469,19 @@ describe('Phase 1 inquiry summary GROUP BY & filters (claim separation + backwar
       },
     ])
 
-    // 1. Unfiltered /cs/inquiries summary: 7 inquiries only (0 claims mixed in!)
-    const all = await getInquiryWorkbenchData(WORKSPACE_MAIN)
-    expect(all.total).toBe(7)
-    expect(all.stats).toEqual({
+    // 1. Unfiltered /cs/inquiries default view: excludes completed (6 active), while summary totals still report all 7 inquiries (0 claims mixed in!)
+    const activeDefault = await getInquiryWorkbenchData(WORKSPACE_MAIN)
+    expect(activeDefault.normalizedReplyStatus).toBe('active')
+    expect(activeDefault.total).toBe(6)
+    expect(activeDefault.tickets.some((t) => t.status === 'completed')).toBe(false)
+    expect(activeDefault.stats).toEqual({
       total: 7,
       open: 6,
       logistics: 0,
       marketplaceReply: 6,
       completed: 1,
     })
-    expect(all.summary.totals).toMatchObject({
+    expect(activeDefault.summary.totals).toMatchObject({
       unanswered: 2,
       queued_processing: 2,
       completed: 1,
@@ -477,11 +494,24 @@ describe('Phase 1 inquiry summary GROUP BY & filters (claim separation + backwar
       held: 1,
       total: 7,
     })
-    expect(all.summary.rows.map((r) => r.marketplaceId).sort()).toEqual([
+    expect(activeDefault.summary.rows.map((r) => r.marketplaceId).sort()).toEqual([
       'coupang',
       'ohouse',
       'onchannel',
     ])
+
+    // 1b. Explicit replyStatus='all' returns all 7 including completed; 'queued' & 'attention' aliases map to buckets
+    const allWithCompleted = await getInquiryWorkbenchData(WORKSPACE_MAIN, { replyStatus: 'all' })
+    expect(allWithCompleted.normalizedReplyStatus).toBe('all')
+    expect(allWithCompleted.total).toBe(7)
+
+    const queuedAlias = await getInquiryWorkbenchData(WORKSPACE_MAIN, { replyStatus: 'queued' })
+    expect(queuedAlias.normalizedReplyStatus).toBe('queued_processing')
+    expect(queuedAlias.total).toBe(2)
+
+    const attentionAlias = await getInquiryWorkbenchData(WORKSPACE_MAIN, { replyStatus: 'attention' })
+    expect(attentionAlias.normalizedReplyStatus).toBe('failed_held')
+    expect(attentionAlias.total).toBe(2)
 
     // Verify /cs mixed dashboard getCsTickets still includes claims + inquiries compatibly
     const mixed = await getCsTickets(WORKSPACE_MAIN)

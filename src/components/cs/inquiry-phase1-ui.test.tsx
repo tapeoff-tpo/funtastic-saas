@@ -143,7 +143,7 @@ describe('InquiryMarketplaceSummary UI (4-bucket matrix)', () => {
         summary={summaryWithCompletedOnly}
         basePath="/cs/inquiries"
         selectedMarketplace=""
-        selectedReplyStatus=""
+        selectedReplyStatus="active"
         search=""
         workstream="all"
         pageSize={50}
@@ -151,32 +151,90 @@ describe('InquiryMarketplaceSummary UI (4-bucket matrix)', () => {
       />,
     )
 
-    // Top summary bar shows total & status chips with pageSize preserved
-    const totalAllLink = screen.getByRole('link', { name: '전체 합계 15건' })
-    expect(totalAllLink.getAttribute('href')).toBe('/cs/inquiries?pageSize=50&page=1')
+    // Top summary bar highlights 진행·미답변 (active default) & includes 완료 포함(전체) toggle with pageSize preserved
+    const activeTotalLink = screen.getByRole('link', { name: '진행·미답변 합계 6건' })
+    expect(activeTotalLink.getAttribute('aria-current')).toBe('true')
+    expect(activeTotalLink.getAttribute('href')).toBe('/cs/inquiries?pageSize=50&page=1')
 
-    // Actionable malls (ohouse, coupang) are shown first; completed-only mall (naver) is folded behind toggle
-    expect(screen.getByRole('link', { name: '오늘의집 전체 6건' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '쿠팡 전체 4건' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: '네이버 스마트스토어 전체 5건' })).toBeNull()
+    const includeCompletedLink = screen.getByRole('link', { name: '완료 포함 전체 15건' })
+    expect(includeCompletedLink.getAttribute('href')).toBe('/cs/inquiries?replyStatus=all&pageSize=50&page=1')
 
-    // Expanding completed-only malls reveals naver with all clickable cells including 0-count
+    const completedChip = screen.getByRole('link', { name: '전체 합계 등록완료 9건' })
+    expect(completedChip.getAttribute('href')).toBe('/cs/inquiries?replyStatus=completed&pageSize=50&page=1')
+
+    // Actionable malls (ohouse, coupang) are shown first with active-only click href; completed-only mall (naver) is folded behind toggle
+    const ohouseHeader = screen.getByRole('link', { name: '오늘의집 진행·미답변 5건' })
+    expect(ohouseHeader.getAttribute('href')).toBe('/cs/inquiries?marketplace=ohouse&pageSize=50&page=1')
+    expect(screen.getByRole('link', { name: '쿠팡 진행·미답변 1건' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '네이버 스마트스토어 진행·미답변 0건' })).toBeNull()
+
+    // Mall card completed cell jumps directly to that mall's completed inquiries
+    const ohouseCompleted = screen.getByRole('link', { name: '오늘의집 등록완료 1건' })
+    expect(ohouseCompleted.getAttribute('href')).toBe(
+      '/cs/inquiries?marketplace=ohouse&replyStatus=completed&pageSize=50&page=1',
+    )
+
+    // Expanding completed-only malls reveals naver with all clickable cells including 0-count & completed
     const expandQuietBtn = screen.getByRole('button', { name: /완료 몰 1개 더보기/ })
     fireEvent.click(expandQuietBtn)
     const naverUnanswered = screen.getByRole('link', { name: '네이버 스마트스토어 미답변 0건' })
     expect(naverUnanswered.getAttribute('href')).toBe(
       '/cs/inquiries?marketplace=naver&replyStatus=unanswered&pageSize=50&page=1',
     )
+    const naverCompleted = screen.getByRole('link', { name: '네이버 스마트스토어 등록완료 5건' })
+    expect(naverCompleted.getAttribute('href')).toBe(
+      '/cs/inquiries?marketplace=naver&replyStatus=completed&pageSize=50&page=1',
+    )
 
     // Collapsing the whole marketplace grid hides mall cards while keeping the top single-line summary bar visible
     const collapseGridBtn = screen.getByRole('button', { name: /쇼핑몰별 현황 접기/ })
     fireEvent.click(collapseGridBtn)
-    expect(screen.queryByRole('link', { name: '오늘의집 전체 6건' })).toBeNull()
+    expect(screen.queryByRole('link', { name: '오늘의집 진행·미답변 5건' })).toBeNull()
     expect(screen.getByRole('link', { name: '전체 합계 미답변 4건' })).toBeInTheDocument()
 
     // Expanding again restores the mall grid
     fireEvent.click(screen.getByRole('button', { name: /쇼핑몰별 현황 펼치기/ }))
-    expect(screen.getByRole('link', { name: '오늘의집 전체 6건' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '오늘의집 진행·미답변 5건' })).toBeInTheDocument()
+  })
+
+  it('preserves all/completed mode when clicking mall cards and toggles 완료 포함 back to default active view', () => {
+    const { rerender } = render(
+      <InquiryMarketplaceSummary
+        summary={SAMPLE_SUMMARY}
+        basePath="/cs/inquiries"
+        selectedMarketplace="ohouse"
+        selectedReplyStatus="all"
+        search=""
+        workstream="all"
+        hasActiveFilters={true}
+      />,
+    )
+
+    // When replyStatus=all, 완료 포함 toggle is active and clicking it returns to active (omits replyStatus)
+    const toggleBack = screen.getByRole('link', { name: '완료 포함 전체 10건' })
+    expect(toggleBack.getAttribute('aria-current')).toBe('true')
+    expect(toggleBack.getAttribute('href')).toBe('/cs/inquiries?marketplace=ohouse&page=1')
+
+    // Mall card click preserves replyStatus=all when already viewing all
+    const coupangAll = screen.getByRole('link', { name: '쿠팡 전체 4건' })
+    expect(coupangAll.getAttribute('href')).toBe('/cs/inquiries?marketplace=coupang&replyStatus=all&page=1')
+
+    // When replyStatus=completed, mall card click preserves replyStatus=completed
+    rerender(
+      <InquiryMarketplaceSummary
+        summary={SAMPLE_SUMMARY}
+        basePath="/cs/inquiries"
+        selectedMarketplace=""
+        selectedReplyStatus="completed"
+        search=""
+        workstream="all"
+        hasActiveFilters={true}
+      />,
+    )
+    const coupangCompleted = screen.getByRole('link', { name: '쿠팡 쇼핑몰 등록완료 3건' })
+    expect(coupangCompleted.getAttribute('href')).toBe(
+      '/cs/inquiries?marketplace=coupang&replyStatus=completed&page=1',
+    )
   })
 })
 
@@ -699,12 +757,12 @@ describe('InquiryDraft & CsWorkbench 3-stage UI', () => {
         showBarcodeLookup={false}
         showInspectionTools={false}
         inquirySummary={SAMPLE_SUMMARY}
-        replyStatus=""
+        replyStatus="active"
         filters={{
           source: 'inquiry',
           workstream: 'all',
           marketplace: '',
-          status: '',
+          status: 'active',
           search: '',
         }}
       />,
@@ -1103,19 +1161,19 @@ describe('InquiryDraft & CsWorkbench 3-stage UI', () => {
         showBarcodeLookup={false}
         showInspectionTools={false}
         inquirySummary={kakaoSummary}
-        replyStatus=""
+        replyStatus="active"
         filters={{
           source: 'inquiry',
           workstream: 'all',
           marketplace: 'kakaobiz',
-          status: '',
+          status: 'active',
           search: '',
         }}
       />,
     )
 
-    // Summary card shows 카카오비즈니스 4건
-    expect(screen.getByRole('link', { name: '카카오비즈니스 전체 4건' })).toBeInTheDocument()
+    // Summary card shows 카카오비즈니스 진행·미답변 4건
+    expect(screen.getByRole('link', { name: '카카오비즈니스 진행·미답변 4건' })).toBeInTheDocument()
 
     // Sub-channel badge & concise 1-line helper & safe target=_blank link
     expect(await screen.findByText(/승인 시 문자 발송봇이 해당 카카오비즈니스 채널로 발송합니다/)).toBeInTheDocument()
@@ -1137,5 +1195,79 @@ describe('InquiryDraft & CsWorkbench 3-stage UI', () => {
         screen.getByText(/승인되었습니다\. 문자 발송봇이 해당 카카오비즈니스 채널로 답변을 발송합니다/),
       ).toBeInTheDocument()
     })
+  })
+
+  it('shows friendly empty-state notice and quick view buttons when active inquiries are 0 and completed inquiries exist', () => {
+    const completedOnlySummary: SummaryData = {
+      totals: {
+        unanswered: 0,
+        queued_processing: 0,
+        completed: 24,
+        failed_held: 0,
+        pending: 0,
+        drafted: 0,
+        approved: 0,
+        processing: 0,
+        failed: 0,
+        held: 0,
+        total: 24,
+      },
+      rows: [
+        {
+          marketplaceId: 'ohouse',
+          marketplaceName: '오늘의집',
+          counts: {
+            unanswered: 0,
+            queued_processing: 0,
+            completed: 24,
+            failed_held: 0,
+            pending: 0,
+            drafted: 0,
+            approved: 0,
+            processing: 0,
+            failed: 0,
+            held: 0,
+            total: 24,
+          },
+        },
+      ],
+    }
+
+    render(
+      <CsWorkbench
+        tickets={[]}
+        stats={{ total: 24, open: 0, logistics: 0, marketplaceReply: 0, completed: 24 }}
+        total={0}
+        marketplaces={[{ value: 'ohouse', label: '오늘의집' }]}
+        page={1}
+        pageSize={15}
+        basePath="/cs/inquiries"
+        fixedSource="inquiry"
+        title="문의"
+        showBarcodeLookup={false}
+        showInspectionTools={false}
+        inquirySummary={completedOnlySummary}
+        replyStatus="active"
+        filters={{
+          source: 'inquiry',
+          workstream: 'all',
+          marketplace: 'ohouse',
+          status: 'active',
+          search: '',
+        }}
+      />,
+    )
+
+    expect(screen.getByText(/진행 중인 문의가 없습니다/)).toBeInTheDocument()
+    expect(screen.getByText(/상단의 \[등록완료\] 또는 \[완료 포함\]을 눌러주세요/)).toBeInTheDocument()
+
+    const viewCompletedBtn = screen.getByRole('link', { name: '등록완료 24건 보기' })
+    expect(viewCompletedBtn.getAttribute('href')).toBe(
+      '/cs/inquiries?marketplace=ohouse&replyStatus=completed&page=1',
+    )
+    const viewAllBtn = screen.getByRole('link', { name: '완료 포함 전체 보기' })
+    expect(viewAllBtn.getAttribute('href')).toBe(
+      '/cs/inquiries?marketplace=ohouse&replyStatus=all&page=1',
+    )
   })
 })

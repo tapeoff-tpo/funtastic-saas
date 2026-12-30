@@ -266,7 +266,7 @@ export function CsWorkbench({
   showInspectionTools = true,
   initialInquiryDraft = null,
   inquirySummary,
-  replyStatus = '',
+  replyStatus = 'active',
   filters,
 }: CsWorkbenchProps) {
   const router = useRouter()
@@ -467,7 +467,7 @@ export function CsWorkbench({
       entries.push(['marketplace', filters.marketplace])
     }
     if (isInquiryMode) {
-      if (replyStatus) entries.push(['replyStatus', replyStatus])
+      if (replyStatus && replyStatus !== 'active') entries.push(['replyStatus', replyStatus])
     } else if (filters.status) {
       entries.push(['status', filters.status])
     }
@@ -488,7 +488,7 @@ export function CsWorkbench({
     for (const [filterKey, filterValue] of buildActiveQueryEntries()) {
       if (filterKey !== key && filterValue) sp.set(filterKey, filterValue)
     }
-    if (value) sp.set(key, value)
+    if (value && !(key === 'replyStatus' && value === 'active')) sp.set(key, value)
     if (isInquiryMode) sp.set('page', '1')
     const qs = sp.toString()
     return `${basePath}${qs ? `?${qs}` : ''}`
@@ -515,11 +515,20 @@ export function CsWorkbench({
 
   const hasActiveInquiryFilters = Boolean(
     filters.marketplace
-      || replyStatus
+      || (replyStatus && replyStatus !== 'active')
       || filters.search.trim()
       || (filters.workstream && filters.workstream !== 'all')
       || page > 1,
   )
+
+  const scopedCompletedCount = useMemo(() => {
+    if (!isInquiryMode || !inquirySummary) return 0
+    if (filters.marketplace) {
+      const row = inquirySummary.rows.find((item) => item.marketplaceId === filters.marketplace)
+      return row?.counts.completed ?? 0
+    }
+    return inquirySummary.totals.completed
+  }, [filters.marketplace, inquirySummary, isInquiryMode])
 
   async function copyReplyDraft() {
     await navigator.clipboard.writeText(replyDraft)
@@ -1039,9 +1048,37 @@ export function CsWorkbench({
               })}
 
               {mergedTickets.length === 0 && (
-                <div className="flex h-44 items-center justify-center text-sm text-gray-500">
-                  조건에 맞는 문의가 없습니다.
-                </div>
+                replyStatus === 'active' && scopedCompletedCount > 0 ? (
+                  <div className="flex min-h-44 flex-col items-center justify-center gap-2.5 px-4 py-8 text-center">
+                    <p className="text-sm text-gray-600">
+                      진행 중인 문의가 없습니다. 완료된 문의{' '}
+                      <span className="font-semibold text-gray-900">
+                        {scopedCompletedCount.toLocaleString('ko-KR')}건
+                      </span>
+                      을 보려면 상단의 [등록완료] 또는 [완료 포함]을 눌러주세요.
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <Link
+                        href={filterHref('replyStatus', 'completed')}
+                        onClick={confirmNavigationIfDirty}
+                        className="inline-flex items-center rounded bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-emerald-700"
+                      >
+                        등록완료 {scopedCompletedCount.toLocaleString('ko-KR')}건 보기
+                      </Link>
+                      <Link
+                        href={filterHref('replyStatus', 'all')}
+                        onClick={confirmNavigationIfDirty}
+                        className="inline-flex items-center rounded border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-50"
+                      >
+                        완료 포함 전체 보기
+                      </Link>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex h-44 items-center justify-center text-sm text-gray-500">
+                    조건에 맞는 문의가 없습니다.
+                  </div>
+                )
               )}
             </div>
 

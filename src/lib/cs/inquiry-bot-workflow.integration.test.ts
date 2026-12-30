@@ -1125,4 +1125,296 @@ describe('3-stage Bot Inquiry Workflow (Stage 1 ingest/draft + Stage 2 approve +
       errorCode: 'SESSION_EXPIRED',
     })
   })
+
+  it('bulk-syncs externally answered/closed inquiries via POST /api/bot/ingest/inquiries across job states, preserves answers, prevents downgrades, and guards active processing', async () => {
+    // Seed 6 existing unanswered inquiries across states:
+    // 1) no job row yet, 2) approved, 3) held, 4) failed, 5) expired processing, 6) active non-expired processing
+    const seeded = await db
+      .insert(schema.inquiries)
+      .values([
+        {
+          userId: WORKSPACE,
+          marketplaceId: 'ohouse',
+          marketplaceInquiryId: 'OH-SYNC-NOJOB',
+          inquiryType: 'product',
+          question: '오늘의집 기존 미답변 1',
+          requestedAt: new Date('2026-12-10T01:00:00Z'),
+          rawData: {},
+        },
+        {
+          userId: WORKSPACE,
+          marketplaceId: 'ohouse',
+          marketplaceInquiryId: 'OH-SYNC-APPROVED',
+          inquiryType: 'product',
+          question: '오늘의집 기존 승인대기 2',
+          requestedAt: new Date('2026-12-10T02:00:00Z'),
+          rawData: {},
+        },
+        {
+          userId: WORKSPACE,
+          marketplaceId: 'ohouse',
+          marketplaceInquiryId: 'OH-SYNC-HELD',
+          inquiryType: 'product',
+          question: '오늘의집 기존 보류 3',
+          requestedAt: new Date('2026-12-10T03:00:00Z'),
+          rawData: {},
+        },
+        {
+          userId: WORKSPACE,
+          marketplaceId: 'ohouse',
+          marketplaceInquiryId: 'OH-SYNC-FAILED',
+          inquiryType: 'product',
+          question: '오늘의집 기존 실패 4',
+          requestedAt: new Date('2026-12-10T04:00:00Z'),
+          rawData: {},
+        },
+        {
+          userId: WORKSPACE,
+          marketplaceId: 'ohouse',
+          marketplaceInquiryId: 'OH-SYNC-EXPIRED-PROC',
+          inquiryType: 'product',
+          question: '오늘의집 만료 처리중 5',
+          requestedAt: new Date('2026-12-10T05:00:00Z'),
+          rawData: {},
+        },
+        {
+          userId: WORKSPACE,
+          marketplaceId: 'ohouse',
+          marketplaceInquiryId: 'OH-SYNC-ACTIVE-PROC',
+          inquiryType: 'product',
+          question: '오늘의집 활성 처리중 6',
+          requestedAt: new Date('2026-12-10T06:00:00Z'),
+          rawData: {},
+        },
+      ])
+      .returning()
+
+    const byExtId = Object.fromEntries(seeded.map((r) => [r.marketplaceInquiryId, r]))
+
+    await db.insert(schema.inquiryReplyJobs).values([
+      {
+        inquiryId: byExtId['OH-SYNC-APPROVED'].id,
+        workspaceId: WORKSPACE,
+        marketplaceId: 'ohouse',
+        state: 'approved',
+        draftText: '승인대기 초안',
+        approvedText: '승인대기 초안',
+        draftVersion: 2,
+        approvedVersion: 2,
+        approvedRevision: 'rev-oh-2',
+      },
+      {
+        inquiryId: byExtId['OH-SYNC-HELD'].id,
+        workspaceId: WORKSPACE,
+        marketplaceId: 'ohouse',
+        state: 'held',
+        draftText: '보류 초안',
+        holdReason: '확인 중',
+        draftVersion: 1,
+      },
+      {
+        inquiryId: byExtId['OH-SYNC-FAILED'].id,
+        workspaceId: WORKSPACE,
+        marketplaceId: 'ohouse',
+        state: 'failed',
+        draftText: '실패 초안',
+        lastErrorCode: 'TIMEOUT',
+        lastErrorSummary: '타임아웃',
+        draftVersion: 2,
+      },
+      {
+        inquiryId: byExtId['OH-SYNC-EXPIRED-PROC'].id,
+        workspaceId: WORKSPACE,
+        marketplaceId: 'ohouse',
+        state: 'processing',
+        draftText: '만료 처리중 초안',
+        draftVersion: 3,
+        claimId: 'expired-claim',
+        leaseExpiresAt: new Date(Date.now() - 60_000),
+      },
+      {
+        inquiryId: byExtId['OH-SYNC-ACTIVE-PROC'].id,
+        workspaceId: WORKSPACE,
+        marketplaceId: 'ohouse',
+        state: 'processing',
+        draftText: '활성 처리중 초안',
+        draftVersion: 3,
+        claimId: 'active-claim',
+        leaseExpiresAt: new Date(Date.now() + 300_000),
+      },
+    ])
+
+    const batchPayload = {
+      marketplaceId: 'ohouse',
+      inquiries: [
+        // Lightweight completion without answeredAt/question/requestedAt
+        { inquiryId: 'OH-SYNC-NOJOB', status: 'answered', answer: '몰에서 이미 답변 완료했습니다.' },
+        // Status variants without answeredAt or answer
+        { inquiryId: 'OH-SYNC-APPROVED', inquiryStatus: 'closed' },
+        { inquiryId: 'OH-SYNC-HELD', replyStatus: 'completed', answer: '보류 건 외부 답변' },
+        { inquiryId: 'OH-SYNC-FAILED', state: '종결' },
+        { inquiryId: 'OH-SYNC-EXPIRED-PROC', status: '처리완료', answeredAt: '2026-12-20T05:00:00Z' },
+        // Active processing -> must be protected as conflict
+        { inquiryId: 'OH-SYNC-ACTIVE-PROC', status: 'answered' },
+        // Brand new already-closed inquiry -> inserted directly as completed (never enters queue)
+        {
+          inquiryId: 'OH-SYNC-NEW-CLOSED',
+          question: '신규 기종결 문의',
+          requestedAt: '2026-12-15T01:00:00Z',
+          status: 'closed',
+          answer: '신규 기답변 본문',
+        },
+        // Non-existent inquiry with lightweight payload (missing question) -> error, never inserted
+        { inquiryId: 'OH-SYNC-NONEXISTENT', status: 'answered' },
+      ],
+    }
+
+    // 1. dryRun preview: 5 would_update, 1 would_insert, 1 conflict, 1 error; 0 DB mutations
+    const dryRes = await postBotIngestInquiries(
+      new NextRequest('http://localhost/api/bot/ingest/inquiries?dryRun=true', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'ohouse-sync-bot'),
+        body: JSON.stringify(batchPayload),
+      }),
+    )
+    expect(dryRes.status).toBe(200)
+    const dryJson = await dryRes.json()
+    expect(dryJson.summary).toMatchObject({
+      received: 8,
+      wouldUpdate: 5,
+      wouldInsert: 1,
+      conflict: 1,
+      error: 1,
+      updated: 0,
+      inserted: 0,
+    })
+    expect(dryJson.results[0]).toMatchObject({ status: 'would_update', reasonCode: 'WOULD_MARK_ANSWERED' })
+    expect(dryJson.results[5]).toMatchObject({ status: 'conflict', reasonCode: 'ACTIVE_BOT_PROCESSING' })
+    expect(dryJson.results[6]).toMatchObject({ status: 'would_insert', reasonCode: 'READY' })
+    expect(dryJson.results[7]).toMatchObject({ status: 'error', reasonCode: 'MISSING_QUESTION' })
+
+    // 2. Live sync commit
+    const liveRes = await postBotIngestInquiries(
+      new NextRequest('http://localhost/api/bot/ingest/inquiries', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'ohouse-sync-bot'),
+        body: JSON.stringify(batchPayload),
+      }),
+    )
+    expect(liveRes.status).toBe(200)
+    const liveJson = await liveRes.json()
+    expect(liveJson.summary).toMatchObject({
+      received: 8,
+      updated: 5,
+      inserted: 1,
+      conflict: 1,
+      error: 1,
+    })
+    expect(liveJson.results[0]).toMatchObject({ status: 'updated', reasonCode: 'UPDATED_ANSWERED' })
+    expect(liveJson.results[1]).toMatchObject({ status: 'updated', reasonCode: 'UPDATED_ANSWERED' })
+    expect(liveJson.results[2]).toMatchObject({ status: 'updated', reasonCode: 'UPDATED_ANSWERED' })
+    expect(liveJson.results[3]).toMatchObject({ status: 'updated', reasonCode: 'UPDATED_ANSWERED' })
+    expect(liveJson.results[4]).toMatchObject({ status: 'updated', reasonCode: 'UPDATED_ANSWERED' })
+    expect(liveJson.results[5]).toMatchObject({ status: 'conflict', reasonCode: 'ACTIVE_BOT_PROCESSING' })
+    expect(liveJson.results[6]).toMatchObject({ status: 'inserted', reasonCode: 'INSERTED' })
+    expect(liveJson.results[7]).toMatchObject({ status: 'error', reasonCode: 'MISSING_QUESTION' })
+
+    // Verify no-job inquiry got BOTH answered_at, rawData.answer, inquiry_reply_jobs(completed/external), and inquiry_reply_events(external_completed)
+    const [noJobInq] = await db
+      .select()
+      .from(schema.inquiries)
+      .where(eq(schema.inquiries.id, byExtId['OH-SYNC-NOJOB'].id))
+    expect(noJobInq.answeredAt).not.toBeNull()
+    expect(noJobInq.rawData.answer).toBe('몰에서 이미 답변 완료했습니다.')
+
+    const [noJobRecord] = await db
+      .select()
+      .from(schema.inquiryReplyJobs)
+      .where(eq(schema.inquiryReplyJobs.inquiryId, byExtId['OH-SYNC-NOJOB'].id))
+    expect(noJobRecord).toMatchObject({
+      state: 'completed',
+      completionSource: 'external',
+      workerId: 'ohouse-sync-bot',
+    })
+    expect(noJobRecord.externalAnsweredAt).not.toBeNull()
+
+    const noJobEvents = await db
+      .select()
+      .from(schema.inquiryReplyEvents)
+      .where(eq(schema.inquiryReplyEvents.inquiryId, byExtId['OH-SYNC-NOJOB'].id))
+    expect(noJobEvents).toHaveLength(1)
+    expect(noJobEvents[0]).toMatchObject({
+      eventType: 'external_completed',
+      fromState: 'pending',
+      toState: 'completed',
+    })
+
+    // Verify failed job was cleared of error fields and marked completed
+    const [failedJobAfter] = await db
+      .select()
+      .from(schema.inquiryReplyJobs)
+      .where(eq(schema.inquiryReplyJobs.inquiryId, byExtId['OH-SYNC-FAILED'].id))
+    expect(failedJobAfter).toMatchObject({
+      state: 'completed',
+      completionSource: 'external',
+      lastErrorCode: null,
+      lastErrorSummary: null,
+    })
+
+    // Verify active processing inquiry was NOT mutated
+    const [activeProcInq] = await db
+      .select()
+      .from(schema.inquiries)
+      .where(eq(schema.inquiries.id, byExtId['OH-SYNC-ACTIVE-PROC'].id))
+    expect(activeProcInq.answeredAt).toBeNull()
+
+    // Verify default /cs/inquiries hides all 6 completed items and only shows the 1 active processing item!
+    const workbenchActive = await getInquiryWorkbenchData(WORKSPACE, { marketplace: 'ohouse' })
+    expect(workbenchActive.normalizedReplyStatus).toBe('active')
+    expect(workbenchActive.total).toBe(1)
+    expect(workbenchActive.tickets[0].marketplaceReferenceId).toBe('OH-SYNC-ACTIVE-PROC')
+
+    const workbenchCompleted = await getInquiryWorkbenchData(WORKSPACE, {
+      marketplace: 'ohouse',
+      replyStatus: 'completed',
+    })
+    expect(workbenchCompleted.total).toBe(6)
+
+    // 3. Idempotent re-run & downgrade protection: re-sending completed OR unanswered must return skipped_duplicate and NEVER downgrade!
+    const repeatAndDowngrade = await postBotIngestInquiries(
+      new NextRequest('http://localhost/api/bot/ingest/inquiries', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'ohouse-sync-bot'),
+        body: JSON.stringify({
+          marketplaceId: 'ohouse',
+          inquiries: [
+            { inquiryId: 'OH-SYNC-NOJOB', status: 'answered', answer: '덮어쓰면 안됨' },
+            {
+              inquiryId: 'OH-SYNC-HELD',
+              question: '오늘의집 기존 보류 3',
+              requestedAt: '2026-12-10T03:00:00Z',
+              status: 'unanswered',
+              answeredAt: null,
+              answer: '',
+            },
+          ],
+        }),
+      }),
+    )
+    expect(repeatAndDowngrade.status).toBe(200)
+    const repeatJson = await repeatAndDowngrade.json()
+    expect(repeatJson.summary).toMatchObject({
+      received: 2,
+      skippedDuplicate: 2,
+      updated: 0,
+      inserted: 0,
+    })
+
+    const [heldAfterDowngrade] = await db
+      .select()
+      .from(schema.inquiries)
+      .where(eq(schema.inquiries.id, byExtId['OH-SYNC-HELD'].id))
+    expect(heldAfterDowngrade.answeredAt).not.toBeNull()
+    expect(heldAfterDowngrade.rawData.answer).toBe('보류 건 외부 답변')
+  })
 })

@@ -519,3 +519,156 @@ describe('/api/cs/inquiries/[id] Phase 1 reply workflow & CAS safety', () => {
     expect((await editAfterComplete.json()).code).toBe('LOCKED_STATE')
   })
 })
+
+describe('/api/cs/inquiries/[id] ORCA_INQUIRY_WEBHOOK_URL non-blocking notification', () => {
+  const params = Promise.resolve({ id: INQUIRY_ID })
+  const originalWebhookUrl = process.env.ORCA_INQUIRY_WEBHOOK_URL
+
+  const restoreWebhookEnv = () => {
+    if (originalWebhookUrl === undefined) {
+      delete process.env.ORCA_INQUIRY_WEBHOOK_URL
+    } else {
+      process.env.ORCA_INQUIRY_WEBHOOK_URL = originalWebhookUrl
+    }
+    vi.unstubAllGlobals()
+  }
+
+  it('skips fetch when ORCA_INQUIRY_WEBHOOK_URL is unset, blank, or non-http(s)', async () => {
+    const fetchSpy = vi.fn(async () => new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchSpy)
+
+    try {
+      delete process.env.ORCA_INQUIRY_WEBHOOK_URL
+      const res1 = await POST(
+        postReq({ action: 'approve', text: '정상 승인 답변입니다.', draftVersion: 0 }),
+        { params },
+      )
+      expect(res1.status).toBe(200)
+      expect(fetchSpy).not.toHaveBeenCalled()
+
+      process.env.ORCA_INQUIRY_WEBHOOK_URL = 'ftp://invalid.example.com/webhook'
+      const res2 = await POST(
+        postReq({ action: 'hold', reason: '재고 확인 대기', draftVersion: 1 }),
+        { params },
+      )
+      expect(res2.status).toBe(200)
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      restoreWebhookEnv()
+    }
+  })
+
+  it('POSTs inquiry.approved (without holdReason or PII/body) on approve and inquiry.held (with holdReason) on hold, and skips non-target/failed actions', async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchSpy)
+    process.env.ORCA_INQUIRY_WEBHOOK_URL = 'https://hooks.example.test/orca-inquiry'
+
+    try {
+      // 1. Validation error (400 placeholder guard) -> must NOT call webhook
+      const blockedRes = await POST(
+        postReq({ action: 'approve', text: '답변 [확인 필요: 일정]', draftVersion: 0 }),
+        { params },
+      )
+      expect(blockedRes.status).toBe(400)
+      expect(fetchSpy).not.toHaveBeenCalled()
+
+      // 2. Draft save (200) -> must NOT call webhook
+      const saveRes = await POST(
+        postReq({ action: 'save', text: '임시 저장 답변입니다.', draftVersion: 0 }),
+        { params },
+      )
+      expect(saveRes.status).toBe(200)
+      expect(fetchSpy).not.toHaveBeenCalled()
+
+      // 3. Approve (200) -> calls webhook with inquiry.approved and minimal metadata only
+      const approveRes = await POST(
+        postReq({ action: 'approve', text: '고객 실명 홍길동 010-1234-5678 답변 본문', draftVersion: 1 }),
+        { params },
+      )
+      expect(approveRes.status).toBe(200)
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      const [approveUrl, approveInit] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit]
+      expect(approveUrl).toBe('https://hooks.example.test/orca-inquiry')
+      expect(approveInit.method).toBe('POST')
+      const approveBody = JSON.parse(String(approveInit.body)) as Record<string, unknown>
+      expect(approveBody).toEqual({
+        event: 'inquiry.approved',
+        inquiryId: INQUIRY_ID,
+        marketplaceId: 'ohouse',
+        externalInquiryId: 'INQ-SYNTH-001',
+        triggeredAt: expect.any(String),
+      })
+      expect('holdReason' in approveBody).toBe(false)
+      expect(JSON.stringify(approveBody)).not.toContain('홍길동')
+      expect(JSON.stringify(approveBody)).not.toContain('답변 본문')
+
+      // 4. CAS conflict (409) -> must NOT call webhook
+      const conflictRes = await POST(
+        postReq({ action: 'hold', reason: '충돌 보류', draftVersion: 1 }),
+        { params },
+      )
+      expect(conflictRes.status).toBe(409)
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+
+      // 5. Hold (200) -> calls webhook with inquiry.held and holdReason (capped to 200 chars)
+      const longReason = '재고 확인 중 '.repeat(40)
+      const holdRes = await POST(
+        postReq({ action: 'hold', reason: longReason, draftVersion: 2 }),
+        { params },
+      )
+      expect(holdRes.status).toBe(200)
+      expect(fetchSpy).toHaveBeenCalledTimes(2)
+      const [, holdInit] = fetchSpy.mock.calls[1] as unknown as [string, RequestInit]
+      const holdBody = JSON.parse(String(holdInit.body)) as Record<string, unknown>
+      expect(holdBody).toMatchObject({
+        event: 'inquiry.held',
+        inquiryId: INQUIRY_ID,
+        marketplaceId: 'ohouse',
+        externalInquiryId: 'INQ-SYNTH-001',
+        triggeredAt: expect.any(String),
+      })
+      expect(typeof holdBody.holdReason).toBe('string')
+      expect((holdBody.holdReason as string).length).toBeLessThanOrEqual(200)
+
+      // 6. Manual complete (200) -> must NOT call webhook
+      const completeRes = await POST(
+        postReq({ action: 'complete', text: '직접 완료', draftVersion: 3 }),
+        { params },
+      )
+      expect(completeRes.status).toBe(200)
+      expect(fetchSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      restoreWebhookEnv()
+    }
+  })
+
+  it('still returns HTTP 200 when webhook fails with 5xx or network error', async () => {
+    process.env.ORCA_INQUIRY_WEBHOOK_URL = 'https://hooks.example.test/failing-endpoint'
+
+    try {
+      const rejectFetch = vi.fn(async () => {
+        throw new Error('ECONNREFUSED')
+      })
+      vi.stubGlobal('fetch', rejectFetch)
+
+      const approveRes = await POST(
+        postReq({ action: 'approve', text: '네트워크 오류에도 200 반환', draftVersion: 0 }),
+        { params },
+      )
+      expect(approveRes.status).toBe(200)
+      expect(rejectFetch).toHaveBeenCalledTimes(1)
+
+      const serverErrFetch = vi.fn(async () => new Response('upstream error', { status: 503 }))
+      vi.stubGlobal('fetch', serverErrFetch)
+
+      const holdRes = await POST(
+        postReq({ action: 'hold', reason: '웹훅 503 무시 확인', draftVersion: 1 }),
+        { params },
+      )
+      expect(holdRes.status).toBe(200)
+      expect(serverErrFetch).toHaveBeenCalledTimes(1)
+    } finally {
+      restoreWebhookEnv()
+    }
+  })
+})

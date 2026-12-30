@@ -126,10 +126,12 @@ export interface NormalizedBotInquiry {
   inquiryType: BotInquiryType
   question: string
   answer: string | null
-  requestedAt: Date
+  requestedAt: Date | null
   answeredAt: Date | null
+  externalCompleted: boolean
   productName: string | null
   rawData: Record<string, unknown>
+  missingForInsert?: { reasonCode: string; message: string }
 }
 
 export interface NormalizationErrorEntry {
@@ -398,8 +400,8 @@ export function detectEntityTypeFromRaw(
   if (hinted) return hinted
 
   if (
-    readId(raw, ['inquiryId', 'marketplaceInquiryId', 'talkIdx', 'board_idx', 'qnaId', 'roomId'])
-    || readText(raw, ['question', 'inquiryType', 'thread_content', 'qnaTitle', 'questionText'])
+    readId(raw, ['inquiryId', 'marketplaceInquiryId', 'talkIdx', 'board_idx', 'qnaId', 'roomId', '문의ID', '문의번호'])
+    || readText(raw, ['question', 'inquiryType', 'inquiryStatus', 'replyStatus', 'thread_content', 'qnaTitle', 'questionText'])
     || isRecord(raw.questionInfo)
     || isRecord(raw.latest_message)
   ) {
@@ -1341,6 +1343,113 @@ function normalizeSingleClaim(
   }
 }
 
+const INQUIRY_STATUS_KEYS = [
+  'status',
+  'inquiryStatus',
+  'inquiry_status',
+  'replyStatus',
+  'reply_status',
+  'state',
+  'answerStatus',
+  'answer_status',
+  'statusName',
+  'status_name',
+  'get_status_display',
+  '상태',
+  '처리상태',
+  '답변상태',
+] as const
+
+const INQUIRY_WAITING_STATUSES = new Set([
+  'requested',
+  'unanswered',
+  'pending',
+  'waiting',
+  'open',
+  'unreplied',
+  'not_answered',
+  'not answered',
+  '대기',
+  '답변대기',
+  '답변 대기',
+  '미답변',
+  '접수',
+  '미처리',
+])
+
+const INQUIRY_COMPLETED_STATUSES = new Set([
+  'answered',
+  'closed',
+  'completed',
+  'complete',
+  'done',
+  'resolved',
+  'finished',
+  'replied',
+  '답변완료',
+  '답변 완료',
+  '처리완료',
+  '처리 완료',
+  '종결',
+  '종료',
+  '완료',
+  '상담종료',
+  '상담완료',
+  '문의종료',
+  '문의완료',
+])
+
+function readInquiryStatusSignals(raw: Record<string, unknown>): {
+  rawStatus: string | null
+  isWaiting: boolean
+  hasCompletedStatus: boolean
+  isCompletedBool: boolean
+} {
+  let rawStatus: string | null = null
+  let hasWaitingStatus = false
+  let hasCompletedStatus = false
+
+  for (const key of INQUIRY_STATUS_KEYS) {
+    const val = cleanText(raw[key])
+    if (!val) continue
+    const lower = val.toLowerCase()
+    const isNumericOnly = /^\d+$/.test(lower)
+    if (!rawStatus || (/^\d+$/.test(rawStatus) && !isNumericOnly)) {
+      rawStatus = val
+    }
+    if (INQUIRY_WAITING_STATUSES.has(lower)) {
+      hasWaitingStatus = true
+    } else if (INQUIRY_COMPLETED_STATUSES.has(lower)) {
+      hasCompletedStatus = true
+    }
+  }
+
+  const isWaitingBool =
+    raw.is_waiting === true
+    || raw.isWaiting === true
+    || raw.answered === false
+    || raw.isAnswered === false
+    || raw.is_answered === false
+
+  const isCompletedBool =
+    raw.answered === true
+    || raw.isAnswered === true
+    || raw.is_answered === true
+    || raw.is_waiting === false
+    || raw.isWaiting === false
+    || raw.isClosed === true
+    || raw.is_closed === true
+    || raw.closed === true
+    || raw.completed === true
+
+  return {
+    rawStatus,
+    isWaiting: (hasWaitingStatus || isWaitingBool) && !hasCompletedStatus,
+    hasCompletedStatus,
+    isCompletedBool,
+  }
+}
+
 function normalizeSingleInquiry(
   entry: RawIngestEntry,
   marketplaceId: string,
@@ -1408,21 +1517,6 @@ function normalizeSingleInquiry(
       ? `[${questionTitle}] ${questionBody}`
       : (questionBody ?? questionTitle)
 
-  if (!question) {
-    return {
-      ok: false,
-      error: {
-        index: entry.index,
-        entityType: 'inquiry',
-        marketplaceId,
-        externalId: marketplaceInquiryId,
-        marketplaceOrderId,
-        reasonCode: 'MISSING_QUESTION',
-        message: '문의 원문(question / originalText / content)이 필요합니다.',
-      },
-    }
-  }
-
   const requestedAt =
     parseTimestampFromKeys(raw, [
       'requestedAt',
@@ -1439,21 +1533,6 @@ function normalizeSingleInquiry(
     ?? (questionInfo ? parseTimestampFromKeys(questionInfo, ['createdAt']) : null)
     ?? (questionObj ? parseTimestampFromKeys(questionObj, ['regDt']) : null)
 
-  if (!requestedAt) {
-    return {
-      ok: false,
-      error: {
-        index: entry.index,
-        entityType: 'inquiry',
-        marketplaceId,
-        externalId: marketplaceInquiryId,
-        marketplaceOrderId,
-        reasonCode: 'MISSING_REQUESTED_AT',
-        message: '유효한 문의 접수일시(requestedAt)가 필요합니다.',
-      },
-    }
-  }
-
   const firstAnswerObj = Array.isArray(raw.answers) && isRecord(raw.answers[0]) ? raw.answers[0] : null
   const answerObj = isRecord(raw.answer) ? raw.answer : null
   const answer =
@@ -1464,36 +1543,87 @@ function normalizeSingleInquiry(
     ?? (fieldsObj ? readText(fieldsObj, ['답변']) : null)
 
   let answeredAt =
-    parseTimestampFromKeys(raw, ['answeredAt', 'answered_at', 'dateReply', '답변일시'])
+    parseTimestampFromKeys(raw, [
+      'answeredAt',
+      'answered_at',
+      'externalAnsweredAt',
+      'external_answered_at',
+      'dateReply',
+      'repliedAt',
+      'replied_at',
+      'closedAt',
+      'closed_at',
+      'completedAt',
+      'completed_at',
+      'resolvedAt',
+      'resolved_at',
+      '답변일시',
+      '완료일시',
+      '종결일시',
+    ])
     ?? (answerObj ? parseTimestampFromKeys(answerObj, ['date', 'createdAt', 'regDt']) : null)
     ?? (firstAnswerObj ? parseTimestampFromKeys(firstAnswerObj, ['regDt', 'createdAt']) : null)
     ?? (answerInfo ? parseTimestampFromKeys(answerInfo, ['createdAt']) : null)
 
-  const rawStatus = readText(raw, ['status', 'get_status_display', '상태'])
-  const lowerStatus = rawStatus?.toLowerCase() ?? ''
-  const isWaiting =
-    raw.is_waiting === true
-    || raw.answered === false
-    || lowerStatus === 'requested'
-    || lowerStatus === 'unanswered'
-    || lowerStatus === '대기'
-    || lowerStatus === '답변대기'
-    || lowerStatus === '미답변'
+  const { rawStatus, isWaiting, hasCompletedStatus, isCompletedBool } = readInquiryStatusSignals(raw)
+  let externalCompleted = false
 
   if (isWaiting) {
     answeredAt = null
-  } else if (!answeredAt && (
-    raw.answered === true
-    || raw.is_waiting === false
-    || lowerStatus === 'completed'
-    || lowerStatus === 'answered'
-    || lowerStatus === '답변완료'
-    || lowerStatus === '종료'
+    externalCompleted = false
+  } else if (
+    answeredAt !== null
+    || hasCompletedStatus
+    || isCompletedBool
     || Boolean(answer && answer.trim().length > 0)
-  )) {
-    answeredAt =
-      parseTimestampFromKeys(raw, ['updatedAt', 'updated_at', 'updated_latest_message_at'])
-      ?? (answer && answer.trim().length > 0 ? new Date() : requestedAt)
+  ) {
+    externalCompleted = true
+    if (!answeredAt) {
+      answeredAt =
+        parseTimestampFromKeys(raw, ['updatedAt', 'updated_at', 'updated_latest_message_at'])
+        ?? new Date()
+    }
+  }
+
+  let missingForInsert: { reasonCode: string; message: string } | undefined
+  if (!question) {
+    if (!externalCompleted) {
+      return {
+        ok: false,
+        error: {
+          index: entry.index,
+          entityType: 'inquiry',
+          marketplaceId,
+          externalId: marketplaceInquiryId,
+          marketplaceOrderId,
+          reasonCode: 'MISSING_QUESTION',
+          message: '문의 원문(question / originalText / content)이 필요합니다.',
+        },
+      }
+    }
+    missingForInsert = {
+      reasonCode: 'MISSING_QUESTION',
+      message: '문의 원문(question / originalText / content)이 필요합니다.',
+    }
+  } else if (!requestedAt) {
+    if (!externalCompleted) {
+      return {
+        ok: false,
+        error: {
+          index: entry.index,
+          entityType: 'inquiry',
+          marketplaceId,
+          externalId: marketplaceInquiryId,
+          marketplaceOrderId,
+          reasonCode: 'MISSING_REQUESTED_AT',
+          message: '유효한 문의 접수일시(requestedAt)가 필요합니다.',
+        },
+      }
+    }
+    missingForInsert = {
+      reasonCode: 'MISSING_REQUESTED_AT',
+      message: '유효한 문의 접수일시(requestedAt)가 필요합니다.',
+    }
   }
 
   const inquiryType = normalizeInquiryType(
@@ -1530,7 +1660,7 @@ function normalizeSingleInquiry(
   const resolvedChannelName = extractInquiryChannelName({
     marketplaceId,
     rawData: raw,
-    question,
+    question: question ?? '',
     marketplaceInquiryId,
   })
   const explicitSubChannel =
@@ -1551,10 +1681,11 @@ function normalizeSingleInquiry(
       marketplaceInquiryId,
       marketplaceOrderId,
       inquiryType,
-      question,
+      question: question ?? '',
       answer,
       requestedAt,
       answeredAt,
+      externalCompleted,
       productName,
       rawData: {
         ...sanitizedRawSource,
@@ -1562,7 +1693,7 @@ function normalizeSingleInquiry(
         botIngestProtected: true,
         ...(botId ? { botId } : {}),
         marketplaceOrderId,
-        originalText: question,
+        ...(question ? { originalText: question } : {}),
         answer,
         answeredAt: answeredAt ? answeredAt.toISOString() : null,
         originalStatus: rawStatus ?? (answeredAt ? 'completed' : 'requested'),
@@ -1572,6 +1703,7 @@ function normalizeSingleInquiry(
         ...(validatedSourceUrl.url ? { sourceUrl: validatedSourceUrl.url } : {}),
         ingestedAt: new Date().toISOString(),
       },
+      ...(missingForInsert ? { missingForInsert } : {}),
     },
   }
 }

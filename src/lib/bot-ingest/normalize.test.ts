@@ -220,4 +220,42 @@ describe('bot-ingest marketplace-specific ID derivation and normalization', () =
     expect(res.orders[0].items).toHaveLength(2)
     expect(res.orders[0].totalAmount).toBe(40000)
   })
+
+  it('recognizes answered/closed/completed/Korean status variants with or without answeredAt and allows lightweight completion sync', () => {
+    const parsed = parseBotIngestRequest({
+      marketplaceId: 'ohouse',
+      entityType: 'inquiry',
+      items: [
+        { inquiryId: 'OH-C1', status: 'answered', question: '질문1', requestedAt: '2026-12-10T01:00:00Z' },
+        { inquiryId: 'OH-C2', inquiryStatus: 'closed', question: '질문2', requestedAt: '2026-12-10T02:00:00Z' },
+        { inquiryId: 'OH-C3', replyStatus: 'completed', question: '질문3', requestedAt: '2026-12-10T03:00:00Z', answer: '이미 답변 완료' },
+        { inquiryId: 'OH-C4', state: '종결', question: '질문4', requestedAt: '2026-12-10T04:00:00Z' },
+        { inquiryId: 'OH-C5', status: '처리완료' },
+        { inquiryId: 'OH-C6', status: 'done', answer: '완료 처리했습니다.' },
+        { inquiryId: 'OH-C7', status: 'resolved' },
+        { inquiryId: 'OH-U1', status: 'unanswered', question: '미답변 질문', requestedAt: '2026-12-10T05:00:00Z' },
+      ],
+    })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+
+    const res = normalizeBotIngestEntries({ entries: parsed.data.entries, botId: 'ohouse-bot' })
+    expect(res.errors).toEqual([])
+    expect(res.inquiries).toHaveLength(8)
+
+    for (const id of ['OH-C1', 'OH-C2', 'OH-C3', 'OH-C4', 'OH-C5', 'OH-C6', 'OH-C7']) {
+      const item = res.inquiries.find((q) => q.marketplaceInquiryId === id)
+      expect(item?.externalCompleted).toBe(true)
+      expect(item?.answeredAt).toBeInstanceOf(Date)
+    }
+
+    // Lightweight completion sync items carry missingForInsert so they can update existing rows without inserting incomplete new ones
+    expect(res.inquiries.find((q) => q.marketplaceInquiryId === 'OH-C5')?.missingForInsert?.reasonCode).toBe('MISSING_QUESTION')
+    expect(res.inquiries.find((q) => q.marketplaceInquiryId === 'OH-C6')?.answer).toBe('완료 처리했습니다.')
+
+    // Unanswered item stays answeredAt: null
+    const openItem = res.inquiries.find((q) => q.marketplaceInquiryId === 'OH-U1')
+    expect(openItem?.externalCompleted).toBe(false)
+    expect(openItem?.answeredAt).toBeNull()
+  })
 })

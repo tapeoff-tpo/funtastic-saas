@@ -978,7 +978,11 @@ async function insertClaimAtomically(
 }
 
 function hasIncomingInquiryCompletion(inquiry: NormalizedBotInquiry): boolean {
-  return inquiry.answeredAt !== null || Boolean(inquiry.answer && inquiry.answer.trim().length > 0)
+  return (
+    Boolean(inquiry.externalCompleted)
+    || inquiry.answeredAt !== null
+    || Boolean(inquiry.answer && inquiry.answer.trim().length > 0)
+  )
 }
 
 function readExistingAnswerText(rawData: Record<string, unknown> | null | undefined): string | null {
@@ -1107,6 +1111,21 @@ async function inspectInquiryCandidate(
     }
   }
 
+  if (inquiry.missingForInsert || !inquiry.question || !inquiry.requestedAt) {
+    return {
+      index: inquiry.index,
+      entityType: 'inquiry',
+      marketplaceId: inquiry.marketplaceId,
+      externalId: inquiry.marketplaceInquiryId,
+      marketplaceOrderId: inquiry.marketplaceOrderId,
+      status: 'error',
+      recordId: null,
+      linkedOrderId: null,
+      reasonCode: inquiry.missingForInsert?.reasonCode ?? 'MISSING_QUESTION',
+      message: inquiry.missingForInsert?.message ?? '신규 문의 등록에 필요한 필수 필드가 누락되었습니다.',
+    }
+  }
+
   const linkedOrderId = await resolveLinkedOrderId(userId, inquiry.marketplaceId, inquiry.marketplaceOrderId)
   return {
     index: inquiry.index,
@@ -1184,9 +1203,13 @@ async function insertInquiryAtomically(
               draftVersion: number
               claimId: string | null
               leaseExpiresAt: Date | null
+              workerId: string | null
+              approvedRevision: string | null
+              approvedText: string | null
             }
           | undefined
         let hasReplyJobsTable = true
+        await tx.execute(sql`SAVEPOINT sp_inquiry_reply_jobs`)
         try {
           const jobRows = await tx
             .select({
@@ -1195,6 +1218,9 @@ async function insertInquiryAtomically(
               draftVersion: inquiryReplyJobs.draftVersion,
               claimId: inquiryReplyJobs.claimId,
               leaseExpiresAt: inquiryReplyJobs.leaseExpiresAt,
+              workerId: inquiryReplyJobs.workerId,
+              approvedRevision: inquiryReplyJobs.approvedRevision,
+              approvedText: inquiryReplyJobs.approvedText,
             })
             .from(inquiryReplyJobs)
             .where(
@@ -1206,7 +1232,10 @@ async function insertInquiryAtomically(
             .for('update')
             .limit(1)
           existingJob = jobRows[0]
+          await tx.execute(sql`RELEASE SAVEPOINT sp_inquiry_reply_jobs`)
         } catch (error) {
+          await tx.execute(sql`ROLLBACK TO SAVEPOINT sp_inquiry_reply_jobs`)
+          await tx.execute(sql`RELEASE SAVEPOINT sp_inquiry_reply_jobs`)
           if (isUndefinedInquiryReplyTableError(error)) {
             hasReplyJobsTable = false
           } else {
@@ -1247,11 +1276,16 @@ async function insertInquiryAtomically(
         }
 
         const existingAnswer = readExistingAnswerText(existing.rawData)
+        const incomingStatus =
+          typeof inquiry.rawData.originalStatus === 'string' && inquiry.rawData.originalStatus.trim()
+            ? inquiry.rawData.originalStatus.trim()
+            : null
         const rawPatch: Record<string, unknown> = {
           answeredAt: effectiveAnsweredAt.toISOString(),
           originalStatus: 'completed',
           externalSyncedAt: now.toISOString(),
           ...(botId ? { externalSyncedBy: botId } : {}),
+          ...(incomingStatus ? { externalStatus: incomingStatus } : {}),
           ...(!existingAnswer && trimmedAnswer ? { answer: trimmedAnswer } : {}),
         }
 
@@ -1289,49 +1323,99 @@ async function insertInquiryAtomically(
           }
         }
 
-        if (hasReplyJobsTable && existingJob && existingJob.state !== 'completed') {
-          const nextVersion = existingJob.draftVersion + 1
-          const syncedJobs = await tx
-            .update(inquiryReplyJobs)
-            .set({
-              state: 'completed',
-              completionSource: 'external',
-              externalAnsweredAt: sql`COALESCE(${inquiryReplyJobs.externalAnsweredAt}, ${effectiveAnsweredAt.toISOString()}::timestamptz)`,
-              completedAt: sql`COALESCE(${inquiryReplyJobs.completedAt}, ${now.toISOString()}::timestamptz)`,
-              claimId: null,
-              leaseExpiresAt: null,
-              draftVersion: nextVersion,
-              updatedAt: now,
-            })
-            .where(
-              and(
-                eq(inquiryReplyJobs.id, existingJob.id),
-                eq(inquiryReplyJobs.draftVersion, existingJob.draftVersion),
-                notInArray(inquiryReplyJobs.state, ['completed']),
-              ),
-            )
-            .returning({ id: inquiryReplyJobs.id })
+        if (hasReplyJobsTable) {
+          if (!existingJob) {
+            const insertedJobs = await tx
+              .insert(inquiryReplyJobs)
+              .values({
+                inquiryId: existing.id,
+                workspaceId: userId,
+                marketplaceId: inquiry.marketplaceId,
+                state: 'completed',
+                draftText: trimmedAnswer ?? '',
+                draftVersion: 1,
+                authorType: 'external',
+                completionSource: 'external',
+                workerId: botId ?? null,
+                externalAnsweredAt: effectiveAnsweredAt,
+                completedAt: now,
+                updatedAt: now,
+              })
+              .onConflictDoNothing({ target: [inquiryReplyJobs.inquiryId] })
+              .returning({ id: inquiryReplyJobs.id })
 
-          if (syncedJobs.length > 0) {
-            await tx.insert(inquiryReplyEvents).values({
-              jobId: existingJob.id,
-              inquiryId: existing.id,
-              workspaceId: userId,
-              eventType: 'external_completed',
-              fromState: existingJob.state,
-              toState: 'completed',
-              actorType: 'bot',
-              actorId: null,
-              draftVersion: nextVersion,
-              note: '봇 재수집에서 외부 답변 완료(answeredAt/answer)가 확인되어 완료 상태로 동기화됨',
-              metadata: {
-                source: 'bot_ingest_resync',
-                ...(botId ? { botId } : {}),
-                externalAnsweredAt: effectiveAnsweredAt.toISOString(),
-                hasAnswerText: Boolean(trimmedAnswer),
-              },
-              createdAt: now,
-            })
+            if (insertedJobs.length > 0) {
+              await tx.insert(inquiryReplyEvents).values({
+                jobId: insertedJobs[0].id,
+                inquiryId: existing.id,
+                workspaceId: userId,
+                eventType: 'external_completed',
+                fromState: 'pending',
+                toState: 'completed',
+                actorType: 'bot',
+                actorId: null,
+                draftVersion: 1,
+                note: '봇 재수집에서 외부 답변·종결이 확인되어 완료 상태로 동기화됨',
+                metadata: {
+                  source: 'bot_ingest_resync',
+                  ...(botId ? { botId } : {}),
+                  ...(incomingStatus ? { incomingStatus } : {}),
+                  externalAnsweredAt: effectiveAnsweredAt.toISOString(),
+                  hasAnswerText: Boolean(trimmedAnswer),
+                },
+                createdAt: now,
+              })
+            }
+          } else if (existingJob.state !== 'completed') {
+            const nextVersion = existingJob.draftVersion + 1
+            const syncedJobs = await tx
+              .update(inquiryReplyJobs)
+              .set({
+                state: 'completed',
+                completionSource: 'external',
+                externalAnsweredAt: sql`COALESCE(${inquiryReplyJobs.externalAnsweredAt}, ${effectiveAnsweredAt.toISOString()}::timestamptz)`,
+                completedAt: sql`COALESCE(${inquiryReplyJobs.completedAt}, ${now.toISOString()}::timestamptz)`,
+                claimId: null,
+                leaseExpiresAt: null,
+                workerId: botId ?? existingJob.workerId,
+                lastErrorCode: null,
+                lastErrorSummary: null,
+                draftVersion: nextVersion,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(inquiryReplyJobs.id, existingJob.id),
+                  eq(inquiryReplyJobs.draftVersion, existingJob.draftVersion),
+                  notInArray(inquiryReplyJobs.state, ['completed']),
+                ),
+              )
+              .returning({ id: inquiryReplyJobs.id })
+
+            if (syncedJobs.length > 0) {
+              await tx.insert(inquiryReplyEvents).values({
+                jobId: existingJob.id,
+                inquiryId: existing.id,
+                workspaceId: userId,
+                eventType: 'external_completed',
+                fromState: existingJob.state,
+                toState: 'completed',
+                actorType: 'bot',
+                actorId: null,
+                draftVersion: nextVersion,
+                snapshotRevision: existingJob.approvedRevision,
+                approvedBodySnapshot: existingJob.approvedText,
+                note: '봇 재수집에서 외부 답변·종결이 확인되어 완료 상태로 동기화됨',
+                metadata: {
+                  source: 'bot_ingest_resync',
+                  ...(botId ? { botId } : {}),
+                  ...(incomingStatus ? { incomingStatus } : {}),
+                  externalAnsweredAt: effectiveAnsweredAt.toISOString(),
+                  hasAnswerText: Boolean(trimmedAnswer),
+                },
+                createdAt: now,
+              })
+            }
           }
         }
 
@@ -1363,6 +1447,21 @@ async function insertInquiryAtomically(
           existing.answeredAt !== null
             ? '이미 답변 완료로 등록된 문의입니다. 기존 답변 시각과 내용은 유지합니다.'
             : '이미 등록된 문의입니다.',
+      }
+    }
+
+    if (inquiry.missingForInsert || !inquiry.question || !inquiry.requestedAt) {
+      return {
+        index: inquiry.index,
+        entityType: 'inquiry',
+        marketplaceId: inquiry.marketplaceId,
+        externalId: inquiry.marketplaceInquiryId,
+        marketplaceOrderId: inquiry.marketplaceOrderId,
+        status: 'error',
+        recordId: null,
+        linkedOrderId: null,
+        reasonCode: inquiry.missingForInsert?.reasonCode ?? 'MISSING_QUESTION',
+        message: inquiry.missingForInsert?.message ?? '신규 문의 등록에 필요한 필수 필드가 누락되었습니다.',
       }
     }
 

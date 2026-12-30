@@ -107,8 +107,12 @@ function isBucketActive(
   return false
 }
 
+function getActiveCount(counts: InquirySummaryCounts): number {
+  return counts.unanswered + counts.queued_processing + counts.failed_held
+}
+
 function hasPendingWork(counts: InquirySummaryCounts): boolean {
-  return counts.unanswered > 0 || counts.failed_held > 0 || counts.queued_processing > 0
+  return getActiveCount(counts) > 0
 }
 
 export function InquiryMarketplaceSummary({
@@ -126,11 +130,16 @@ export function InquiryMarketplaceSummary({
   const [collapsed, setCollapsed] = useState(false)
   const [showQuietMalls, setShowQuietMalls] = useState(false)
 
-  const buildCellHref = (marketplace: string, replyStatus: string) => {
+  const isDefaultActiveView = !selectedReplyStatus || selectedReplyStatus === 'active'
+  const isAllView = selectedReplyStatus === 'all'
+  const isCompletedView = selectedReplyStatus === 'completed'
+  const activeTotal = getActiveCount(summary.totals)
+
+  const buildCellHref = (marketplace: string, replyStatus: InquiryReplyStatusFilterValue | '') => {
     const sp = new URLSearchParams()
     if (workstream && workstream !== 'all') sp.set('workstream', workstream)
     if (marketplace) sp.set('marketplace', marketplace)
-    if (replyStatus) sp.set('replyStatus', replyStatus)
+    if (replyStatus && replyStatus !== 'active') sp.set('replyStatus', replyStatus)
     if (sort && sort !== 'open_first') sp.set('sort', sort)
     if (search.trim()) sp.set('search', search.trim())
     if (pageSize && pageSize !== DEFAULT_INQUIRY_PAGE_SIZE) sp.set('pageSize', String(pageSize))
@@ -143,7 +152,10 @@ export function InquiryMarketplaceSummary({
     const quiet: InquiryMarketplaceSummaryRow[] = []
 
     for (const row of summary.rows) {
-      if (hasPendingWork(row.counts) || row.marketplaceId === selectedMarketplace) {
+      const isPrimary = isCompletedView
+        ? row.counts.completed > 0 || row.marketplaceId === selectedMarketplace
+        : hasPendingWork(row.counts) || row.marketplaceId === selectedMarketplace
+      if (isPrimary) {
         priority.push(row)
       } else {
         quiet.push(row)
@@ -151,11 +163,16 @@ export function InquiryMarketplaceSummary({
     }
 
     priority.sort((a, b) => {
-      const urgentDiff =
-        (b.counts.unanswered + b.counts.failed_held) - (a.counts.unanswered + a.counts.failed_held)
-      if (urgentDiff !== 0) return urgentDiff
-      const queueDiff = b.counts.queued_processing - a.counts.queued_processing
-      if (queueDiff !== 0) return queueDiff
+      if (isCompletedView) {
+        const completedDiff = b.counts.completed - a.counts.completed
+        if (completedDiff !== 0) return completedDiff
+      } else {
+        const urgentDiff =
+          (b.counts.unanswered + b.counts.failed_held) - (a.counts.unanswered + a.counts.failed_held)
+        if (urgentDiff !== 0) return urgentDiff
+        const queueDiff = b.counts.queued_processing - a.counts.queued_processing
+        if (queueDiff !== 0) return queueDiff
+      }
       const totalDiff = b.counts.total - a.counts.total
       if (totalDiff !== 0) return totalDiff
       return a.marketplaceName.localeCompare(b.marketplaceName, 'ko-KR')
@@ -168,7 +185,7 @@ export function InquiryMarketplaceSummary({
     })
 
     return { priorityRows: priority, quietRows: quiet }
-  }, [summary.rows, selectedMarketplace])
+  }, [summary.rows, selectedMarketplace, isCompletedView])
 
   const allQuietMode = priorityRows.length === 0 && quietRows.length > 0
   const visibleRows = allQuietMode
@@ -179,10 +196,19 @@ export function InquiryMarketplaceSummary({
   const hasFoldableQuietRows = !allQuietMode && quietRows.length > 0
 
   const renderMarketplaceCard = (row: InquiryMarketplaceSummaryRow) => {
-    const mallAllActive =
-      selectedMarketplace === row.marketplaceId && !selectedReplyStatus
+    const mallActiveCount = getActiveCount(row.counts)
+    const mallClickReplyStatus: InquiryReplyStatusFilterValue =
+      isAllView || isCompletedView ? selectedReplyStatus : 'active'
+    const mallHeaderActive =
+      selectedMarketplace === row.marketplaceId && (isDefaultActiveView || isAllView)
     const mallSelected = selectedMarketplace === row.marketplaceId
     const isActionable = hasPendingWork(row.counts)
+    const headerCount = isAllView
+      ? row.counts.total
+      : isCompletedView
+        ? row.counts.completed
+        : mallActiveCount
+    const headerModeLabel = isAllView ? '전체' : isCompletedView ? '쇼핑몰 등록완료' : '진행·미답변'
 
     return (
       <div
@@ -197,13 +223,13 @@ export function InquiryMarketplaceSummary({
       >
         <div className="mb-1 flex items-center justify-between gap-1">
           <Link
-            href={buildCellHref(row.marketplaceId, '')}
+            href={buildCellHref(row.marketplaceId, mallClickReplyStatus)}
             onClick={onBeforeNavigate}
-            aria-current={mallAllActive ? 'true' : undefined}
-            aria-label={`${row.marketplaceName} 전체 ${row.counts.total}건`}
-            title={`${row.marketplaceName} (${row.marketplaceId}) 전체 ${row.counts.total.toLocaleString('ko-KR')}건`}
+            aria-current={mallHeaderActive ? 'true' : undefined}
+            aria-label={`${row.marketplaceName} ${headerModeLabel} ${headerCount}건`}
+            title={`${row.marketplaceName} (${row.marketplaceId}) · 진행 ${mallActiveCount.toLocaleString('ko-KR')}건 / 완료 ${row.counts.completed.toLocaleString('ko-KR')}건 / 전체 ${row.counts.total.toLocaleString('ko-KR')}건`}
             className={`flex min-w-0 flex-1 items-center justify-between gap-1 rounded px-1 py-0.5 text-xs transition ${
-              mallAllActive
+              mallHeaderActive
                 ? 'bg-gray-900 font-semibold text-white'
                 : 'font-semibold text-gray-900 hover:bg-gray-100'
             }`}
@@ -211,10 +237,10 @@ export function InquiryMarketplaceSummary({
             <span className="truncate">{row.marketplaceName}</span>
             <span
               className={`shrink-0 text-[11px] tabular-nums ${
-                mallAllActive ? 'text-gray-200' : 'text-gray-500'
+                mallHeaderActive ? 'text-gray-200' : 'text-gray-500'
               }`}
             >
-              {row.counts.total.toLocaleString('ko-KR')}
+              {headerCount.toLocaleString('ko-KR')}
             </span>
           </Link>
         </div>
@@ -273,17 +299,18 @@ export function InquiryMarketplaceSummary({
             쇼핑몰별 문의 현황
           </h2>
           <Link
-            href={buildCellHref('', '')}
+            href={buildCellHref('', 'active')}
             onClick={onBeforeNavigate}
-            aria-label={`전체 합계 ${summary.totals.total}건`}
-            aria-current={!selectedMarketplace && !selectedReplyStatus ? 'true' : undefined}
+            aria-label={`진행·미답변 합계 ${activeTotal}건`}
+            aria-current={!selectedMarketplace && isDefaultActiveView ? 'true' : undefined}
+            title="완료된 문의를 숨기고 처리·진행이 필요한 활성 문의만 봅니다."
             className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-semibold tabular-nums transition ${
-              !selectedMarketplace && !selectedReplyStatus
+              !selectedMarketplace && isDefaultActiveView
                 ? 'bg-gray-900 text-white ring-1 ring-gray-900'
                 : 'bg-slate-100 text-gray-900 ring-1 ring-slate-200 hover:bg-slate-200/80'
             }`}
           >
-            전체 {summary.totals.total.toLocaleString('ko-KR')}건
+            진행·미답변 {activeTotal.toLocaleString('ko-KR')}
           </Link>
 
           <div className="flex flex-wrap items-center gap-1">
@@ -321,6 +348,25 @@ export function InquiryMarketplaceSummary({
               )
             })}
           </div>
+
+          <Link
+            href={buildCellHref(selectedMarketplace, isAllView ? 'active' : 'all')}
+            onClick={onBeforeNavigate}
+            aria-label={`완료 포함 전체 ${summary.totals.total}건`}
+            aria-current={isAllView ? 'true' : undefined}
+            title={
+              isAllView
+                ? '다시 누르면 완료 건을 숨기고 진행·미답변 건만 봅니다.'
+                : '등록완료 건까지 포함해 전체 문의를 봅니다.'
+            }
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium tabular-nums transition ${
+              isAllView
+                ? 'bg-slate-800 text-white ring-1 ring-slate-900 font-semibold'
+                : 'bg-white text-gray-700 ring-1 ring-gray-300 hover:bg-gray-100 hover:text-gray-900'
+            }`}
+          >
+            완료 포함(전체 {summary.totals.total.toLocaleString('ko-KR')})
+          </Link>
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -381,12 +427,12 @@ export function InquiryMarketplaceSummary({
                 {showQuietMalls ? (
                   <>
                     <ChevronUp className="h-3 w-3" />
-                    <span>완료 몰 {quietRows.length}개 접기</span>
+                    <span>{isCompletedView ? '완료 없음' : '완료'} 몰 {quietRows.length}개 접기</span>
                   </>
                 ) : (
                   <>
                     <ChevronDown className="h-3 w-3" />
-                    <span>완료 몰 {quietRows.length}개 더보기</span>
+                    <span>{isCompletedView ? '완료 없음' : '완료'} 몰 {quietRows.length}개 더보기</span>
                   </>
                 )}
               </button>

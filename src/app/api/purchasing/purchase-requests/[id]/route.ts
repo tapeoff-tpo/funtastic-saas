@@ -19,6 +19,7 @@ const price = z.number().min(0).max(999_999_999)
 
 export const purchaseRequestPlanFieldsBodySchema = z.object({
   memo: z.string().trim().max(1_000).nullable().optional(),
+  manualUrgent: z.boolean().optional(),
   requestedQuantity: z.number().int().min(1).max(1_000_000).optional(),
   actualPurchaseQuantity: z.number().int().min(0).max(1_000_000).optional(),
   chinaReceivedQuantity: z.number().int().min(0).max(1_000_000).optional(),
@@ -59,11 +60,15 @@ export async function PATCH(
   if (!body.success) {
     return NextResponse.json({ error: '저장할 발주 정보가 올바르지 않습니다.' }, { status: 400 })
   }
-  if (body.data.purchasePriceComparison || body.data.memo !== undefined) {
+  if (body.data.purchasePriceComparison || body.data.memo !== undefined || body.data.manualUrgent !== undefined) {
     const access = await getUserMenuAccess(user.id)
-    const canUpdate = body.data.memo !== undefined ? canEditMenu(access, '/purchasing/orders') : access && canUseMenu(access, '/purchasing/orders')
+    const canUpdate = body.data.memo !== undefined || body.data.manualUrgent !== undefined
+      ? canEditMenu(access, '/purchasing/orders')
+      : access && canUseMenu(access, '/purchasing/orders')
     if (!canUpdate) {
-      return NextResponse.json({ error: body.data.memo !== undefined ? '발주 메모를 수정할 권한이 없습니다.' : '구매가격을 수정할 권한이 없습니다.' }, { status: 403 })
+      const error = body.data.manualUrgent !== undefined ? '긴급구매를 설정할 권한이 없습니다.'
+        : body.data.memo !== undefined ? '발주 메모를 수정할 권한이 없습니다.' : '구매가격을 수정할 권한이 없습니다.'
+      return NextResponse.json({ error }, { status: 403 })
     }
   }
 

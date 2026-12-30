@@ -98,6 +98,22 @@ describe('PATCH /api/purchasing/purchase-requests/[id]', () => {
     expect(mocks.revalidatePath).not.toHaveBeenCalledWith('/purchasing/china-shipments')
   })
 
+  it('saves an explicit manual urgency setting without overwriting the memo', async () => {
+    mocks.updatePurchaseRequestPlanFields.mockResolvedValue({ id: 'purchase-item', excludedRecommendationCount: 0 })
+    const { PATCH } = await import('./route')
+    const params = { params: Promise.resolve({ id: 'purchase-item' }) }
+
+    for (const manualUrgent of [true, false]) {
+      expect((await PATCH(patchRequest({ manualUrgent }) as never, params)).status).toBe(200)
+      expect(mocks.updatePurchaseRequestPlanFields).toHaveBeenLastCalledWith({
+        userId: 'workspace-user', id: 'purchase-item', manualUrgent,
+      })
+    }
+    mocks.getUserMenuAccess.mockResolvedValue({ allowedMenus: ['/purchasing/orders'], readOnlyMenus: ['/purchasing/orders'] })
+    expect((await PATCH(patchRequest({ manualUrgent: true }) as never, params)).status).toBe(403)
+    expect(mocks.updatePurchaseRequestPlanFields).toHaveBeenCalledTimes(2)
+  })
+
   it('returns a linked SaaS purchase deletion rule as 409', async () => {
     mocks.getUserMenuAccess.mockResolvedValue({ superAdmin: false, allowedMenus: ['/purchasing/orders'], canDeletePurchases: true })
     mocks.deletePurchaseRequestItem.mockRejectedValue(new Error('SaaS 중국재고 또는 중국출고와 연결된 발주는 삭제할 수 없습니다.'))

@@ -2,9 +2,11 @@ import ExcelJS from 'exceljs'
 import { describe, expect, it, vi } from 'vitest'
 import {
   applyBulkPaymentOverride,
+  applyManualUrgentRequest,
   applyPurchasePriceComparison,
   classifyEcountPurchasingUpload,
   collectBulkPaymentOverrides,
+  collectManualUrgentRequests,
   collectPurchasePriceComparisons,
   excludeSaasChinaProtectedSnapshotItems,
   getEcountChinaInventorySnapshotDate,
@@ -17,6 +19,17 @@ import {
   syncEcountPurchasingSnapshot,
   type EcountPurchasingUpload,
 } from './ecount-purchasing-sync'
+
+it('preserves manual urgency on a refreshed request with the same purchase identity', () => {
+  const stored = { status: 'purchased' as const, sku: 'SKU-A', purchaseManagementCode: 'PM-001', rawData: { manualUrgent: true } }
+  const urgent = collectManualUrgentRequests([stored])
+  const next = { ...stored, userId: 'owner', rowNumber: 1, productName: '상품', rawData: { source: 'refreshed' } }
+  expect(applyManualUrgentRequest(next, urgent).rawData).toEqual({ source: 'refreshed', manualUrgent: true })
+  expect(applyManualUrgentRequest({ ...next, sku: 'SKU-B' }, urgent).rawData).toEqual(next.rawData)
+  expect(applyManualUrgentRequest({ ...next, status: 'purchase_completed' }, urgent).rawData).toEqual(next.rawData)
+  expect(applyManualUrgentRequest(next, collectManualUrgentRequests([{ ...stored, rawData: { manualUrgent: false } }])).rawData)
+    .toEqual(next.rawData)
+})
 
 it('preserves price comparisons across a refresh without crossing management codes on the same supplier order', () => {
   const comparison = { baselineUnitPriceCny: 10, actualUnitPriceCny: 11, actualShippingCny: 0 }

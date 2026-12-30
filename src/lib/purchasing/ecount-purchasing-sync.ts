@@ -2056,6 +2056,7 @@ export async function syncEcountPurchasingSnapshot(input: {
     const replaceableRows = await tx
       .select({
         id: purchaseRequestItems.id,
+        status: purchaseRequestItems.status,
         sku: purchaseRequestItems.sku,
         purchaseManagementCode: purchaseRequestItems.purchaseManagementCode,
         supplierOrderNumber: purchaseRequestItems.supplierOrderNumber,
@@ -2079,6 +2080,7 @@ export async function syncEcountPurchasingSnapshot(input: {
     const replaceableRowsToDelete = replaceableRows.filter((row) => !isSaasChinaMode(row.rawData))
     const bulkPaymentOverrides = collectBulkPaymentOverrides(replaceableRowsToDelete)
     const purchasePriceComparisons = collectPurchasePriceComparisons(replaceableRowsToDelete)
+    const manualUrgentRequests = collectManualUrgentRequests(replaceableRowsToDelete)
     if (replaceableRowsToDelete.length > 0) {
       await tx.delete(purchaseRequestItems).where(inArray(
         purchaseRequestItems.id,
@@ -2272,7 +2274,10 @@ export async function syncEcountPurchasingSnapshot(input: {
       ...chinaArrivedRows,
       ...outboundRows,
       ...outboundCompletedRows,
-    ].map((row) => applyPurchasePriceComparison(applyBulkPaymentOverride(row, bulkPaymentOverrides), purchasePriceComparisons))
+    ].map((row) => applyManualUrgentRequest(
+      applyPurchasePriceComparison(applyBulkPaymentOverride(row, bulkPaymentOverrides), purchasePriceComparisons),
+      manualUrgentRequests,
+    ))
     for (const rows of chunks(rowsToInsert, 500)) {
       await tx.insert(purchaseRequestItems).values(rows)
     }
@@ -2554,6 +2559,30 @@ function purchasePriceIdentity(item: { sku: string; purchaseManagementCode?: str
   if (managementCode) return `management:${purchaseKey(managementCode, item.sku)}`
   const supplier = supplierKey(item.supplierOrderNumber?.trim() ?? null, item.sku)
   return supplier ? `supplier:${supplier}` : null
+}
+
+function manualUrgentIdentity(row: Parameters<typeof purchasePriceIdentity>[0] & { rawData?: Record<string, unknown> }) {
+  const key = purchasePriceIdentity(row)
+  if (key) return key
+  const sourceDateNo = row.rawData?.sourceDateNo
+  const sourceRowNumber = row.rawData?.sourceRowNumber
+  return typeof sourceDateNo === 'string' && sourceDateNo.trim() && typeof sourceRowNumber === 'number'
+    ? JSON.stringify([row.sku, sourceDateNo, sourceRowNumber])
+    : null
+}
+
+export function collectManualUrgentRequests(rows: ReadonlyArray<Parameters<typeof manualUrgentIdentity>[0] & { status: string }>) {
+  return new Set(rows.flatMap((row) => {
+    if (row.status !== 'purchased' || row.rawData?.manualUrgent !== true) return []
+    const key = manualUrgentIdentity(row)
+    return key ? [key] : []
+  }))
+}
+
+export function applyManualUrgentRequest(row: PurchaseRequestItemInsert, urgentRequests: ReadonlySet<string>): PurchaseRequestItemInsert {
+  if (row.status !== 'purchased') return row
+  const key = manualUrgentIdentity(row)
+  return key && urgentRequests.has(key) ? { ...row, rawData: { ...row.rawData, manualUrgent: true } } : row
 }
 
 export function collectPurchasePriceComparisons(rows: ReadonlyArray<BulkPaymentIdentity & { rawData: Record<string, unknown> }>) {

@@ -2484,6 +2484,7 @@ export async function updatePurchaseRequestPlanFields(input: {
   userId: string
   id: string
   memo?: string | null
+  manualUrgent?: boolean
   requestDate?: string | null
   requestedQuantity?: number
   actualPurchaseQuantity?: number | null
@@ -2593,6 +2594,10 @@ export async function updatePurchaseRequestPlanFields(input: {
 
     if (!current) return null
 
+    if (input.manualUrgent !== undefined && current.status !== 'purchased') {
+      throw new Error('발주요청 단계에서만 긴급구매를 설정할 수 있습니다.')
+    }
+
     if (
       input.expectedSupplierOrderNumber !== undefined
       && emptyToNull(current.supplierOrderNumber) !== emptyToNull(input.expectedSupplierOrderNumber)
@@ -2674,7 +2679,7 @@ export async function updatePurchaseRequestPlanFields(input: {
       throw new Error('현재 발주 단계에서는 해당 구매가격을 수정할 수 없습니다.')
     }
 
-    if (saasChinaModeChanged || input.arrivalWarehouseCode || outboundRequestedQuantity !== undefined || pricePatch) {
+    if (saasChinaModeChanged || input.arrivalWarehouseCode || outboundRequestedQuantity !== undefined || pricePatch || input.manualUrgent !== undefined) {
       values.rawData = {
         ...current.rawData,
         ...(pricePatch ? { purchasePriceComparison: { ...readPurchasePriceComparison(current.rawData), ...pricePatch } } : {}),
@@ -2682,6 +2687,8 @@ export async function updatePurchaseRequestPlanFields(input: {
         ...(input.arrivalWarehouseCode ? { arrivalWarehouseCode: input.arrivalWarehouseCode } : {}),
         ...(outboundRequestedQuantity !== undefined ? { outboundRequestedQuantity } : {}),
       }
+      if (input.manualUrgent === true) values.rawData.manualUrgent = true
+      if (input.manualUrgent === false) delete values.rawData.manualUrgent
     }
     if (chinaReceivedQuantity !== undefined) {
       if (saasChinaMode) {

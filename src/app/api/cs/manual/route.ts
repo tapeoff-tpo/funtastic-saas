@@ -3,6 +3,11 @@ import { createClient } from '@/lib/auth/server'
 import { assertMenuEdit } from '@/lib/auth/menu-access'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { isManualCsRegistrationPaused } from '@/lib/cs/manual-registration-config'
+import { normalizeBotMarketplaceId } from '@/lib/bot-ingest/marketplaces'
+import {
+  extractInquiryChannelName,
+  validateAndNormalizeInquirySourceUrl,
+} from '@/lib/cs/kakaobiz'
 import { db } from '@/lib/db'
 import { claims, inquiries } from '@/lib/db/schema'
 import {
@@ -49,7 +54,8 @@ export async function POST(req: NextRequest) {
   }
 
   const text = (key: string) => (typeof body[key] === 'string' ? (body[key] as string).trim() : '')
-  const marketplaceId = text('marketplaceId')
+  const rawMarketplaceId = text('marketplaceId')
+  const marketplaceId = normalizeBotMarketplaceId(rawMarketplaceId) ?? rawMarketplaceId
   const referenceId = text('referenceId')
   const orderNumber = text('orderNumber')
   const originalText = text('originalText')
@@ -74,6 +80,23 @@ export async function POST(req: NextRequest) {
     (INQUIRY_TYPES as readonly string[]).includes(type) &&
     (INQUIRY_STATUSES as readonly string[]).includes(status)
   ) {
+    const validatedSourceUrl = validateAndNormalizeInquirySourceUrl(
+      body.sourceUrl ?? body.source_url ?? body.chatUrl ?? null,
+    )
+    if (!validatedSourceUrl.ok) {
+      return NextResponse.json({ error: validatedSourceUrl.error }, { status: 400 })
+    }
+    const channelName = extractInquiryChannelName({
+      marketplaceId,
+      rawData: {
+        channelName: text('channelName') || undefined,
+        subChannel: text('subChannel') || undefined,
+        kakaoChannel: text('kakaoChannel') || undefined,
+      },
+      question: originalText,
+      marketplaceInquiryId: referenceId,
+    })
+
     const rows = await db
       .insert(inquiries)
       .values({
@@ -90,6 +113,8 @@ export async function POST(req: NextRequest) {
           marketplaceOrderId: orderNumber || null,
           originalText,
           originalStatus: status,
+          ...(channelName ? { channelName } : {}),
+          ...(validatedSourceUrl.url ? { sourceUrl: validatedSourceUrl.url } : {}),
         },
       })
       .onConflictDoNothing()

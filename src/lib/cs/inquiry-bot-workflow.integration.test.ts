@@ -46,7 +46,8 @@ import { POST as postDispatchResult } from '@/app/api/bot/inquiries/[id]/result/
 import { POST as postBotComplete } from '@/app/api/bot/inquiries/[id]/complete/route'
 import { POST as postBotIngest } from '@/app/api/bot/ingest/route'
 import { POST as postBotIngestInquiries } from '@/app/api/bot/ingest/inquiries/route'
-import { POST as postStaffInquiry } from '@/app/api/cs/inquiries/[id]/route'
+import { GET as getStaffInquiry, POST as postStaffInquiry } from '@/app/api/cs/inquiries/[id]/route'
+import { getInquiryWorkbenchData } from '@/lib/cs/inquiry-workbench-queries'
 import { upsertInquiries } from '@/lib/orders/inquiry-queries'
 
 const pg = new PGlite()
@@ -905,6 +906,223 @@ describe('3-stage Bot Inquiry Workflow (Stage 1 ingest/draft + Stage 2 approve +
     expect((await ingestConflict.json()).results[0]).toMatchObject({
       status: 'conflict',
       reasonCode: 'ACTIVE_BOT_PROCESSING',
+    })
+  })
+
+  it('supports kakaobiz official channel end-to-end: ingest, XSS guard, workbench summary/filter, draft, approve, dispatch-queue, claim, and result', async () => {
+    // 1. Ingest kakaobiz inquiries (valid + XSS sourceUrl rejected)
+    const ingestRes = await postBotIngestInquiries(
+      new NextRequest('http://localhost/api/bot/ingest/inquiries', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'kakaobiz-collector'),
+        body: JSON.stringify({
+          marketplaceId: 'kakaobiz',
+          items: [
+            {
+              inquiryId: 'kakaobiz-bulk-90001',
+              channelName: '펀타스틱#대량구매 상담',
+              sourceUrl: 'https://center-pf.kakao.com/_bulk/chats/90001',
+              question: '[카카오비즈니스] [대량구매] 100개 견적 부탁드립니다.',
+              requestedAt: '2026-12-30T01:00:00.000Z',
+            },
+            {
+              inquiryId: 'kakaobiz-cs1-90002',
+              subChannel: '펀타스틱cs 1',
+              sourceUrl: 'https://center-pf.kakao.com/_cs1/chats/90002',
+              question: '[카카오비즈니스] [펀타스틱cs 1] 배송 일정 확인 부탁드립니다.',
+              requestedAt: '2026-12-30T01:10:00.000Z',
+            },
+            {
+              inquiryId: 'kakaobiz-bad-url',
+              channelName: '펀타스틱',
+              sourceUrl: 'javascript:alert(1)',
+              question: '차단되어야 하는 요청',
+              requestedAt: '2026-12-30T01:15:00.000Z',
+            },
+          ],
+        }),
+      }),
+    )
+    expect(ingestRes.status).toBe(200)
+    const ingestJson = await ingestRes.json()
+    expect(ingestJson.summary.inserted).toBe(2)
+    expect(ingestJson.summary.error).toBe(1)
+    expect(ingestJson.results[2]).toMatchObject({
+      status: 'error',
+      reasonCode: 'INVALID_SOURCE_URL',
+    })
+
+    const bulkInquiryId = ingestJson.results[0].recordId as string
+    const cs1InquiryId = ingestJson.results[1].recordId as string
+
+    // 2. Workbench summary & filtering show 카카오비즈니스 (kakaobiz) cleanly
+    const workbench = await getInquiryWorkbenchData(WORKSPACE, {
+      marketplace: 'kakaobiz',
+      page: 1,
+      pageSize: 25,
+    })
+    expect(workbench.total).toBe(2)
+    expect(workbench.tickets.map((t) => t.marketplaceId)).toEqual(['kakaobiz', 'kakaobiz'])
+    expect(workbench.tickets.map((t) => t.marketplaceName)).toEqual(['카카오비즈니스', '카카오비즈니스'])
+    const bulkTicket = workbench.tickets.find((t) => t.id === bulkInquiryId)
+    expect(bulkTicket).toMatchObject({
+      channelName: '펀타스틱#대량구매 상담',
+      sourceUrl: 'https://center-pf.kakao.com/_bulk/chats/90001',
+    })
+    const kakaobizSummaryRow = workbench.summary.rows.find((r) => r.marketplaceId === 'kakaobiz')
+    expect(kakaobizSummaryRow).toMatchObject({
+      marketplaceId: 'kakaobiz',
+      marketplaceName: '카카오비즈니스',
+      counts: expect.objectContaining({
+        total: 2,
+        unanswered: 2,
+      }),
+    })
+
+    // 3. Staff detail API exposes channelName & sourceUrl
+    const detailRes = await getStaffInquiry(
+      new NextRequest(`http://localhost/api/cs/inquiries/${bulkInquiryId}`),
+      { params: Promise.resolve({ id: bulkInquiryId }) },
+    )
+    expect(detailRes.status).toBe(200)
+    const detailJson = await detailRes.json()
+    expect(detailJson.inquiry).toMatchObject({
+      marketplaceId: 'kakaobiz',
+      marketplaceInquiryId: 'kakaobiz-bulk-90001',
+      channelName: '펀타스틱#대량구매 상담',
+      sourceUrl: 'https://center-pf.kakao.com/_bulk/chats/90001',
+    })
+
+    // 4. Reply bot polls draft-targets?marketplace=kakaobiz and saves drafts
+    const targetsRes = await getDraftTargets(
+      new NextRequest('http://localhost/api/bot/inquiries/draft-targets?marketplace=kakaobiz', {
+        headers: botHeaders(TOKEN_ALL, 'reply-bot'),
+      }),
+    )
+    expect(targetsRes.status).toBe(200)
+    const targetsJson = await targetsRes.json()
+    expect(targetsJson.count).toBe(2)
+    expect(targetsJson.items[0].inquiry).toMatchObject({
+      marketplaceId: 'kakaobiz',
+      marketplaceName: '카카오비즈니스',
+      marketplaceInquiryId: 'kakaobiz-bulk-90001',
+      channelName: '펀타스틱#대량구매 상담',
+      sourceUrl: 'https://center-pf.kakao.com/_bulk/chats/90001',
+    })
+
+    for (const [id, text] of [
+      [bulkInquiryId, '안녕하세요. 대량구매 견적 안내드립니다.'],
+      [cs1InquiryId, '안녕하세요. 오늘 오후 출고 예정입니다.'],
+    ] as const) {
+      const saveRes = await postBotDraft(
+        new NextRequest(`http://localhost/api/bot/inquiries/${id}/draft`, {
+          method: 'POST',
+          headers: botHeaders(TOKEN_ALL, 'reply-bot'),
+          body: JSON.stringify({ draftText: text }),
+        }),
+        { params: Promise.resolve({ id }) },
+      )
+      expect(saveRes.status).toBe(200)
+
+      // 5. Staff approves draft
+      const approveRes = await postStaffInquiry(
+        new NextRequest(`http://localhost/api/cs/inquiries/${id}`, {
+          method: 'POST',
+          body: JSON.stringify({ action: 'approve', text, draftVersion: 1 }),
+        }),
+        { params: Promise.resolve({ id }) },
+      )
+      expect(approveRes.status).toBe(200)
+    }
+
+    // 6. Dispatch bot checks queue for kakaobiz
+    const queueRes = await getDispatchQueue(
+      new NextRequest('http://localhost/api/bot/inquiries/dispatch-queue?marketplace=kakaobiz', {
+        headers: botHeaders(TOKEN_ALL, 'kakao-sender-bot'),
+      }),
+    )
+    expect(queueRes.status).toBe(200)
+    const queueJson = await queueRes.json()
+    expect(queueJson.count).toBe(2)
+    expect(queueJson.summaryByMarketplace).toEqual([
+      {
+        marketplaceId: 'kakaobiz',
+        marketplaceName: '카카오비즈니스',
+        approved: 2,
+        processing: 0,
+        reclaimableExpired: 0,
+      },
+    ])
+    expect(queueJson.items[0]).toMatchObject({
+      marketplaceId: 'kakaobiz',
+      marketplaceName: '카카오비즈니스',
+      marketplaceInquiryId: 'kakaobiz-bulk-90001',
+      channelName: '펀타스틱#대량구매 상담',
+      sourceUrl: 'https://center-pf.kakao.com/_bulk/chats/90001',
+      approvedText: '안녕하세요. 대량구매 견적 안내드립니다.',
+    })
+
+    // 7. Dispatch bot claims kakaobiz jobs
+    const claimRes = await postDispatchClaim(
+      new NextRequest('http://localhost/api/bot/inquiries/dispatch/claim', {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'kakao-sender-bot'),
+        body: JSON.stringify({ marketplace: 'kakaobiz', limit: 2 }),
+      }),
+    )
+    expect(claimRes.status).toBe(200)
+    const claimJson = await claimRes.json()
+    expect(claimJson.claimedCount).toBe(2)
+    const claimedBulk = claimJson.items.find((item: { inquiryId: string }) => item.inquiryId === bulkInquiryId)
+    const claimedCs1 = claimJson.items.find((item: { inquiryId: string }) => item.inquiryId === cs1InquiryId)
+    expect(claimedBulk).toMatchObject({
+      marketplaceId: 'kakaobiz',
+      marketplaceName: '카카오비즈니스',
+      marketplaceInquiryId: 'kakaobiz-bulk-90001',
+      channelName: '펀타스틱#대량구매 상담',
+      sourceUrl: 'https://center-pf.kakao.com/_bulk/chats/90001',
+      approvedText: '안녕하세요. 대량구매 견적 안내드립니다.',
+      claimToken: expect.any(String),
+    })
+
+    // 8. Dispatch bot reports completed for item 1 and failed for item 2
+    const completeRes = await postDispatchResult(
+      new NextRequest(`http://localhost/api/bot/inquiries/${bulkInquiryId}/result`, {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'kakao-sender-bot'),
+        body: JSON.stringify({
+          claimToken: claimedBulk.claimToken,
+          status: 'completed',
+          externalAnswerId: 'kakao-msg-1001',
+        }),
+      }),
+      { params: Promise.resolve({ id: bulkInquiryId }) },
+    )
+    expect(completeRes.status).toBe(200)
+    expect(await completeRes.json()).toMatchObject({
+      ok: true,
+      state: 'completed',
+      externalAnswerId: 'kakao-msg-1001',
+    })
+
+    const failRes = await postDispatchResult(
+      new NextRequest(`http://localhost/api/bot/inquiries/${cs1InquiryId}/result`, {
+        method: 'POST',
+        headers: botHeaders(TOKEN_ALL, 'kakao-sender-bot'),
+        body: JSON.stringify({
+          claimToken: claimedCs1.claimToken,
+          status: 'failed',
+          errorCode: 'SESSION_EXPIRED',
+          errorMessage: '카카오비즈니스 채널 세션이 만료되었습니다.',
+        }),
+      }),
+      { params: Promise.resolve({ id: cs1InquiryId }) },
+    )
+    expect(failRes.status).toBe(200)
+    expect(await failRes.json()).toMatchObject({
+      ok: true,
+      state: 'failed',
+      errorCode: 'SESSION_EXPIRED',
     })
   })
 })

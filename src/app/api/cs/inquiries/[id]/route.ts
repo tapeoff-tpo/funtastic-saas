@@ -13,6 +13,7 @@ import {
   type InquiryReplyState,
 } from '@/lib/cs/inquiry-reply'
 import { loadLatestInquiryEvidence } from '@/lib/cs/inquiry-evidence'
+import { extractInquiryChannelMeta } from '@/lib/cs/kakaobiz'
 import { db } from '@/lib/db'
 import {
   inquiries,
@@ -383,6 +384,12 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   const legacyDraft = extractLegacyDraft(row.rawData)
   const reply = buildReplySnapshot(row.answeredAt, row.rawData, job ?? null)
   const compatDraft = buildBackwardCompatibleDraft(reply, legacyDraft?.revision)
+  const channelMeta = extractInquiryChannelMeta({
+    marketplaceId: row.marketplaceId,
+    rawData: row.rawData,
+    question: row.question,
+    marketplaceInquiryId: row.marketplaceInquiryId,
+  })
 
   return NextResponse.json({
     canEdit: auth.canEdit,
@@ -394,6 +401,8 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       question: row.question,
       requestedAt: row.requestedAt,
       answeredAt: row.answeredAt,
+      channelName: channelMeta.channelName,
+      sourceUrl: channelMeta.sourceUrl,
     },
     reply,
     events: serializeEvents(eventRows),

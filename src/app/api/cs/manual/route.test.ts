@@ -152,6 +152,47 @@ describe('manual CS registration', () => {
     )
   })
 
+  it('normalizes 카카오비즈니스 alias to kakaobiz, saves channelName/sourceUrl, and rejects unsafe sourceUrl', async () => {
+    const okRes = await POST(
+      request({
+        ...base,
+        source: 'inquiry',
+        marketplaceId: '카카오비즈니스',
+        referenceId: 'kakaobiz-manual-1',
+        orderNumber: '',
+        type: 'online',
+        status: 'requested',
+        channelName: '펀타스틱#대량구매 상담',
+        sourceUrl: 'https://center-pf.kakao.com/_demo/chats/123',
+      }),
+    )
+    expect(okRes.status).toBe(201)
+    expect(mocks.values).toHaveBeenCalledWith(
+      expect.objectContaining({
+        marketplaceId: 'kakaobiz',
+        marketplaceInquiryId: 'kakaobiz-manual-1',
+        rawData: expect.objectContaining({
+          channelName: '펀타스틱#대량구매 상담',
+          sourceUrl: 'https://center-pf.kakao.com/_demo/chats/123',
+        }),
+      }),
+    )
+
+    const badRes = await POST(
+      request({
+        ...base,
+        source: 'inquiry',
+        marketplaceId: 'kakaobiz',
+        referenceId: 'kakaobiz-manual-2',
+        orderNumber: '',
+        type: 'online',
+        status: 'requested',
+        sourceUrl: 'javascript:alert(1)',
+      }),
+    )
+    expect(badRes.status).toBe(400)
+  })
+
   it('reports a database uniqueness conflict and validates inputs', async () => {
     mocks.returning.mockResolvedValue([])
     expect((await POST(request(base))).status).toBe(409)

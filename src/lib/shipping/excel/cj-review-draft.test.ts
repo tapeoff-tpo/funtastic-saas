@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import ExcelJS from 'exceljs'
-import { generateCjReviewDraft } from './cj-review-draft'
+import { generateCjReviewDraft, resolveSoldOutBundles } from './cj-review-draft'
 import type { CjOrderRow } from './cj-export'
 
 const row = (sku: string, address: string, name: string): CjOrderRow => ({
@@ -10,11 +10,18 @@ const row = (sku: string, address: string, name: string): CjOrderRow => ({
 
 describe('CJ 검토용 초안', () => {
   it('sorts stockout bundles last and copies duplicate addresses and stockout companion rows to review sheets', async () => {
-    const bytes = await generateCjReviewDraft([row('B', '주소1', '나'), row('A', '주소1', '가'), row('C', '주소2', '다')], new Map([['A', '입고 미정']]))
+    const bytes = await generateCjReviewDraft(
+      [
+        row('B', '서울 강남구 테스트로 101호', '나'),
+        row('A', '서울 강남구 테스트로 101호', '가'),
+        row('C', '부산 해운대구 테스트로 202호', '다'),
+      ],
+      new Map([['A', '입고 미정']]),
+    )
     const wb = new ExcelJS.Workbook()
     await wb.xlsx.load(bytes as unknown as ExcelJS.Buffer)
     const main = wb.getWorksheet('발주서')!
-    // C (normal) first, then A (direct stockout at 주소1) and B (in-stock companion at 주소1) grouped last
+    // C (normal) first, then A (direct stockout at 서울 강남구 테스트로 101호) and B (in-stock companion) grouped last
     expect(main.getCell('P2').value).toBe('C')
     expect(main.getCell('P3').value).toBe('A')
     expect(main.getCell('L3').value).toBe('가 [품절: 입고 미정]')
@@ -78,6 +85,55 @@ describe('CJ 검토용 초안', () => {
     expect(bySku.get('111973-0003')?.innerName).toBe('모듈러 내열유리 찜기 [품절: 12월 28일 (1월 8일 입고예정)]')
     expect(bySku.get('111973-0001')?.innerName).toBe('모듈러 내열유리 찜기')
   })
+
+  it('prevents cross-order sold-out cascades on short/placeholder addresses, mismatched recipients, or masked recipients while keeping same-order companions bundled', () => {
+    const stock = new Map([['OUT-SKU', '품절']])
+    const rows: CjOrderRow[] = [
+      // 0-1: Short 3-char address across two different orders -> MUST NOT bundle normal order #1
+      { ...row('OUT-SKU', '직접수령', '품절1'), orderId: 'ord-short-out', marketplaceOrderId: 'M-SHORT-OUT', recipientName: '홍길동' },
+      { ...row('OK-1', '직접수령', '정상1'), orderId: 'ord-short-ok', marketplaceOrderId: 'M-SHORT-OK', recipientName: '홍길동' },
+      // 2-3: Short 7-char address (under 8-char threshold) -> MUST NOT bundle normal order #3
+      { ...row('OUT-SKU', '서울시강남구1', '품절2'), orderId: 'ord-7-out', marketplaceOrderId: 'M-7-OUT', recipientName: '김철수' },
+      { ...row('OK-2', '서울시강남구1', '정상2'), orderId: 'ord-7-ok', marketplaceOrderId: 'M-7-OK', recipientName: '김철수' },
+      // 4-5: Valid 8+ char address but DIFFERENT recipient names -> MUST NOT bundle normal order #5
+      { ...row('OUT-SKU', '[06000] 서울 강남구 테헤란로 123 1층', '품절3'), orderId: 'ord-diff-out', marketplaceOrderId: 'M-DIFF-OUT', recipientName: '이영희' },
+      { ...row('OK-3', '[06000] 서울 강남구 테헤란로 123 1층', '정상3'), orderId: 'ord-diff-ok', marketplaceOrderId: 'M-DIFF-OK', recipientName: '박민수' },
+      // 6-7: Valid 8+ char address but MASKED recipient names -> MUST NOT bundle normal order #7
+      { ...row('OUT-SKU', '[06000] 서울 강남구 역삼로 456 2층', '품절4'), orderId: 'ord-mask-out', marketplaceOrderId: 'M-MASK-OUT', recipientName: '김*수' },
+      { ...row('OK-4', '[06000] 서울 강남구 역삼로 456 2층', '정상4'), orderId: 'ord-mask-ok', marketplaceOrderId: 'M-MASK-OK', recipientName: '김*수' },
+      // 8-9: Valid 8+ char address AND same unmasked recipient across different orders -> MUST bundle together!
+      { ...row('OUT-SKU', '[13500] 경기 성남시 분당구 판교로 100 301호', '품절5'), orderId: 'ord-valid-a', marketplaceOrderId: 'M-VALID-A', recipientName: '정수진' },
+      { ...row('OK-5', '[13500] 경기 성남시 분당구 판교로 100  301호', '정상5'), orderId: 'ord-valid-b', marketplaceOrderId: 'M-VALID-B', recipientName: '정 수 진' },
+      // 10-11: Same orderId companion with short 3-char address & masked recipient -> MUST ALWAYS bundle together!
+      { ...row('OUT-SKU', '서울시', '품절6'), orderId: 'ord-same-1', marketplaceOrderId: 'M-SAME-1', recipientName: '최*우' },
+      { ...row('OK-6', '서울시', '동반정상6'), orderId: 'ord-same-1', marketplaceOrderId: 'M-SAME-1', recipientName: '최*우' },
+      // 12-13: Same senderName + marketplaceOrderId split-copy with placeholder '-' address -> MUST ALWAYS bundle together!
+      { ...row('OUT-SKU', '-', '품절7'), orderId: 'ord-split-a', marketplaceOrderId: 'M-SPLIT-7', senderName: '오늘의집', recipientName: '-' },
+      { ...row('OK-7', '-', '동반정상7'), orderId: 'ord-split-b', marketplaceOrderId: 'M-SPLIT-7', senderName: '오늘의집', recipientName: '-' },
+    ]
+
+    const result = resolveSoldOutBundles(rows, stock)
+
+    // Short / placeholder / different recipient / masked recipient cross-order normals stay OUT of 품절
+    expect(result.inSoldOutBundleByIndex[0]).toBe(true)
+    expect(result.inSoldOutBundleByIndex[1]).toBe(false)
+    expect(result.inSoldOutBundleByIndex[2]).toBe(true)
+    expect(result.inSoldOutBundleByIndex[3]).toBe(false)
+    expect(result.inSoldOutBundleByIndex[4]).toBe(true)
+    expect(result.inSoldOutBundleByIndex[5]).toBe(false)
+    expect(result.inSoldOutBundleByIndex[6]).toBe(true)
+    expect(result.inSoldOutBundleByIndex[7]).toBe(false)
+
+    // Valid 8+ char address + same unmasked recipient cross-order combined shipment bundles together
+    expect(result.inSoldOutBundleByIndex[8]).toBe(true)
+    expect(result.inSoldOutBundleByIndex[9]).toBe(true)
+
+    // Same-order companions ALWAYS bundle regardless of short/placeholder address or masked recipient
+    expect(result.inSoldOutBundleByIndex[10]).toBe(true)
+    expect(result.inSoldOutBundleByIndex[11]).toBe(true)
+    expect(result.inSoldOutBundleByIndex[12]).toBe(true)
+    expect(result.inSoldOutBundleByIndex[13]).toBe(true)
+  })
   it('rejects unmapped items', async () => {
     await expect(generateCjReviewDraft([{ ...row('A', '주소', '가'), internalSku: undefined }], new Map())).rejects.toThrow('매핑 SKU')
   })
@@ -123,12 +179,12 @@ it('combines synthetic expanded components, gift matching and stock-list parsing
   const { previewGiftRules } = await import('./cj-review-gifts')
   const { parseShortMeetingStockList } = await import('@/lib/analytics/short-meeting-stock-list')
   // These rows represent the output of mapping and set expansion; the actual mapper is not exercised here.
-  const components = [row('SET-1', '가상주소', '구성품1'), row('SET-2', '가상주소', '구성품2')]
+  const components = [row('SET-1', '서울 강남구 가상주소로 101호', '구성품1'), row('SET-2', '서울 강남구 가상주소로 101호', '구성품2')]
   const rules = [{ id: 'r1', marketplaceId: null, conditionType: 'sku', minAmount: null, triggerSku: 'SET', conditions: [], giftSku: 'GIFT-1', giftQuantity: 1 }]
   const gifts = previewGiftRules('mall', [{ marketplaceItemId: 'source', unitPrice: '100', quantity: 1, fulfillmentCode: 'normal' }], components.map((r) => r.internalSku!), rules)
   const stock = parseShortMeetingStockList('품절날짜,상품,옵션,코드,상품코드2,입고일정\n2026-01-01,,,,SET-2,미정')
   const workbook = new ExcelJS.Workbook()
-  await workbook.xlsx.load(await generateCjReviewDraft([...components, ...gifts.map((gift) => row(gift.giftSku, '가상주소', '사은품'))], stock) as unknown as ExcelJS.Buffer)
+  await workbook.xlsx.load(await generateCjReviewDraft([...components, ...gifts.map((gift) => row(gift.giftSku, '서울 강남구 가상주소로 101호', '사은품'))], stock) as unknown as ExcelJS.Buffer)
   expect(workbook.getWorksheet('발주서')!.rowCount).toBe(4)
   expect(workbook.getWorksheet('발주서')!.getCell('P4').value).toBe('SET-2')
   const out = workbook.getWorksheet('품절')!

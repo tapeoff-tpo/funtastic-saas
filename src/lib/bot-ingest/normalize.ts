@@ -8,6 +8,13 @@ import {
   scrubDisallowedUrisFromRawData,
   validateAndNormalizeClaimImages,
 } from '@/lib/orders/claim-attachments'
+import {
+  extractInquiryChannelName,
+  getKakaoBizChannelSlug,
+  INQUIRY_CHANNEL_NAME_KEYS,
+  INQUIRY_SOURCE_URL_KEYS,
+  validateAndNormalizeInquirySourceUrl,
+} from '@/lib/cs/kakaobiz'
 import { normalizeBotMarketplaceId } from './marketplaces'
 export { parseDelimitedRecords } from './delimited'
 
@@ -710,6 +717,16 @@ function deriveInquiryId(marketplaceId: string, raw: Record<string, unknown>): s
   if (marketplaceId === 'domesin') {
     const talkIdx = readId(raw, ['talkIdx'])
     if (talkIdx) return talkIdx
+  }
+
+  if (marketplaceId === 'kakaobiz') {
+    const roomId = readId(raw, ['roomId', 'room_id', 'chatRoomId', 'chat_room_id', 'chatId', 'chat_id'])
+    if (roomId) {
+      if (roomId.toLowerCase().startsWith('kakaobiz-')) return roomId.slice(0, 255)
+      const rawChannel = readText(raw, INQUIRY_CHANNEL_NAME_KEYS)
+      const slug = getKakaoBizChannelSlug(rawChannel)
+      return (slug ? `kakaobiz-${slug}-${roomId}` : `kakaobiz-${roomId}`).slice(0, 255)
+    }
   }
 
   return readId(raw, ['id', 'sno', 'no'])?.slice(0, 255) ?? null
@@ -1489,6 +1506,40 @@ function normalizeSingleInquiry(
 
   const rawSource = isRecord(raw.rawData) ? raw.rawData : raw
 
+  const rawSourceUrlCandidate =
+    readRaw(raw, INQUIRY_SOURCE_URL_KEYS)
+    ?? (isRecord(raw.rawData) ? readRaw(raw.rawData, INQUIRY_SOURCE_URL_KEYS) : undefined)
+  const validatedSourceUrl = validateAndNormalizeInquirySourceUrl(rawSourceUrlCandidate)
+  if (!validatedSourceUrl.ok) {
+    return {
+      ok: false,
+      error: {
+        index: entry.index,
+        entityType: 'inquiry',
+        marketplaceId,
+        externalId: marketplaceInquiryId,
+        marketplaceOrderId,
+        reasonCode: 'INVALID_SOURCE_URL',
+        message: validatedSourceUrl.error,
+      },
+    }
+  }
+
+  const resolvedChannelName = extractInquiryChannelName({
+    marketplaceId,
+    rawData: raw,
+    question,
+    marketplaceInquiryId,
+  })
+  const explicitSubChannel =
+    readText(raw, ['subChannel', 'sub_channel', 'kakaoChannel', 'kakao_channel'])
+    ?? (isRecord(raw.rawData)
+      ? readText(raw.rawData, ['subChannel', 'sub_channel', 'kakaoChannel', 'kakao_channel'])
+      : null)
+
+  const scrubbedRawSource = scrubDisallowedUrisFromRawData(rawSource)
+  const sanitizedRawSource = isRecord(scrubbedRawSource) ? scrubbedRawSource : {}
+
   return {
     ok: true,
     value: {
@@ -1504,7 +1555,7 @@ function normalizeSingleInquiry(
       answeredAt,
       productName,
       rawData: {
-        ...rawSource,
+        ...sanitizedRawSource,
         source: 'bot-ingest',
         botIngestProtected: true,
         ...(botId ? { botId } : {}),
@@ -1514,6 +1565,9 @@ function normalizeSingleInquiry(
         answeredAt: answeredAt ? answeredAt.toISOString() : null,
         originalStatus: rawStatus ?? (answeredAt ? 'completed' : 'requested'),
         ...(productName ? { productName } : {}),
+        ...(resolvedChannelName ? { channelName: resolvedChannelName } : {}),
+        ...(explicitSubChannel ? { subChannel: resolvedChannelName ?? explicitSubChannel.slice(0, 80) } : {}),
+        ...(validatedSourceUrl.url ? { sourceUrl: validatedSourceUrl.url } : {}),
         ingestedAt: new Date().toISOString(),
       },
     },

@@ -42,6 +42,7 @@ import {
   type InquiryReplyStatusFilterValue,
 } from '@/lib/cs/inquiry-reply'
 import type { InquiryMarketplaceSummary as InquiryMarketplaceSummaryData } from '@/lib/cs/inquiry-workbench-queries'
+import { isSafeInquirySourceUrl } from '@/lib/cs/kakaobiz'
 import type { CsTicketStats, CsTicketSource, CsWorkstream } from '@/lib/cs/queries'
 
 export interface SerializableCsTicket {
@@ -72,6 +73,8 @@ export interface SerializableCsTicket {
   needsHumanReview?: boolean
   reviewReason?: string | null
   draftAuthorType?: 'manual' | 'bot' | 'external' | null
+  channelName?: string | null
+  sourceUrl?: string | null
 }
 
 interface CsWorkbenchProps {
@@ -1020,6 +1023,11 @@ export function CsWorkbench({
                         <span className="shrink-0 font-medium text-gray-800">
                           {ticket.marketplaceName}
                         </span>
+                        {ticket.channelName && (
+                          <span className="inline-flex shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-900 ring-1 ring-amber-200">
+                            [{ticket.channelName}]
+                          </span>
+                        )}
                         <span className="hidden shrink-0 text-[11px] text-gray-400 sm:inline">
                           {ticket.typeLabel}
                         </span>
@@ -1274,8 +1282,25 @@ export function CsWorkbench({
                         {activeSelected.statusLabel}
                       </span>
                     </div>
-                    <div className="mt-0.5 text-xs text-gray-500" suppressHydrationWarning>
-                      {activeSelected.marketplaceName} · {formatDateTime(activeSelected.requestedAt)}
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-gray-500" suppressHydrationWarning>
+                      <span>{activeSelected.marketplaceName}</span>
+                      {activeSelected.channelName && (
+                        <span className="inline-flex rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-900 ring-1 ring-amber-200">
+                          [{activeSelected.channelName}]
+                        </span>
+                      )}
+                      <span>· {formatDateTime(activeSelected.requestedAt)}</span>
+                      {isSafeInquirySourceUrl(activeSelected.sourceUrl) && (
+                        <a
+                          href={activeSelected.sourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-0.5 font-medium text-indigo-700 hover:underline"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          <span>채팅방 열기</span>
+                        </a>
+                      )}
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
@@ -1453,6 +1478,9 @@ export function CsWorkbench({
                   <InquiryDraft
                     key={activeSelected.id}
                     id={activeSelected.id}
+                    marketplaceId={activeSelected.marketplaceId}
+                    channelName={activeSelected.channelName}
+                    sourceUrl={activeSelected.sourceUrl}
                     initialInquiryId={initialInquiryDraft?.inquiryId}
                     initialData={!invalidatedBootstrap ? initialInquiryDraft?.data : null}
                     onDirtyChange={setDraftDirty}

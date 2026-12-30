@@ -11,12 +11,78 @@ function normalizeCountAddressKey(address?: string): string {
   return cleaned && cleaned !== '-' ? cleaned : ''
 }
 
+const MIN_CROSS_ORDER_BUNDLE_ADDRESS_LENGTH = 8
+
+const INVALID_ADDRESS_PLACEHOLDERS = new Set([
+  '-',
+  '--',
+  '---',
+  '없음',
+  '미정',
+  '테스트',
+  'test',
+  '직접수령',
+  '방문수령',
+  '주소없음',
+  '미입력',
+  '확인필요',
+  'n/a',
+  'na',
+  'null',
+  'none',
+])
+
+const INVALID_RECIPIENT_PLACEHOLDERS = new Set([
+  '-',
+  '--',
+  '---',
+  '없음',
+  '미정',
+  '테스트',
+  'test',
+  '미상',
+  '미입력',
+  '확인필요',
+  'n/a',
+  'na',
+  'null',
+  'none',
+  '수취인없음',
+])
+
 function normalizeBundleAddressKey(address?: string): string {
   const compact = (address ?? '').trim().replace(/\s+/g, '').toLowerCase()
   return compact && compact !== '-' ? compact : ''
 }
 
-function resolveSoldOutBundles(
+function normalizeCrossOrderAddressKey(address?: string): string {
+  const compact = (address ?? '').trim().replace(/\s+/g, '').toLowerCase()
+  if (!compact) return ''
+  const withoutZip = compact.replace(/^\[[0-9-]+\]/, '')
+  if (!withoutZip || withoutZip.length < MIN_CROSS_ORDER_BUNDLE_ADDRESS_LENGTH) return ''
+  if (INVALID_ADDRESS_PLACEHOLDERS.has(compact) || INVALID_ADDRESS_PLACEHOLDERS.has(withoutZip)) return ''
+  if (/^[-_*./\\~!?0]+$/.test(withoutZip)) return ''
+  return compact
+}
+
+function normalizeCrossOrderRecipientKey(recipientName?: string): string {
+  const compact = (recipientName ?? '').trim().replace(/\s+/g, '').toLowerCase()
+  if (!compact) return ''
+  if (compact.includes('*')) return ''
+  if (INVALID_RECIPIENT_PLACEHOLDERS.has(compact)) return ''
+  if (/^[-_./\\~!?]+$/.test(compact)) return ''
+  return compact
+}
+
+function buildCrossOrderAddressRecipientKey(row: CjOrderRow): string {
+  const addrKey = normalizeCrossOrderAddressKey(row.recipientAddress)
+  if (!addrKey) return ''
+  const recipientKey = normalizeCrossOrderRecipientKey(row.recipientName)
+  if (!recipientKey) return ''
+  return `${addrKey}::${recipientKey}`
+}
+
+export function resolveSoldOutBundles(
   rows: readonly CjOrderRow[],
   soldOutBySku: ReadonlyMap<string, string>,
 ): {
@@ -66,8 +132,8 @@ function resolveSoldOutBundles(
     const shipmentGroupId = row.shipmentGroupId?.trim() ?? ''
     if (shipmentGroupId) linkKey(`group:${shipmentGroupId}`, i)
 
-    const addrKey = normalizeBundleAddressKey(row.recipientAddress)
-    if (addrKey) linkKey(`addr:${addrKey}`, i)
+    const crossOrderAddrRcptKey = buildCrossOrderAddressRecipientKey(row)
+    if (crossOrderAddrRcptKey) linkKey(`addr-rcpt:${crossOrderAddrRcptKey}`, i)
   }
 
   const membersByRoot = new Map<number, number[]>()

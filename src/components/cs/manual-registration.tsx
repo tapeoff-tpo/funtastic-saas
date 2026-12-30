@@ -2,7 +2,12 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
+import { MARKETPLACE_DISPLAY_NAMES } from '@/lib/marketplace/collect-options'
 import type { ClaimType } from '@/lib/orders/types'
+
+const MANUAL_MARKETPLACE_OPTIONS = Object.entries(MARKETPLACE_DISPLAY_NAMES)
+  .map(([id, label]) => ({ id, label }))
+  .sort((a, b) => a.label.localeCompare(b.label, 'ko-KR'))
 
 export function ManualRegistration({
   source,
@@ -76,7 +81,21 @@ export function ManualRegistration({
           )}
           <label>
             판매처
-            <input name="marketplaceId" required maxLength={50} className="block w-full rounded border p-2" />
+            <input
+              name="marketplaceId"
+              list="manual-cs-marketplace-options"
+              required
+              maxLength={50}
+              placeholder="예: kakaobiz, ohouse, coupang"
+              className="block w-full rounded border p-2"
+            />
+            <datalist id="manual-cs-marketplace-options">
+              {MANUAL_MARKETPLACE_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </datalist>
           </label>
           <label>
             원본번호
@@ -106,6 +125,29 @@ export function ManualRegistration({
             원문
             <textarea name="originalText" required className="block w-full rounded border p-2" />
           </label>
+          {source === 'inquiry' && (
+            <>
+              <label>
+                하위 채널명 (선택)
+                <input
+                  name="channelName"
+                  maxLength={80}
+                  placeholder="예: 펀타스틱, 펀타스틱#대량구매 상담"
+                  className="block w-full rounded border p-2"
+                />
+              </label>
+              <label>
+                채팅방 URL (선택, http/https)
+                <input
+                  name="sourceUrl"
+                  type="url"
+                  maxLength={2048}
+                  placeholder="https://center-pf.kakao.com/..."
+                  className="block w-full rounded border p-2"
+                />
+              </label>
+            </>
+          )}
           {source === 'claim' && (
             <>
               <label>

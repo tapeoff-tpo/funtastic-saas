@@ -20,6 +20,7 @@ export type MarketplaceId =
   | 'cjonestyle'
   | 'kakao-gift'
   | 'kakao-store'
+  | 'kakaobiz'
   | 'domeggook'
   | 'onchannel'
   | 'ownerclan'

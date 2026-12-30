@@ -3,6 +3,12 @@ import { db } from '@/lib/db'
 import { inquiries, inquiryReplyEvents, inquiryReplyJobs, orders } from '@/lib/db/schema'
 import { MARKETPLACE_DISPLAY_NAMES } from '@/lib/marketplace/collect-options'
 import { isMarketplaceAllowedForBot } from '@/lib/bot-ingest/auth'
+import { normalizeBotMarketplaceId } from '@/lib/bot-ingest/marketplaces'
+import {
+  extractInquiryChannelMeta,
+  INQUIRY_SOURCE_URL_KEYS,
+  isSafeInquirySourceUrl,
+} from './kakaobiz'
 import {
   extractUnconfirmedPlaceholderReason,
   hasUnconfirmedPlaceholder,
@@ -33,13 +39,23 @@ function extractRows<T>(result: unknown): T[] {
   return []
 }
 
+function normalizeMarketplaceFilter(raw?: string | null): string {
+  const trimmed = raw?.trim() ?? ''
+  if (!trimmed) return ''
+  return normalizeBotMarketplaceId(trimmed) ?? trimmed.toLowerCase()
+}
+
 function sanitizeMarketplaceMeta(
   rawData: Record<string, unknown> | null | undefined,
 ): Record<string, unknown> {
   if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return {}
   const sanitized: Record<string, unknown> = {}
+  const urlKeys = new Set<string>(INQUIRY_SOURCE_URL_KEYS)
   for (const [key, value] of Object.entries(rawData)) {
     if (key === '_csDraft' || key === '_botDraft' || key === 'botDraft') continue
+    if (urlKeys.has(key) && typeof value === 'string' && !isSafeInquirySourceUrl(value)) {
+      continue
+    }
     sanitized[key] = value
   }
   return sanitized
@@ -73,6 +89,8 @@ export interface BotDraftTargetItem {
     inquiryType: string
     question: string
     requestedAt: string
+    channelName: string | null
+    sourceUrl: string | null
   }
   reply: {
     state: InquiryReplyState
@@ -99,7 +117,7 @@ export async function listBotDraftTargets(params: {
   limit?: number
   includeExistingBotDraft?: boolean
 }): Promise<BotServiceResult<{ ok: true; count: number; items: BotDraftTargetItem[] }>> {
-  const normalizedMarketplace = params.marketplace?.trim().toLowerCase() || ''
+  const normalizedMarketplace = normalizeMarketplaceFilter(params.marketplace)
   if (
     normalizedMarketplace
     && !isMarketplaceAllowedForBot(params.allowedMarketplaces ?? null, normalizedMarketplace)
@@ -224,6 +242,12 @@ export async function listBotDraftTargets(params: {
     const state = (row.jobState as InquiryReplyState | null) ?? 'pending'
     const needsReview =
       Boolean(row.needsHumanReview) || hasUnconfirmedPlaceholder(draftText)
+    const channelMeta = extractInquiryChannelMeta({
+      marketplaceId: row.marketplaceId,
+      rawData: row.rawData,
+      question: row.question,
+      marketplaceInquiryId: row.marketplaceInquiryId,
+    })
     return {
       inquiry: {
         id: row.inquiryId,
@@ -234,6 +258,8 @@ export async function listBotDraftTargets(params: {
         inquiryType: row.inquiryType,
         question: row.question,
         requestedAt: row.requestedAt.toISOString(),
+        channelName: channelMeta.channelName,
+        sourceUrl: channelMeta.sourceUrl,
       },
       reply: {
         state,
@@ -617,6 +643,8 @@ export interface BotDispatchQueueItem {
   orderId: string | null
   inquiryType: string
   question: string
+  channelName: string | null
+  sourceUrl: string | null
   approvedText: string
   approvedVersion: number | null
   approvedRevision: string | null
@@ -645,7 +673,7 @@ export async function listBotDispatchQueue(params: {
     items: BotDispatchQueueItem[]
   }>
 > {
-  const normalizedMarketplace = params.marketplace?.trim().toLowerCase() || ''
+  const normalizedMarketplace = normalizeMarketplaceFilter(params.marketplace)
   if (
     normalizedMarketplace
     && !isMarketplaceAllowedForBot(params.allowedMarketplaces ?? null, normalizedMarketplace)
@@ -699,6 +727,7 @@ export async function listBotDispatchQueue(params: {
         orderId: inquiries.orderId,
         inquiryType: inquiries.inquiryType,
         question: inquiries.question,
+        rawData: inquiries.rawData,
         approvedText: inquiryReplyJobs.approvedText,
         approvedVersion: inquiryReplyJobs.approvedVersion,
         approvedRevision: inquiryReplyJobs.approvedRevision,
@@ -734,25 +763,35 @@ export async function listBotDispatchQueue(params: {
       .limit(limit),
   ])
 
-  const items: BotDispatchQueueItem[] = queueRows.map((row) => ({
-    jobId: row.jobId,
-    inquiryId: row.inquiryId,
-    state: row.state === 'processing' ? 'processing' : 'approved',
-    reclaimable: row.state === 'processing',
-    marketplaceId: row.marketplaceId,
-    marketplaceName: marketplaceDisplayName(row.marketplaceId),
-    marketplaceInquiryId: row.marketplaceInquiryId,
-    marketplaceOrderId: row.marketplaceOrderId,
-    orderId: row.orderId,
-    inquiryType: row.inquiryType,
-    question: row.question,
-    approvedText: row.approvedText ?? '',
-    approvedVersion: row.approvedVersion ?? null,
-    approvedRevision: row.approvedRevision ?? null,
-    approvedAt: row.approvedAt ? row.approvedAt.toISOString() : null,
-    attempts: row.attempts,
-    leaseExpiresAt: row.leaseExpiresAt ? row.leaseExpiresAt.toISOString() : null,
-  }))
+  const items: BotDispatchQueueItem[] = queueRows.map((row) => {
+    const channelMeta = extractInquiryChannelMeta({
+      marketplaceId: row.marketplaceId,
+      rawData: row.rawData,
+      question: row.question,
+      marketplaceInquiryId: row.marketplaceInquiryId,
+    })
+    return {
+      jobId: row.jobId,
+      inquiryId: row.inquiryId,
+      state: row.state === 'processing' ? 'processing' : 'approved',
+      reclaimable: row.state === 'processing',
+      marketplaceId: row.marketplaceId,
+      marketplaceName: marketplaceDisplayName(row.marketplaceId),
+      marketplaceInquiryId: row.marketplaceInquiryId,
+      marketplaceOrderId: row.marketplaceOrderId,
+      orderId: row.orderId,
+      inquiryType: row.inquiryType,
+      question: row.question,
+      channelName: channelMeta.channelName,
+      sourceUrl: channelMeta.sourceUrl,
+      approvedText: row.approvedText ?? '',
+      approvedVersion: row.approvedVersion ?? null,
+      approvedRevision: row.approvedRevision ?? null,
+      approvedAt: row.approvedAt ? row.approvedAt.toISOString() : null,
+      attempts: row.attempts,
+      leaseExpiresAt: row.leaseExpiresAt ? row.leaseExpiresAt.toISOString() : null,
+    }
+  })
 
   return {
     ok: true,
@@ -790,6 +829,8 @@ export interface ClaimedDispatchJob {
   orderId: string | null
   inquiryType: string
   question: string
+  channelName: string | null
+  sourceUrl: string | null
   requestedAt: string
   approvedText: string
   approvedVersion: number | null
@@ -834,13 +875,15 @@ export async function claimBotDispatchJobs(params: {
   }>
 > {
   const requestedMalls = new Set<string>()
-  if (params.marketplace?.trim()) {
-    requestedMalls.add(params.marketplace.trim().toLowerCase())
+  const normalizedSingleMall = normalizeMarketplaceFilter(params.marketplace)
+  if (normalizedSingleMall) {
+    requestedMalls.add(normalizedSingleMall)
   }
   if (Array.isArray(params.marketplaces)) {
     for (const m of params.marketplaces) {
-      if (typeof m === 'string' && m.trim()) {
-        requestedMalls.add(m.trim().toLowerCase())
+      if (typeof m === 'string') {
+        const normalizedMall = normalizeMarketplaceFilter(m)
+        if (normalizedMall) requestedMalls.add(normalizedMall)
       }
     }
   }
@@ -1007,6 +1050,12 @@ export async function claimBotDispatchJobs(params: {
     for (const { job, reclaimed } of claimedRecords) {
       const inq = inquiryById.get(job.inquiryId)
       if (!inq) continue
+      const channelMeta = extractInquiryChannelMeta({
+        marketplaceId: job.marketplaceId,
+        rawData: inq.rawData,
+        question: inq.question,
+        marketplaceInquiryId: inq.marketplaceInquiryId,
+      })
       results.push({
         jobId: job.id,
         inquiryId: job.inquiryId,
@@ -1023,6 +1072,8 @@ export async function claimBotDispatchJobs(params: {
         orderId: inq.orderId,
         inquiryType: inq.inquiryType,
         question: inq.question,
+        channelName: channelMeta.channelName,
+        sourceUrl: channelMeta.sourceUrl,
         requestedAt: inq.requestedAt.toISOString(),
         approvedText: job.approvedText ?? '',
         approvedVersion: job.approvedVersion ?? null,

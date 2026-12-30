@@ -23,6 +23,7 @@ export const MARKETPLACE_PORTAL_LINKS: Record<string, MarketplacePortalLink> = {
   'hyundai-hmall': { href: 'https://scm.hmall.com' },
   'kakao-gift': { href: 'https://gift-sell.kakao.com' },
   'kakao-store': { href: 'https://shopping-sell.kakao.com' },
+  kakaobiz: { href: 'https://center-pf.kakao.com' },
   naver: { href: 'https://sell.smartstore.naver.com' },
   nsmall: { href: 'https://partners.nsmall.com' },
   ohouse: { href: 'https://orora.ohou.se/signin?redirectUrl=%2F' },

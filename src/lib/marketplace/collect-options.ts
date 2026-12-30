@@ -43,6 +43,7 @@ export const MARKETPLACE_DISPLAY_NAMES: Record<string, string> = {
   'hyundai-hmall': '현대홈쇼핑',
   'kakao-gift': '카카오선물하기',
   'kakao-store': '카카오쇼핑하기',
+  kakaobiz: '카카오비즈니스',
   naver: '네이버 스마트스토어',
   ohouse: '오늘의집',
   onchannel: '온채널',

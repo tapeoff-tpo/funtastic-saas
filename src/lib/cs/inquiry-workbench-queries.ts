@@ -20,6 +20,7 @@ import {
   type InquiryReplyStatusFilterValue,
 } from './inquiry-reply'
 import type { CsTicket, CsTicketStats, CsWorkstream } from './queries'
+import { extractInquiryChannelMeta } from './kakaobiz'
 
 export interface InquirySummaryCounts {
   unanswered: number
@@ -194,6 +195,9 @@ async function runInquiryWorkbenchQuery(
         WHERE ${orderItems.orderId} = ${inquiries.orderId}
           AND ${orderItems.productName} ILIKE ${pattern} ESCAPE '\\'
       )
+      OR COALESCE(${inquiries.rawData}->>'channelName', '') ILIKE ${pattern} ESCAPE '\\'
+      OR COALESCE(${inquiries.rawData}->>'subChannel', '') ILIKE ${pattern} ESCAPE '\\'
+      OR COALESCE(${inquiries.rawData}->>'kakaoChannel', '') ILIKE ${pattern} ESCAPE '\\'
       OR ${mallMatchClause}
     )`)
   }
@@ -309,6 +313,13 @@ async function runInquiryWorkbenchQuery(
       orderMarketplaceOrderId: orders.marketplaceOrderId,
       buyerName: orders.buyerName,
       recipientName: orders.recipientName,
+      rawChannelName: sql<string | null>`NULLIF(${inquiries.rawData}->>'channelName', '')`,
+      rawSubChannel: sql<string | null>`NULLIF(${inquiries.rawData}->>'subChannel', '')`,
+      rawKakaoChannel: sql<string | null>`NULLIF(${inquiries.rawData}->>'kakaoChannel', '')`,
+      rawChannel: sql<string | null>`NULLIF(${inquiries.rawData}->>'channel', '')`,
+      rawSourceUrl: sql<string | null>`NULLIF(${inquiries.rawData}->>'sourceUrl', '')`,
+      rawChatUrl: sql<string | null>`NULLIF(${inquiries.rawData}->>'chatUrl', '')`,
+      rawUrl: sql<string | null>`NULLIF(${inquiries.rawData}->>'url', '')`,
     }
 
     const listRowsQuery = withReplyJobsTable
@@ -446,6 +457,20 @@ async function runInquiryWorkbenchQuery(
         !isCompleted
         && effectiveState !== 'processing'
         && (Boolean(row.needsHumanReview) || hasUnconfirmedPlaceholder(row.draftText ?? ''))
+      const channelMeta = extractInquiryChannelMeta({
+        marketplaceId: row.marketplaceId,
+        rawData: {
+          channelName: row.rawChannelName,
+          subChannel: row.rawSubChannel,
+          kakaoChannel: row.rawKakaoChannel,
+          channel: row.rawChannel,
+          sourceUrl: row.rawSourceUrl,
+          chatUrl: row.rawChatUrl,
+          url: row.rawUrl,
+        },
+        question: row.question,
+        marketplaceInquiryId: row.marketplaceInquiryId,
+      })
 
       return {
         id: row.id,
@@ -477,6 +502,8 @@ async function runInquiryWorkbenchQuery(
         needsHumanReview,
         reviewReason: row.reviewReason ?? null,
         draftAuthorType,
+        channelName: channelMeta.channelName,
+        sourceUrl: channelMeta.sourceUrl,
       }
     })
 

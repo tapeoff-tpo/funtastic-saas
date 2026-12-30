@@ -78,6 +78,8 @@ export interface CsTicket {
   needsHumanReview?: boolean
   reviewReason?: string | null
   draftAuthorType?: 'manual' | 'bot' | 'external' | null
+  channelName?: string | null
+  sourceUrl?: string | null
 }
 
 export interface CsTicketStats {

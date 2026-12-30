@@ -935,4 +935,207 @@ describe('InquiryDraft & CsWorkbench 3-stage UI', () => {
     expect(await screen.findByDisplayValue('초안-inq-1')).toBeInTheDocument()
     expect(screen.getByText('고객일')).toBeInTheDocument()
   })
+
+  it('renders KakaoBusiness sub-channel badge, safe chat link, and Kakao-specific approval copy without unsafe URLs', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (!init?.method || init.method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            canEdit: true,
+            inquiry: {
+              id: 'inq-kakao-1',
+              marketplaceId: 'kakaobiz',
+              marketplaceInquiryId: 'kakaobiz-bulk-4992719149184918',
+              channelName: '펀타스틱#대량구매 상담',
+              sourceUrl: 'https://center-pf.kakao.com/_bulk/chats/4992719149184918',
+            },
+            answeredAt: null,
+            draft: null,
+            reply: {
+              state: 'drafted',
+              draftText: '안녕하세요. 대량구매 단가 안내드립니다.',
+              draftVersion: 1,
+              authorType: 'bot',
+              authorId: null,
+              botDraftBy: 'reply-bot',
+              needsHumanReview: false,
+              reviewReason: null,
+              draftUpdatedAt: '2026-12-30T01:00:00.000Z',
+              approvedText: null,
+              approvedVersion: null,
+              approvedRevision: null,
+              approvedBy: null,
+              approvedAt: null,
+              holdReason: null,
+              completionSource: null,
+              completedAt: null,
+              claimed: false,
+              lastErrorCode: null,
+              lastErrorSummary: null,
+            },
+            events: [],
+            evidence: {
+              orderId: null,
+              orderStatus: null,
+              collectedAt: null,
+              orderUpdatedAt: null,
+              marketplaceOrderId: null,
+              order: null,
+              items: [],
+              masterProducts: [],
+              delivery: [],
+              inventory: [],
+            },
+          }),
+          { status: 200 },
+        )
+      }
+
+      const body = JSON.parse(String(init.body))
+      return new Response(
+        JSON.stringify({
+          reply: {
+            state: 'approved',
+            draftText: body.text,
+            draftVersion: 2,
+            authorType: 'bot',
+            authorId: 'staff-1',
+            needsHumanReview: false,
+            reviewReason: null,
+            draftUpdatedAt: '2026-12-30T01:10:00.000Z',
+            approvedText: body.text,
+            approvedVersion: 2,
+            approvedRevision: 'rev-kb-1',
+            approvedBy: 'staff-1',
+            approvedAt: '2026-12-30T01:10:00.000Z',
+            holdReason: null,
+            completionSource: null,
+            completedAt: null,
+            claimed: false,
+            lastErrorCode: null,
+            lastErrorSummary: null,
+          },
+          events: [],
+        }),
+        { status: 200 },
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const kakaoSummary: SummaryData = {
+      totals: {
+        unanswered: 4,
+        queued_processing: 0,
+        completed: 0,
+        failed_held: 0,
+        pending: 0,
+        drafted: 4,
+        approved: 0,
+        processing: 0,
+        failed: 0,
+        held: 0,
+        total: 4,
+      },
+      rows: [
+        {
+          marketplaceId: 'kakaobiz',
+          marketplaceName: '카카오비즈니스',
+          counts: {
+            unanswered: 4,
+            queued_processing: 0,
+            completed: 0,
+            failed_held: 0,
+            pending: 0,
+            drafted: 4,
+            approved: 0,
+            processing: 0,
+            failed: 0,
+            held: 0,
+            total: 4,
+          },
+        },
+      ],
+    }
+
+    const kakaoTickets: SerializableCsTicket[] = [
+      {
+        id: 'inq-kakao-1',
+        source: 'inquiry',
+        workstream: 'cs',
+        title: '온라인문의',
+        description: '[카카오비즈니스] [대량구매] 견적 문의합니다.',
+        answerText: null,
+        answeredAt: null,
+        status: 'drafted',
+        statusLabel: '초안 준비',
+        type: 'online',
+        typeLabel: '온라인문의',
+        marketplaceId: 'kakaobiz',
+        marketplaceName: '카카오비즈니스',
+        marketplaceReferenceId: 'kakaobiz-bulk-4992719149184918',
+        orderId: null,
+        internalNo: null,
+        marketplaceOrderId: null,
+        buyerName: null,
+        recipientName: null,
+        productName: null,
+        requestedAt: '2026-12-30T01:00:00.000Z',
+        updatedAt: '2026-12-30T01:00:00.000Z',
+        needsLogistics: false,
+        needsMarketplaceReply: true,
+        draftAuthorType: 'bot',
+        channelName: '펀타스틱#대량구매 상담',
+        sourceUrl: 'https://center-pf.kakao.com/_bulk/chats/4992719149184918',
+      },
+    ]
+
+    render(
+      <CsWorkbench
+        tickets={kakaoTickets}
+        stats={{ total: 4, open: 4, logistics: 0, marketplaceReply: 4, completed: 0 }}
+        total={4}
+        marketplaces={[{ value: 'kakaobiz', label: '카카오비즈니스' }]}
+        page={1}
+        pageSize={15}
+        basePath="/cs/inquiries"
+        fixedSource="inquiry"
+        title="문의"
+        showBarcodeLookup={false}
+        showInspectionTools={false}
+        inquirySummary={kakaoSummary}
+        replyStatus=""
+        filters={{
+          source: 'inquiry',
+          workstream: 'all',
+          marketplace: 'kakaobiz',
+          status: '',
+          search: '',
+        }}
+      />,
+    )
+
+    // Summary card shows 카카오비즈니스 4건
+    expect(screen.getByRole('link', { name: '카카오비즈니스 전체 4건' })).toBeInTheDocument()
+
+    // Sub-channel badge & concise 1-line helper & safe target=_blank link
+    expect(await screen.findByText(/승인 시 문자 발송봇이 해당 카카오비즈니스 채널로 발송합니다/)).toBeInTheDocument()
+    expect(screen.getAllByText('[펀타스틱#대량구매 상담]').length).toBeGreaterThanOrEqual(1)
+    const chatLinks = screen.getAllByRole('link', { name: /채팅방 열기/ })
+    expect(chatLinks.length).toBeGreaterThanOrEqual(1)
+    for (const link of chatLinks) {
+      expect(link.getAttribute('href')).toBe('https://center-pf.kakao.com/_bulk/chats/4992719149184918')
+      expect(link.getAttribute('target')).toBe('_blank')
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer')
+    }
+
+    // KakaoBusiness-specific approve button
+    const approveBtn = screen.getByRole('button', { name: '승인(카톡 발송 요청)' })
+    fireEvent.click(approveBtn)
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/승인되었습니다\. 문자 발송봇이 해당 카카오비즈니스 채널로 답변을 발송합니다/),
+      ).toBeInTheDocument()
+    })
+  })
 })

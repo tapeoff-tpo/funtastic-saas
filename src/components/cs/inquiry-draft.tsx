@@ -9,6 +9,7 @@ import {
   type InquiryCompletionSource,
   type InquiryReplyState,
 } from '@/lib/cs/inquiry-reply'
+import { isKakaoBizMarketplace, isSafeInquirySourceUrl } from '@/lib/cs/kakaobiz'
 import type { LatestInquiryEvidence } from '@/lib/cs/inquiry-evidence'
 
 type LegacyDraft = {
@@ -69,6 +70,13 @@ type VersionConflictInfo = {
 
 export type InquiryDetailData = {
   canEdit?: boolean
+  inquiry?: {
+    id?: string
+    marketplaceId?: string
+    marketplaceInquiryId?: string
+    channelName?: string | null
+    sourceUrl?: string | null
+  }
   reply?: ReplySnapshot
   events?: ReplyEvent[]
   draft: LegacyDraft | null
@@ -220,12 +228,18 @@ function activeSnapshotText(reply: ReplySnapshot): string {
 
 export function InquiryDraft({
   id,
+  marketplaceId,
+  channelName,
+  sourceUrl,
   initialData = null,
   initialInquiryId,
   onDirtyChange,
   onStateSynced,
 }: {
   id: string
+  marketplaceId?: string
+  channelName?: string | null
+  sourceUrl?: string | null
   initialData?: InquiryDetailData | null
   initialInquiryId?: string
   onDirtyChange: (dirty: boolean) => void
@@ -271,6 +285,15 @@ export function InquiryDraft({
   }, [id, onDirtyChange, bootstrap])
 
   const reply = data ? deriveFallbackReply(data) : null
+  const effectiveMarketplaceId = data?.inquiry?.marketplaceId ?? marketplaceId ?? ''
+  const isKakaoBiz = isKakaoBizMarketplace(effectiveMarketplaceId)
+  const effectiveChannelName = data?.inquiry?.channelName ?? channelName ?? null
+  const effectiveSourceUrl = isSafeInquirySourceUrl(data?.inquiry?.sourceUrl)
+    ? data.inquiry.sourceUrl
+    : isSafeInquirySourceUrl(sourceUrl)
+      ? sourceUrl
+      : null
+  const approveButtonLabel = isKakaoBiz ? '승인(카톡 발송 요청)' : '승인(몰 등록 요청)'
   const baselineText = reply ? activeSnapshotText(reply) : ''
   const canEdit = data?.canEdit !== false
   const hardLocked = Boolean(
@@ -379,7 +402,11 @@ export function InquiryDraft({
       onStateSynced?.(nextReply.state, INQUIRY_REPLY_STATE_LABELS[nextReply.state])
 
       if (action === 'approve') {
-        setNotice('승인되었습니다. 담당봇이 쇼핑몰에 답변을 등록합니다.')
+        setNotice(
+          isKakaoBiz
+            ? '승인되었습니다. 문자 발송봇이 해당 카카오비즈니스 채널로 답변을 발송합니다.'
+            : '승인되었습니다. 담당봇이 쇼핑몰에 답변을 등록합니다.',
+        )
       } else if (action === 'hold') {
         setNotice('보류 처리되었습니다.')
       } else if (action === 'complete') {
@@ -473,6 +500,32 @@ export function InquiryDraft({
         </div>
       </div>
 
+      {/* Compact KakaoBusiness channel & chat link line */}
+      {isKakaoBiz && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-200 bg-amber-50/60 px-2.5 py-1.5 text-xs text-gray-800">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {effectiveChannelName && (
+              <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-950 ring-1 ring-amber-300">
+                [{effectiveChannelName}]
+              </span>
+            )}
+            <span className="text-gray-700">
+              승인 시 문자 발송봇이 해당 카카오비즈니스 채널로 발송합니다.
+            </span>
+          </div>
+          {effectiveSourceUrl && (
+            <a
+              href={effectiveSourceUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center font-medium text-indigo-700 underline underline-offset-2 hover:text-indigo-900"
+            >
+              채팅방 열기
+            </a>
+          )}
+        </div>
+      )}
+
       {/* Latest Order / Product / Delivery / Inventory Summary (NO past answers) */}
       <div className="space-y-1.5 rounded border border-gray-200 bg-gray-50/80 p-2.5 text-xs text-gray-700">
         <div className="font-semibold text-gray-900">최신 주문·배송·재고 요약</div>
@@ -559,23 +612,29 @@ export function InquiryDraft({
           role="alert"
           className="rounded border border-rose-300 bg-rose-50 px-2.5 py-2 text-xs text-rose-950"
         >
-          <strong>몰 등록 실패:</strong>{' '}
+          <strong>{isKakaoBiz ? '카톡 발송 실패:' : '몰 등록 실패:'}</strong>{' '}
           {formatInquiryFailureMessage(reply.lastErrorCode, reply.lastErrorSummary)}
           <div className="mt-1 text-[11px] text-rose-800">
-            답변을 수정한 뒤 <strong>승인(몰 등록 요청)</strong>을 다시 누르거나 <strong>보류</strong>할 수 있습니다.
+            답변을 수정한 뒤 <strong>{approveButtonLabel}</strong>을 다시 누르거나 <strong>보류</strong>할 수 있습니다.
           </div>
         </div>
       )}
 
       {reply.state === 'approved' && !hardLocked && (
         <div className="rounded border border-indigo-200 bg-indigo-50 px-2.5 py-2 text-xs text-indigo-900">
-          <strong>등록대기:</strong> 승인 완료 ({formatDateTimeKo(reply.approvedAt)}). 쇼핑몰 담당봇이 순차적으로 답변을 등록합니다.
+          <strong>등록대기:</strong> 승인 완료 ({formatDateTimeKo(reply.approvedAt)}).{' '}
+          {isKakaoBiz
+            ? '문자 발송봇이 해당 카카오비즈니스 채널로 순차 발송합니다.'
+            : '쇼핑몰 담당봇이 순차적으로 답변을 등록합니다.'}
         </div>
       )}
 
       {reply.state === 'processing' && (
         <div className="rounded border border-blue-200 bg-blue-50 px-2.5 py-2 text-xs text-blue-900">
-          <strong>처리중:</strong> 담당봇이 쇼핑몰에 답변을 등록하고 있습니다. 완료될 때까지 수정할 수 없습니다.
+          <strong>처리중:</strong>{' '}
+          {isKakaoBiz
+            ? '문자 발송봇이 해당 카카오비즈니스 채널로 답변을 발송하고 있습니다. 완료될 때까지 수정할 수 없습니다.'
+            : '담당봇이 쇼핑몰에 답변을 등록하고 있습니다. 완료될 때까지 수정할 수 없습니다.'}
         </div>
       )}
 
@@ -583,7 +642,9 @@ export function InquiryDraft({
         <div className="rounded border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs text-emerald-900">
           <strong>등록완료:</strong>{' '}
           {reply.completionSource === 'bot'
-            ? '쇼핑몰 답변 등록이 완료되었습니다.'
+            ? isKakaoBiz
+              ? '카카오비즈니스 답변 발송이 완료되었습니다.'
+              : '쇼핑몰 답변 등록이 완료되었습니다.'
             : '판매처 답변 완료가 확인되었습니다.'}{' '}
           ({formatDateTimeKo(reply.externalAnsweredAt ?? reply.completedAt ?? data.answeredAt)})
         </div>
@@ -665,7 +726,7 @@ export function InquiryDraft({
           placeholder={
             hardLocked
               ? '답변 등록이 진행 중이거나 완료된 문의입니다.'
-              : '답변 초안을 확인·수정한 뒤 승인(몰 등록 요청)을 눌러주세요.'
+              : `답변 초안을 확인·수정한 뒤 ${approveButtonLabel}을 눌러주세요.`
           }
         />
       </div>
@@ -701,7 +762,7 @@ export function InquiryDraft({
               }
               onClick={() => submit('approve')}
             >
-              승인(몰 등록 요청)
+              {approveButtonLabel}
             </button>
             {reply.state !== 'held' && (
               <button

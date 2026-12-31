@@ -269,7 +269,7 @@ describe('ScanPage — Korean TTS "오류입니다" hard-block & Office 2-stage 
       expect(screen.getByTestId('unrecalled-count-badge')).toHaveTextContent('미회수 1건'),
     )
 
-    fireEvent.click(screen.getByRole('tab', { name: /사무실 취소송장 회수·폐기 스캔/ }))
+    fireEvent.click(screen.getByRole('tab', { name: /사무실 .*회수·폐기 스캔/ }))
 
     expect(await screen.findByText('6011-2222-3333')).toBeInTheDocument()
     expect(screen.getByText('물류 미스캔')).toBeInTheDocument()

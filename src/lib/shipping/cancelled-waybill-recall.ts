@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import {
   cancelledWaybillRecalls,
@@ -12,17 +12,26 @@ import { resolveMarketplaceDisplayName } from '@/lib/marketplace/collect-options
 import { isMarketplaceAllowedForBot } from '@/lib/bot-ingest/auth'
 import { normalizeBotMarketplaceId } from '@/lib/bot-ingest/marketplaces'
 import { logOrderChange } from '@/lib/orders/change-log'
+import { formatShippingAddress } from '@/lib/orders/shipping-address'
 import { normalizeTrackingNumber } from '@/lib/shipping/tracking-number'
+import {
+  detectSoldoutForOrders,
+  enqueueUnshippedReprintRows,
+  expandOrderComponentsForReprint,
+} from '@/lib/shipping/inbound-reprint-queue'
 
 export type WaybillBlockErrorCode =
   | 'CANCELLED_ORDER_BLOCKED'
   | 'PARTIAL_CANCEL_BLOCKED'
+  | 'DISCARDED_WAYBILL_BLOCKED'
+  | 'UNSHIPPED_HOLD_BLOCKED'
 
 export type OrderBlockCategory =
   | 'cancelled'
   | 'cancel_requested'
   | 'cancel_claim'
   | 'hold'
+  | 'soldout_unshipped'
   | 'normal'
 
 export type WaybillRecallStatus = 'pending' | 'recalled_and_discarded'
@@ -32,8 +41,13 @@ export type WaybillRecallType =
   | 'partial_cancel_combined'
   | 'manual_hold'
   | 'external_preprint'
+  | 'soldout_unshipped'
 
-export type WaybillSourceType = 'saas_order' | 'external_preprint' | 'manual_office'
+export type WaybillSourceType =
+  | 'saas_order'
+  | 'external_preprint'
+  | 'manual_office'
+  | 'sabangnet_unshipped'
 
 export interface WaybillOrderItemSummary {
   orderItemId: string
@@ -86,6 +100,9 @@ export interface CancelledWaybillRecallListItem {
   carrierName: string
   recallType: WaybillRecallType
   recallTypeLabel: string
+  recallCategory?: 'cancel' | 'soldout_unshipped' | 'partial_cancel'
+  cancelApprovalReady?: boolean
+  discardedWaybillKind?: 'cancelled_waybill' | 'discarded_unshipped_waybill' | null
   recallStatus: WaybillRecallStatus
   sourceType?: WaybillSourceType
   blockReasonCode: WaybillBlockErrorCode
@@ -104,12 +121,21 @@ export interface OfficeRecallScanResult {
   outcome:
     | 'recalled_full'
     | 'recalled_partial_combined'
+    | 'recalled_soldout_unshipped'
     | 'normal_order_rejected'
     | 'already_recalled'
     | 'not_found'
   rejected?: boolean
   errorCode?: string
   recallStatus?: WaybillRecallStatus
+  recallCategory?: 'cancel' | 'soldout_unshipped' | 'partial_cancel'
+  cancelApprovalReady?: boolean
+  discardedWaybillKind?: 'cancelled_waybill' | 'discarded_unshipped_waybill' | null
+  canForceSoldoutRecall?: boolean
+  confirmPrompt?: string
+  reprintQueueIds?: string[]
+  soldoutReasons?: string[]
+  matchedInboundEta?: { expectedDate: string; title: string; sourceLabel: string } | null
   isPartialCancelCombined?: boolean
   trackingNumber: string
   normalizedTrackingNumber: string
@@ -785,13 +811,21 @@ export type CancelledWaybillRecallRow = typeof cancelledWaybillRecalls.$inferSel
 export function isExternalBlockedWaybillRow(
   row: Pick<
     CancelledWaybillRecallRow,
-    'sourceType' | 'externalMarketplaceId' | 'externalProductName' | 'externalMarketplaceOrderId'
+    | 'sourceType'
+    | 'recallCategory'
+    | 'discardedWaybillKind'
+    | 'externalMarketplaceId'
+    | 'externalProductName'
+    | 'externalMarketplaceOrderId'
   > | null | undefined,
 ): boolean {
   if (!row) return false
   return (
     row.sourceType === 'external_preprint'
     || row.sourceType === 'manual_office'
+    || row.sourceType === 'sabangnet_unshipped'
+    || row.recallCategory === 'soldout_unshipped'
+    || row.discardedWaybillKind === 'discarded_unshipped_waybill'
     || Boolean(row.externalMarketplaceId || row.externalProductName || row.externalMarketplaceOrderId)
   )
 }
@@ -799,15 +833,34 @@ export function isExternalBlockedWaybillRow(
 export function buildExternalBlockedEvaluation(
   row: CancelledWaybillRecallRow,
 ): WaybillBlockEvaluation {
+  const isDiscardedWaybill =
+    row.discardedWaybillKind === 'discarded_unshipped_waybill'
+    || row.recallStatus === 'recalled_and_discarded'
+  const isSoldoutUnshipped =
+    row.recallCategory === 'soldout_unshipped' || row.sourceType === 'sabangnet_unshipped'
+
+  const snap = (row.snapshot ?? {}) as Record<string, unknown>
+  const snapBlockedOrders = Array.isArray(snap.blockedOrders)
+    ? (snap.blockedOrders as WaybillOrderSummary[])
+    : []
+
   const marketplaceId = row.externalMarketplaceId?.trim() || 'external'
   const marketplaceName =
     marketplaceId === 'external'
       ? '외부/사방넷'
       : resolveMarketplaceDisplayName(marketplaceId)
-  const cancelStatus =
-    row.externalCancelStatus === 'cancelled' ? 'cancelled' : 'cancel_requested'
-  const defaultReason =
-    cancelStatus === 'cancelled' ? '선출력 취소완료' : '선출력 취소요청'
+  const cancelStatus = isSoldoutUnshipped
+    ? 'soldout_unshipped'
+    : row.externalCancelStatus === 'cancelled'
+      ? 'cancelled'
+      : 'cancel_requested'
+  const defaultReason = isDiscardedWaybill
+    ? '사무실에서 이미 회수·폐기된 구 송장'
+    : isSoldoutUnshipped
+      ? '품절·미발송 회수대상'
+      : cancelStatus === 'cancelled'
+        ? '선출력 취소완료'
+        : '선출력 취소요청'
   const reasonLabel = row.externalReason?.trim() || defaultReason
 
   const items: WaybillOrderItemSummary[] = row.externalProductName?.trim()
@@ -818,45 +871,77 @@ export function buildExternalBlockedEvaluation(
           productName: row.externalProductName.trim(),
           optionText: row.externalOptionName?.trim() || null,
           quantity: row.externalQuantity && row.externalQuantity > 0 ? row.externalQuantity : 1,
-          sku: null,
+          sku: row.externalSku?.trim() || null,
         },
       ]
     : []
 
-  const blockedOrder: WaybillOrderSummary = {
+  const fallbackOrder: WaybillOrderSummary = {
     orderId: row.externalOrderId ?? `external:${row.normalizedTrackingNumber}`,
     shipmentId: `external:${row.normalizedTrackingNumber}`,
     marketplaceId,
     marketplaceName,
     marketplaceOrderId: row.externalMarketplaceOrderId?.trim() || '-',
-    recipientName: '',
+    recipientName: row.externalRecipientName?.trim() || '',
     orderStatus: cancelStatus,
     isHeld: cancelStatus !== 'cancelled',
     holdReason: reasonLabel,
-    marketplaceStatus: cancelStatus === 'cancelled' ? '취소완료' : '취소요청',
+    marketplaceStatus: isSoldoutUnshipped
+      ? '미발송장 보유중'
+      : cancelStatus === 'cancelled'
+        ? '취소완료'
+        : '취소요청',
     uploadStatus: 'pending',
     shippedAt: null,
-    blockCategory: cancelStatus === 'cancelled' ? 'cancelled' : 'cancel_requested',
+    blockCategory: isSoldoutUnshipped
+      ? 'soldout_unshipped'
+      : cancelStatus === 'cancelled'
+        ? 'cancelled'
+        : 'cancel_requested',
     blockReason: reasonLabel,
     items,
   }
+
+  const blockedOrders = snapBlockedOrders.length > 0 ? snapBlockedOrders : [fallbackOrder]
+
+  const errorCode: WaybillBlockErrorCode = isDiscardedWaybill
+    ? 'DISCARDED_WAYBILL_BLOCKED'
+    : isSoldoutUnshipped
+      ? 'UNSHIPPED_HOLD_BLOCKED'
+      : 'CANCELLED_ORDER_BLOCKED'
+
+  const bannerTitle = isDiscardedWaybill
+    ? '출고 금지 — 사무실에서 이미 회수·폐기된 구 송장입니다!'
+    : isSoldoutUnshipped
+      ? '출고 금지 (품절·미발송 회수대상)'
+      : '출고 금지 (취소건 · 선출력 취소송장)'
+
+  const actionInstruction = isDiscardedWaybill
+    ? '출고 금지 — 사무실에서 이미 회수·폐기된 구 송장입니다! 현장에서 출고하지 말고 폐기·사무실 확인해 주세요!'
+    : isSoldoutUnshipped
+      ? '출고 금지 (품절·미발송 회수대상) — 현장에서 폐기하지 말고 송장을 사무실로 전달해 주세요!'
+      : LOGISTICS_CANCEL_ACTION_INSTRUCTION
 
   return {
     trackingNumber: row.trackingNumber,
     normalizedTrackingNumber: row.normalizedTrackingNumber,
     carrierId: 'ETC',
-    carrierName: '',
+    carrierName: typeof snap.carrierName === 'string' ? snap.carrierName : '',
     blocked: true,
-    errorCode: 'CANCELLED_ORDER_BLOCKED',
+    errorCode,
     isPartialCancelCombined: false,
-    recallType: 'external_preprint',
-    recallTypeLabel: row.sourceType === 'manual_office' ? '수동 선출력 취소' : '선출력 취소',
+    recallType: isSoldoutUnshipped ? 'soldout_unshipped' : 'external_preprint',
+    recallTypeLabel: isSoldoutUnshipped
+      ? '품절·미발송 회수대기'
+      : row.sourceType === 'manual_office'
+        ? '수동 선출력 취소'
+        : '선출력 취소',
     ttsText: LOGISTICS_CANCEL_TTS_TEXT,
-    bannerTitle: '출고 금지 (취소건 · 선출력 취소송장)',
-    actionInstruction: LOGISTICS_CANCEL_ACTION_INSTRUCTION,
-    blockedOrders: [blockedOrder],
+    bannerTitle,
+    actionInstruction,
+    blockedOrders,
     remainingNormalOrders: [],
-    allOrders: [blockedOrder],
+    allOrders: blockedOrders,
   }
 }
 
@@ -878,8 +963,15 @@ export async function findRegisteredBlockedWaybill(
     )
     .limit(1)
 
-  if (!row || !isExternalBlockedWaybillRow(row)) return null
-  return row
+  if (!row) return null
+  if (
+    isExternalBlockedWaybillRow(row)
+    || row.recallStatus === 'recalled_and_discarded'
+    || row.discardedWaybillKind === 'discarded_unshipped_waybill'
+  ) {
+    return row
+  }
+  return null
 }
 
 export async function recordLogisticsBlockedScan(params: {
@@ -1170,9 +1262,13 @@ export async function listCancelledWaybillRecalls(
       carrierName: extEval.carrierName,
       recallType: extEval.recallType ?? 'external_preprint',
       recallTypeLabel: extEval.recallTypeLabel ?? '선출력 취소',
+      recallCategory: (row.recallCategory as 'cancel' | 'soldout_unshipped' | 'partial_cancel') ?? 'cancel',
+      cancelApprovalReady: Boolean(row.cancelApprovalReady),
+      discardedWaybillKind:
+        (row.discardedWaybillKind as 'cancelled_waybill' | 'discarded_unshipped_waybill' | null) ?? null,
       recallStatus: 'pending',
       sourceType: (row.sourceType as WaybillSourceType) ?? 'external_preprint',
-      blockReasonCode: 'CANCELLED_ORDER_BLOCKED',
+      blockReasonCode: extEval.errorCode ?? 'CANCELLED_ORDER_BLOCKED',
       isPartialCancelCombined: false,
       logisticsBlockedAt: row.logisticsBlockedAt ? row.logisticsBlockedAt.toISOString() : null,
       logisticsBlockedCount: row.logisticsBlockedCount ?? 0,
@@ -1230,6 +1326,10 @@ export async function listCancelledWaybillRecalls(
         carrierName: typeof snap.carrierName === 'string' ? snap.carrierName : '',
         recallType,
         recallTypeLabel,
+        recallCategory: (row.recallCategory as 'cancel' | 'soldout_unshipped' | 'partial_cancel') ?? 'cancel',
+        cancelApprovalReady: Boolean(row.cancelApprovalReady),
+        discardedWaybillKind:
+          (row.discardedWaybillKind as 'cancelled_waybill' | 'discarded_unshipped_waybill' | null) ?? null,
         recallStatus: 'recalled_and_discarded',
         sourceType: (row.sourceType as WaybillSourceType) ?? 'saas_order',
         blockReasonCode: (row.blockReasonCode as WaybillBlockErrorCode) ?? 'CANCELLED_ORDER_BLOCKED',
@@ -1294,6 +1394,8 @@ export async function confirmOfficeWaybillRecall(params: {
   actorUserId: string
   actorEmail?: string | null
   rawTrackingNumber: string
+  forceSoldoutRecall?: boolean
+  memo?: string | null
 }): Promise<{ httpStatus: number; payload: OfficeRecallScanResult }> {
   const rawInput = params.rawTrackingNumber.trim()
   const normalizedInput = normalizeTrackingNumber(rawInput)
@@ -1391,6 +1493,10 @@ export async function confirmOfficeWaybillRecall(params: {
       payload: {
         outcome: 'already_recalled',
         recallStatus: 'recalled_and_discarded',
+        recallCategory: (existingRecall.recallCategory as 'cancel' | 'soldout_unshipped' | 'partial_cancel') ?? 'cancel',
+        cancelApprovalReady: Boolean(existingRecall.cancelApprovalReady),
+        discardedWaybillKind:
+          (existingRecall.discardedWaybillKind as 'cancelled_waybill' | 'discarded_unshipped_waybill' | null) ?? null,
         isPartialCancelCombined:
           evaluation?.isPartialCancelCombined
           ?? Boolean(snap.isPartialCancelCombined)
@@ -1412,30 +1518,330 @@ export async function confirmOfficeWaybillRecall(params: {
     }
   }
 
-  // Case ③: Safety guard — Normal order waybill scanned in office discard mode!
-  if (!evaluation || !evaluation.blocked) {
+  // ── Case B: Soldout / Unshipped Waybill Recall & Discard -> awaiting_inbound_reprint ──
+  const isRegisteredSoldoutUnshipped =
+    existingRecall?.recallCategory === 'soldout_unshipped'
+    || existingRecall?.sourceType === 'sabangnet_unshipped'
+
+  const isCancelOrHoldBlocked = Boolean(evaluation?.blocked && !isRegisteredSoldoutUnshipped)
+
+  if (!isCancelOrHoldBlocked) {
+    let isSoldout = Boolean(isRegisteredSoldoutUnshipped || params.forceSoldoutRecall)
+    let soldoutReasons: string[] = isRegisteredSoldoutUnshipped
+      ? [existingRecall?.externalReason?.trim() || '사방넷 미발송장 보유중 등록건']
+      : params.forceSoldoutRecall
+        ? ['사무실 품절·미발송 강제 회수 확인']
+        : []
+    let matchedInboundEta: { expectedDate: string; title: string; sourceLabel: string } | null = null
+    let expandedByOrderId = new Map<string, Array<{ sku: string | null; productName: string; optionName?: string | null; quantity: number }>>()
+
+    if (matchedRows.length > 0) {
+      const soldoutCheck = await detectSoldoutForOrders({
+        workspaceUserId: params.workspaceUserId,
+        orderRows: matchedRows.map((r) => ({
+          orderId: r.orderId,
+          logisticsMessage: r.logisticsMessage,
+          holdReason: r.holdReason,
+        })),
+      })
+      expandedByOrderId = soldoutCheck.expandedItemsByOrderId
+      matchedInboundEta = soldoutCheck.matchedInboundEta
+      if (soldoutCheck.isSoldout) {
+        isSoldout = true
+        soldoutReasons = [...soldoutReasons, ...soldoutCheck.reasons]
+      }
+    }
+
+    // ── Case C: Normal order safety guard (requires 1-click confirmation or forceSoldoutRecall) ──
+    if (!isSoldout) {
+      return {
+        httpStatus: 409,
+        payload: {
+          outcome: 'normal_order_rejected',
+          rejected: true,
+          canForceSoldoutRecall: true,
+          confirmPrompt: '일반 정상 주문입니다 — 품절 미발송 회수 처리할까요?',
+          errorCode: 'NORMAL_ORDER_DO_NOT_DISCARD',
+          trackingNumber: resolvedDisplay,
+          normalizedTrackingNumber: resolvedNormalized,
+          carrierName: evaluation?.carrierName ?? '',
+          bannerTitle: OFFICE_NORMAL_ORDER_WARNING,
+          message: OFFICE_NORMAL_ORDER_WARNING,
+          ttsText: '정상 주문 송장입니다. 폐기하지 마세요',
+          blockedOrders: [],
+          remainingNormalOrders: evaluation?.remainingNormalOrders ?? [],
+          normalOrders: evaluation?.allOrders ?? [],
+        },
+      }
+    }
+
+    // Execute Case B: record discarded_unshipped_waybill, detach unshipped active shipments, enqueue awaiting_inbound_reprint!
+    const now = new Date()
+    const actorLabel = await resolveActorLabel(params.actorUserId, params.actorEmail)
+    const soldoutOrders: WaybillOrderSummary[] =
+      evaluation && evaluation.allOrders.length > 0
+        ? evaluation.allOrders.map((ord) => ({
+            ...ord,
+            blockCategory: 'soldout_unshipped',
+            blockReason: soldoutReasons.join(' / ') || '품절 미발송 회수·폐기',
+          }))
+        : existingRecall
+          ? buildExternalBlockedEvaluation(existingRecall).blockedOrders
+          : []
+
+    const soldoutSnapshot = {
+      carrierName: evaluation?.carrierName ?? '',
+      recallType: 'soldout_unshipped',
+      recallTypeLabel: '품절·미발송 폐기',
+      isPartialCancelCombined: false,
+      soldoutReasons,
+      blockedOrders: soldoutOrders,
+      remainingNormalOrders: [],
+    }
+
+    const [savedSoldout] = await db
+      .insert(cancelledWaybillRecalls)
+      .values({
+        userId: params.workspaceUserId,
+        normalizedTrackingNumber: resolvedNormalized,
+        trackingNumber: resolvedDisplay,
+        recallStatus: 'recalled_and_discarded',
+        recallCategory: 'soldout_unshipped',
+        cancelApprovalReady: false,
+        discardedWaybillKind: 'discarded_unshipped_waybill',
+        blockReasonCode: 'DISCARDED_WAYBILL_BLOCKED',
+        sourceType: existingRecall?.sourceType ?? 'saas_order',
+        externalMarketplaceId: existingRecall?.externalMarketplaceId ?? soldoutOrders[0]?.marketplaceId ?? null,
+        externalMarketplaceOrderId:
+          existingRecall?.externalMarketplaceOrderId ?? soldoutOrders[0]?.marketplaceOrderId ?? null,
+        externalOrderId:
+          existingRecall?.externalOrderId
+          ?? (soldoutOrders[0]?.orderId && /^[0-9a-f-]{36}$/i.test(soldoutOrders[0].orderId)
+            ? soldoutOrders[0].orderId
+            : null),
+        externalProductName:
+          existingRecall?.externalProductName ?? soldoutOrders[0]?.items[0]?.productName ?? null,
+        externalOptionName:
+          existingRecall?.externalOptionName ?? soldoutOrders[0]?.items[0]?.optionText ?? null,
+        externalQuantity:
+          existingRecall?.externalQuantity ?? soldoutOrders[0]?.items[0]?.quantity ?? null,
+        externalReason: params.memo?.trim() || soldoutReasons.join(' / ') || '품절 미발송 송장 회수·폐기',
+        logisticsBlockedAt: existingRecall?.logisticsBlockedAt ?? null,
+        logisticsBlockedCount: existingRecall?.logisticsBlockedCount ?? 0,
+        logisticsBlockedBy: existingRecall?.logisticsBlockedBy ?? null,
+        recalledAt: now,
+        recalledBy: params.actorUserId,
+        recalledByLabel: actorLabel,
+        snapshot: soldoutSnapshot,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [
+          cancelledWaybillRecalls.userId,
+          cancelledWaybillRecalls.normalizedTrackingNumber,
+        ],
+        set: {
+          trackingNumber: resolvedDisplay,
+          recallStatus: 'recalled_and_discarded',
+          recallCategory: 'soldout_unshipped',
+          cancelApprovalReady: false,
+          discardedWaybillKind: 'discarded_unshipped_waybill',
+          blockReasonCode: 'DISCARDED_WAYBILL_BLOCKED',
+          recalledAt: now,
+          recalledBy: params.actorUserId,
+          recalledByLabel: actorLabel,
+          snapshot: soldoutSnapshot,
+          updatedAt: now,
+        },
+      })
+      .returning({
+        recalledAt: cancelledWaybillRecalls.recalledAt,
+        logisticsBlockedAt: cancelledWaybillRecalls.logisticsBlockedAt,
+      })
+
+    // Detach active unshipped shipment rows from SaaS orders so new tracking numbers can be issued cleanly
+    const unshippedMatchedOrderIds = Array.from(
+      new Set(
+        matchedRows
+          .filter(
+            (r) =>
+              !SHIPPED_ORDER_STATUSES.has(r.orderStatus)
+              && !UPLOADED_SHIPMENT_STATUSES.has(r.uploadStatus),
+          )
+          .map((r) => r.orderId),
+      ),
+    )
+
+    if (unshippedMatchedOrderIds.length > 0) {
+      await db
+        .delete(shipments)
+        .where(
+          and(
+            eq(shipments.userId, params.workspaceUserId),
+            eq(shipments.normalizedTrackingNumber, resolvedNormalized),
+            inArray(shipments.orderId, unshippedMatchedOrderIds),
+            ne(shipments.uploadStatus, 'uploaded'),
+            ne(shipments.uploadStatus, 'confirmed'),
+          ),
+        )
+
+      await db
+        .update(orders)
+        .set({
+          status: 'confirmed',
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(orders.userId, params.workspaceUserId),
+            inArray(orders.id, unshippedMatchedOrderIds),
+            inArray(orders.status, ['preparing', 'ready']),
+          ),
+        )
+
+      for (const orderId of unshippedMatchedOrderIds) {
+        try {
+          await logOrderChange({
+            orderId,
+            userId: params.workspaceUserId,
+            actorId: params.actorUserId,
+            action: 'waybill.discarded_unshipped',
+            title: '품절 미발송 송장 회수·폐기 (입고대기 재출력 큐 전환)',
+            description: `폐기 구송장 ${resolvedDisplay} (${actorLabel})`,
+            after: {
+              discardedWaybillKind: 'discarded_unshipped_waybill',
+              reprintStatus: 'awaiting_inbound_reprint',
+            },
+            metadata: {
+              normalizedTrackingNumber: resolvedNormalized,
+              soldoutReasons,
+            },
+          })
+        } catch {
+          // Optional change log table
+        }
+      }
+    }
+
+    // Fetch orderedAt & shippingAddress for matched SaaS orders for FIFO ordering
+    const orderMetaById = new Map<
+      string,
+      { orderedAt: Date | null; recipientName: string | null; shippingAddress: string | null }
+    >()
+    const matchedOrderIdList = Array.from(new Set(matchedRows.map((r) => r.orderId)))
+    if (matchedOrderIdList.length > 0) {
+      const ordMetaRows = await db
+        .select({
+          id: orders.id,
+          orderedAt: orders.orderedAt,
+          recipientName: orders.recipientName,
+          shippingAddress: orders.shippingAddress,
+        })
+        .from(orders)
+        .where(inArray(orders.id, matchedOrderIdList))
+      for (const m of ordMetaRows) {
+        orderMetaById.set(m.id, {
+          orderedAt: m.orderedAt,
+          recipientName: m.recipientName,
+          shippingAddress: formatShippingAddress(m.shippingAddress) || null,
+        })
+      }
+    }
+
+    const UUID_CHECK = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    const queueEntries = soldoutOrders.map((ord) => {
+      const validOrderId = UUID_CHECK.test(ord.orderId) ? ord.orderId : null
+      const meta = validOrderId ? orderMetaById.get(validOrderId) : undefined
+      const expanded = validOrderId ? (expandedByOrderId.get(validOrderId) ?? []) : []
+      const items =
+        expanded.length > 0
+          ? expanded
+          : ord.items.map((it) => ({
+              sku: it.sku,
+              productName: it.productName,
+              optionName: it.optionText,
+              quantity: it.quantity,
+            }))
+
+      return {
+        originType: (isRegisteredSoldoutUnshipped ? 'sabangnet_unshipped' : 'soldout_unshipped') as
+          | 'sabangnet_unshipped'
+          | 'soldout_unshipped',
+        orderId: validOrderId,
+        marketplaceId: ord.marketplaceId,
+        marketplaceOrderId: ord.marketplaceOrderId,
+        discardedTrackingNumber: resolvedDisplay,
+        orderedAt: meta?.orderedAt ?? now,
+        recipientName: meta?.recipientName ?? existingRecall?.externalRecipientName ?? (ord.recipientName || null),
+        shippingAddress: meta?.shippingAddress ?? existingRecall?.externalShippingAddress ?? null,
+        items,
+        memo: params.memo?.trim() || soldoutReasons.join(' / ') || '품절 미발송 송장 회수·폐기',
+      }
+    })
+
+    const reprintQueueIds = await enqueueUnshippedReprintRows({
+      workspaceUserId: params.workspaceUserId,
+      actorUserId: params.actorUserId,
+      actorLabel,
+      entries: queueEntries,
+    })
+
+    const etaSuffix = matchedInboundEta
+      ? ` · 입고예정: ${matchedInboundEta.expectedDate} (${matchedInboundEta.sourceLabel})`
+      : ''
+    const soldoutMsg = `품절 미발송 송장 회수·폐기 기록 완료 — 종이 송장을 폐기하세요! (입고 시 새 송장 재출력 대상에 자동 등록됨${etaSuffix})`
+
     return {
-      httpStatus: 409,
+      httpStatus: 200,
       payload: {
-        outcome: 'normal_order_rejected',
-        rejected: true,
-        errorCode: 'NORMAL_ORDER_DO_NOT_DISCARD',
+        outcome: 'recalled_soldout_unshipped',
+        recallStatus: 'recalled_and_discarded',
+        recallCategory: 'soldout_unshipped',
+        cancelApprovalReady: false,
+        discardedWaybillKind: 'discarded_unshipped_waybill',
+        reprintQueueIds,
+        soldoutReasons,
+        matchedInboundEta,
+        isPartialCancelCombined: false,
         trackingNumber: resolvedDisplay,
         normalizedTrackingNumber: resolvedNormalized,
         carrierName: evaluation?.carrierName ?? '',
-        bannerTitle: OFFICE_NORMAL_ORDER_WARNING,
-        message: OFFICE_NORMAL_ORDER_WARNING,
-        ttsText: '정상 주문 송장입니다. 폐기하지 마세요',
-        blockedOrders: [],
-        remainingNormalOrders: evaluation?.remainingNormalOrders ?? [],
-        normalOrders: evaluation?.allOrders ?? [],
+        recalledAt: (savedSoldout?.recalledAt ?? now).toISOString(),
+        recalledByLabel: actorLabel,
+        logisticsBlockedAt: savedSoldout?.logisticsBlockedAt
+          ? savedSoldout.logisticsBlockedAt.toISOString()
+          : null,
+        bannerTitle: '품절 미발송 송장 회수·폐기 완료 — 종이 송장을 폐기하세요!',
+        message: soldoutMsg,
+        ttsText: '품절 미발송 송장 회수 완료. 종이 송장을 폐기하세요',
+        blockedOrders: soldoutOrders,
+        remainingNormalOrders: [],
       },
     }
   }
 
-  // Case ① / ②: Valid cancelled / hold / partial-cancel combined waybill -> confirm recall & discard!
+  // Case A (① / ②): Valid cancelled / hold / partial-cancel combined waybill -> confirm recall & discard!
+  if (!evaluation) {
+    return {
+      httpStatus: 404,
+      payload: {
+        outcome: 'not_found',
+        trackingNumber: resolvedDisplay,
+        normalizedTrackingNumber: resolvedNormalized,
+        bannerTitle: '등록되지 않은 송장입니다',
+        message: '시스템에 등록되지 않은 운송장번호입니다.',
+        ttsText: '오류입니다',
+        blockedOrders: [],
+        remainingNormalOrders: [],
+      },
+    }
+  }
   const now = new Date()
   const actorLabel = await resolveActorLabel(params.actorUserId, params.actorEmail)
+  const recallCategory: 'cancel' | 'partial_cancel' = evaluation.isPartialCancelCombined
+    ? 'partial_cancel'
+    : 'cancel'
   const snapshot = {
     carrierName: evaluation.carrierName,
     recallType: evaluation.recallType,
@@ -1452,6 +1858,9 @@ export async function confirmOfficeWaybillRecall(params: {
       normalizedTrackingNumber: resolvedNormalized,
       trackingNumber: resolvedDisplay,
       recallStatus: 'recalled_and_discarded',
+      recallCategory,
+      cancelApprovalReady: true,
+      discardedWaybillKind: 'cancelled_waybill',
       blockReasonCode: evaluation.errorCode,
       logisticsBlockedAt: existingRecall?.logisticsBlockedAt ?? null,
       logisticsBlockedCount: existingRecall?.logisticsBlockedCount ?? 0,
@@ -1471,6 +1880,9 @@ export async function confirmOfficeWaybillRecall(params: {
       set: {
         trackingNumber: resolvedDisplay,
         recallStatus: 'recalled_and_discarded',
+        recallCategory,
+        cancelApprovalReady: true,
+        discardedWaybillKind: 'cancelled_waybill',
         blockReasonCode: evaluation.errorCode,
         recalledAt: now,
         recalledBy: params.actorUserId,
@@ -1514,6 +1926,44 @@ export async function confirmOfficeWaybillRecall(params: {
   }
 
   if (evaluation.isPartialCancelCombined) {
+    // Enqueue remaining normal orders into reprint queue so they can be cleanly re-printed
+    let partialReprintQueueIds: string[] = []
+    try {
+      const remOrderIds = evaluation.remainingNormalOrders
+        .map((o) => o.orderId)
+        .filter((id) => UUID_RE.test(id))
+      const expandedRem = await expandOrderComponentsForReprint(params.workspaceUserId, remOrderIds)
+      partialReprintQueueIds = await enqueueUnshippedReprintRows({
+        workspaceUserId: params.workspaceUserId,
+        actorUserId: params.actorUserId,
+        actorLabel,
+        entries: evaluation.remainingNormalOrders.map((rem) => {
+          const exp = UUID_RE.test(rem.orderId) ? (expandedRem.get(rem.orderId) ?? []) : []
+          return {
+            originType: 'partial_cancel_remainder',
+            orderId: UUID_RE.test(rem.orderId) ? rem.orderId : null,
+            marketplaceId: rem.marketplaceId,
+            marketplaceOrderId: rem.marketplaceOrderId,
+            discardedTrackingNumber: resolvedDisplay,
+            orderedAt: now,
+            recipientName: rem.recipientName || null,
+            items:
+              exp.length > 0
+                ? exp
+                : rem.items.map((it) => ({
+                    sku: it.sku,
+                    productName: it.productName,
+                    optionName: it.optionText,
+                    quantity: it.quantity,
+                  })),
+            memo: '부분취소 합포장 잔여 정상 품목 — 새 송장 재출력 대상',
+          }
+        }),
+      })
+    } catch {
+      // Do not fail partial recall confirmation if optional reprint queue table is absent in minimal test DBs
+    }
+
     const remainingText = formatRemainingItemsSummary(evaluation.remainingNormalOrders)
     const msg = remainingText
       ? `부분취소 합포장 송장 회수 완료 — 취소 외 잔여 정상 품목(${remainingText})은 새 송장 재출력 대상입니다`
@@ -1524,6 +1974,10 @@ export async function confirmOfficeWaybillRecall(params: {
       payload: {
         outcome: 'recalled_partial_combined',
         recallStatus: 'recalled_and_discarded',
+        recallCategory: 'partial_cancel',
+        cancelApprovalReady: true,
+        discardedWaybillKind: 'cancelled_waybill',
+        reprintQueueIds: partialReprintQueueIds,
         isPartialCancelCombined: true,
         trackingNumber: resolvedDisplay,
         normalizedTrackingNumber: resolvedNormalized,
@@ -1542,12 +1996,16 @@ export async function confirmOfficeWaybillRecall(params: {
     }
   }
 
-  const fullMsg = '이 제품·이 송장이 정상 회수 확인되었습니다 — 이제 송장을 폐기하세요'
+  const fullMsg =
+    '취소 송장 회수·폐기 확인 완료 — 이제 쇼핑몰 취소 승인을 진행할 수 있습니다 (이 제품·이 송장이 정상 회수 확인되었습니다 — 이제 송장을 폐기하세요)'
   return {
     httpStatus: 200,
     payload: {
       outcome: 'recalled_full',
       recallStatus: 'recalled_and_discarded',
+      recallCategory: 'cancel',
+      cancelApprovalReady: true,
+      discardedWaybillKind: 'cancelled_waybill',
       isPartialCancelCombined: false,
       trackingNumber: resolvedDisplay,
       normalizedTrackingNumber: resolvedNormalized,
@@ -1557,7 +2015,7 @@ export async function confirmOfficeWaybillRecall(params: {
       logisticsBlockedAt: saved?.logisticsBlockedAt
         ? saved.logisticsBlockedAt.toISOString()
         : null,
-      bannerTitle: fullMsg,
+      bannerTitle: '취소 송장 회수·폐기 확인 완료 — 쇼핑몰 취소 승인 가능 (종이 송장 즉시 폐기)',
       message: fullMsg,
       ttsText: '회수 확인되었습니다. 이제 송장을 폐기하세요',
       blockedOrders: evaluation.blockedOrders,
@@ -2080,6 +2538,9 @@ export async function upsertExternalBlockedWaybills(params: {
         normalizedTrackingNumber: normalizedTracking,
         trackingNumber: rawTracking,
         recallStatus: 'pending',
+        recallCategory: 'cancel',
+        cancelApprovalReady: false,
+        discardedWaybillKind: null,
         blockReasonCode: 'CANCELLED_ORDER_BLOCKED',
         logisticsBlockedAt: existing?.logisticsBlockedAt ?? null,
         logisticsBlockedCount: existing?.logisticsBlockedCount ?? 0,
@@ -2091,9 +2552,12 @@ export async function upsertExternalBlockedWaybills(params: {
         externalMarketplaceId: normalizedMarketplace,
         externalMarketplaceOrderId: marketplaceOrderId,
         externalOrderId: linkedOrderId,
+        externalSku: null,
         externalProductName: productName,
         externalOptionName: optionName,
         externalQuantity: quantity,
+        externalRecipientName: null,
+        externalShippingAddress: null,
         externalCancelStatus: cancelStatus,
         externalReason: reason,
         registeredBy,

@@ -4,6 +4,7 @@ import { orders, shipments } from '@/lib/db/schema'
 import { deductForOrder } from '@/lib/inventory/actions'
 import { logOrderChange } from '@/lib/orders/change-log'
 import { lockOrderItemsForOrders } from '@/lib/orders/locking'
+import { markReprintQueueCompletedForTracking } from '@/lib/shipping/inbound-reprint-queue'
 
 export async function markShipmentUploadedAndOrderShipped(
   shipmentId: string,
@@ -116,6 +117,26 @@ export async function markShipmentUploadedAndOrderShipped(
       await deductForOrder(tx, order.userId, order.id)
     }
   })
+
+  // Auto-complete any awaiting/ready reprint queue entry once a new tracking number is uploaded
+  try {
+    const [uploaded] = await db
+      .select({
+        userId: shipments.userId,
+        orderId: shipments.orderId,
+        trackingNumber: shipments.trackingNumber,
+      })
+      .from(shipments)
+      .where(eq(shipments.id, shipmentId))
+      .limit(1)
+    if (uploaded?.trackingNumber) {
+      await markReprintQueueCompletedForTracking(uploaded.userId, [
+        { orderId: uploaded.orderId, trackingNumber: uploaded.trackingNumber },
+      ])
+    }
+  } catch {
+    // Non-blocking best-effort reprint queue completion
+  }
 }
 
 export async function markShipmentUploadFailed(

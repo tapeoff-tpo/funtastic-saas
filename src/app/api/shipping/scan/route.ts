@@ -185,7 +185,7 @@ export async function POST(req: NextRequest) {
         {
           status: 'blocked',
           blocked: true,
-          errorCode: 'CANCELLED_ORDER_BLOCKED',
+          errorCode: extEval.errorCode ?? 'CANCELLED_ORDER_BLOCKED',
           ttsText: extEval.ttsText ?? '오류입니다',
           tts: extEval.ttsText ?? '오류입니다',
           bannerTitle: extEval.bannerTitle,
@@ -234,10 +234,15 @@ export async function POST(req: NextRequest) {
   )
   let evaluation = evaluateWaybillGroup(groupedShipments, itemsByOrderId, candidateClaims)
 
-  // SaaS shipments/orders에 존재하지만 아직 취소 미반영된 송장이라도 외부 선출력 차단 등록 건이면 최우선 차단
+  // SaaS shipments/orders에 존재하지만 아직 취소 미반영된 송장 또는 이미 사무실에서 폐기된 구 송장도 최우선 차단
   if (!evaluation.blocked) {
     const externalBlocked = await findRegisteredBlockedWaybill(workspaceUserId, matchedTrackingNumber)
-    if (externalBlocked && externalBlocked.recallStatus === 'pending') {
+    if (
+      externalBlocked
+      && (externalBlocked.recallStatus === 'pending'
+        || externalBlocked.recallStatus === 'recalled_and_discarded'
+        || externalBlocked.discardedWaybillKind === 'discarded_unshipped_waybill')
+    ) {
       evaluation = buildExternalBlockedEvaluation(externalBlocked)
     }
   }

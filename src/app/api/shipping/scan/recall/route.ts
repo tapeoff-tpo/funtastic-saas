@@ -47,9 +47,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE })
   }
 
-  let body: { trackingNumber?: unknown }
+  let body: { trackingNumber?: unknown; forceSoldoutRecall?: unknown; memo?: unknown }
   try {
-    body = (await req.json()) as { trackingNumber?: unknown }
+    body = (await req.json()) as {
+      trackingNumber?: unknown
+      forceSoldoutRecall?: unknown
+      memo?: unknown
+    }
   } catch {
     return NextResponse.json({ error: 'Invalid JSON' }, { status: 400, headers: NO_STORE })
   }
@@ -68,6 +72,8 @@ export async function POST(req: NextRequest) {
     actorUserId: user.id,
     actorEmail: user.email ?? null,
     rawTrackingNumber,
+    forceSoldoutRecall: body.forceSoldoutRecall === true,
+    memo: typeof body.memo === 'string' ? body.memo : null,
   })
 
   return NextResponse.json(payload, { status: httpStatus, headers: NO_STORE })

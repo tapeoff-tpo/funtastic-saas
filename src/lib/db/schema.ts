@@ -2286,12 +2286,18 @@ export const cancelledWaybillRecalls = pgTable(
     recalledBy: uuid('recalled_by'),
     recalledByLabel: varchar('recalled_by_label', { length: 120 }),
     sourceType: varchar('source_type', { length: 40 }).notNull().default('saas_order'),
+    recallCategory: varchar('recall_category', { length: 40 }).notNull().default('cancel'),
+    cancelApprovalReady: boolean('cancel_approval_ready').notNull().default(false),
+    discardedWaybillKind: varchar('discarded_waybill_kind', { length: 40 }),
     externalMarketplaceId: varchar('external_marketplace_id', { length: 50 }),
     externalMarketplaceOrderId: varchar('external_marketplace_order_id', { length: 200 }),
     externalOrderId: uuid('external_order_id'),
+    externalSku: varchar('external_sku', { length: 100 }),
     externalProductName: text('external_product_name'),
     externalOptionName: text('external_option_name'),
     externalQuantity: integer('external_quantity'),
+    externalRecipientName: varchar('external_recipient_name', { length: 200 }),
+    externalShippingAddress: text('external_shipping_address'),
     externalCancelStatus: varchar('external_cancel_status', { length: 40 }),
     externalReason: text('external_reason'),
     registeredBy: varchar('registered_by', { length: 120 }),
@@ -2310,6 +2316,121 @@ export const cancelledWaybillRecalls = pgTable(
       table.recallStatus,
       table.updatedAt,
     ),
+  ],
+)
+
+export const inboundSchedules = pgTable(
+  'inbound_schedules',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id').notNull(),
+    scheduleKey: varchar('schedule_key', { length: 150 }).notNull(),
+    title: text('title').notNull(),
+    expectedDate: date('expected_date').notNull(),
+    source: varchar('source', { length: 40 }).notNull().default('daouoffice'),
+    status: varchar('status', { length: 30 }).notNull().default('scheduled'),
+    notes: text('notes'),
+    registeredBy: varchar('registered_by', { length: 120 }),
+    rawData: jsonb('raw_data').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('inbound_schedules_user_key_uniq').on(table.userId, table.scheduleKey),
+    index('inbound_schedules_user_date_status_idx').on(
+      table.userId,
+      table.expectedDate,
+      table.status,
+    ),
+  ],
+)
+
+export const inboundScheduleItems = pgTable(
+  'inbound_schedule_items',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    scheduleId: uuid('schedule_id')
+      .notNull()
+      .references(() => inboundSchedules.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').notNull(),
+    productId: uuid('product_id').references(() => products.id, { onDelete: 'set null' }),
+    sku: varchar('sku', { length: 100 }),
+    productCode: varchar('product_code', { length: 100 }),
+    barcode: varchar('barcode', { length: 120 }),
+    productName: text('product_name').notNull(),
+    normalizedProductName: text('normalized_product_name').notNull().default(''),
+    optionName: text('option_name'),
+    expectedQty: integer('expected_qty').notNull(),
+    boxCount: integer('box_count'),
+    memo: text('memo'),
+    rawData: jsonb('raw_data').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('inbound_schedule_items_schedule_idx').on(table.scheduleId),
+    index('inbound_schedule_items_user_sku_idx').on(table.userId, table.sku),
+    index('inbound_schedule_items_user_product_idx').on(table.userId, table.productId),
+  ],
+)
+
+export interface UnshippedReprintQueueItemPayload {
+  sku: string | null
+  productCode?: string | null
+  barcode?: string | null
+  productName: string
+  optionName?: string | null
+  quantity: number
+}
+
+export const unshippedReprintQueue = pgTable(
+  'unshipped_reprint_queue',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id').notNull(),
+    status: varchar('status', { length: 40 }).notNull().default('awaiting_inbound_reprint'),
+    originType: varchar('origin_type', { length: 40 }).notNull().default('soldout_unshipped'),
+    orderId: uuid('order_id').references(() => orders.id, { onDelete: 'set null' }),
+    marketplaceId: varchar('marketplace_id', { length: 50 }).notNull(),
+    marketplaceOrderId: varchar('marketplace_order_id', { length: 200 }).notNull(),
+    discardedTrackingNumber: varchar('discarded_tracking_number', { length: 100 }).notNull(),
+    normalizedDiscardedTrackingNumber: varchar('normalized_discarded_tracking_number', {
+      length: 100,
+    }).notNull(),
+    newTrackingNumber: varchar('new_tracking_number', { length: 100 }),
+    orderedAt: timestamp('ordered_at', { withTimezone: true }),
+    recalledAt: timestamp('recalled_at', { withTimezone: true }).defaultNow().notNull(),
+    recalledBy: uuid('recalled_by'),
+    recalledByLabel: varchar('recalled_by_label', { length: 120 }),
+    readyAt: timestamp('ready_at', { withTimezone: true }),
+    reprintedAt: timestamp('reprinted_at', { withTimezone: true }),
+    cancelledExcludedAt: timestamp('cancelled_excluded_at', { withTimezone: true }),
+    recipientName: varchar('recipient_name', { length: 200 }),
+    shippingAddress: text('shipping_address'),
+    items: jsonb('items')
+      .$type<UnshippedReprintQueueItemPayload[]>()
+      .notNull()
+      .default([]),
+    memo: text('memo'),
+    rawData: jsonb('raw_data').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('unshipped_reprint_queue_user_waybill_order_uniq').on(
+      table.userId,
+      table.normalizedDiscardedTrackingNumber,
+      table.marketplaceId,
+      table.marketplaceOrderId,
+    ),
+    index('unshipped_reprint_queue_user_status_fifo_idx').on(
+      table.userId,
+      table.status,
+      table.orderedAt,
+      table.recalledAt,
+      table.createdAt,
+    ),
+    index('unshipped_reprint_queue_user_order_idx').on(table.userId, table.orderId),
   ],
 )
 

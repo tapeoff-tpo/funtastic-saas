@@ -5,6 +5,7 @@ import { assertMenuAccess } from '@/lib/auth/menu-access'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { classifyCjReviewOrders, MAX_CJ_REVIEW_ORDERS } from '@/lib/shipping/excel/cj-review-reader'
 import { generateCjReviewFromSnapshot } from '@/lib/shipping/excel/cj-review-pipeline'
+import { generateInboundReprintCjWorkbook } from '@/lib/shipping/inbound-reprint-queue'
 
 export const runtime = 'nodejs'
 export const maxDuration = 300
@@ -14,12 +15,25 @@ export async function POST(req: NextRequest) {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   try { await assertMenuAccess('/orders') } catch { return NextResponse.json({ error: '이 메뉴에 접근할 권한이 없습니다.' }, { status: 403 }) }
-  let body: { orderIds?: unknown; fingerprint?: unknown }
+  let body: { orderIds?: unknown; fingerprint?: unknown; mode?: unknown }
   try { body = await req.json() } catch { return NextResponse.json({ error: '요청 형식이 잘못되었습니다.' }, { status: 400 }) }
   const ids = body.orderIds
   if (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_CJ_REVIEW_ORDERS || ids.some((id) => typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))) return NextResponse.json({ error: '주문 선택을 확인하세요.' }, { status: 400 })
   try {
     const workspace = await getWorkspaceUserId(user.id)
+    if (body.mode === 'inbound_reprint') {
+      const reprintResult = await generateInboundReprintCjWorkbook({
+        workspaceUserId: workspace,
+        orderIds: ids,
+      })
+      return new NextResponse(new Uint8Array(reprintResult.buffer), {
+        headers: {
+          'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'Content-Disposition': 'attachment; filename="cj-inbound-reprint.xlsx"',
+          'Cache-Control': 'no-store',
+        },
+      })
+    }
     const result = await classifyCjReviewOrders(workspace, ids)
     const version = fingerprint(result)
     if (body.fingerprint === undefined) return NextResponse.json({ fingerprint: version, included: result.snapshot.orders.map((order) => order.components[0].orderId), excluded: result.excluded }, { headers: { 'Cache-Control': 'no-store' } })

@@ -15,6 +15,7 @@ import { eq, and, inArray, or, sql } from 'drizzle-orm'
 import { parseCjInvoiceExcel } from '@/lib/shipping/excel/cj-import'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { releaseShipmentGroupsWithConflictingShipments } from '@/lib/shipping/combined-safety'
+import { markReprintQueueCompletedForTracking } from '@/lib/shipping/inbound-reprint-queue'
 
 export async function POST(req: NextRequest) {
   const supabase = await createClient()
@@ -73,6 +74,7 @@ export async function POST(req: NextRequest) {
   let matched = 0
   let unmatched = 0
   const touchedOrderIds: string[] = []
+  const importedTrackings: Array<{ orderId: string; trackingNumber: string }> = []
   const unmatchedRows: { rowNum: number; orderId: string; trackingNumber: string; reason: string }[] = []
 
   for (const row of rows) {
@@ -123,9 +125,13 @@ export async function POST(req: NextRequest) {
       .where(and(eq(orders.id, order.id), eq(orders.userId, workspaceUserId), eq(orders.status, 'confirmed')))
     matched++
     touchedOrderIds.push(order.id)
+    importedTrackings.push({ orderId: order.id, trackingNumber: row.trackingNumber })
   }
 
   await releaseShipmentGroupsWithConflictingShipments(workspaceUserId, touchedOrderIds)
+  if (importedTrackings.length > 0) {
+    await markReprintQueueCompletedForTracking(workspaceUserId, importedTrackings)
+  }
 
   revalidatePath('/orders')
   revalidateTag('orders', 'max')

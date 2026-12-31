@@ -17,7 +17,9 @@ import type {
   WaybillRecallType,
 } from '@/lib/shipping/cancelled-waybill-recall'
 
-type ScanMode = 'logistics' | 'office_recall'
+import { InboundReprintQueueTab } from '@/components/shipping/inbound-reprint-queue-tab'
+
+type ScanMode = 'logistics' | 'office_recall' | 'reprint_queue'
 type ScanStatus = 'idle' | 'ok' | 'duplicate' | 'not_found' | 'blocked'
 type QueueStatus = 'queued' | 'processing' | ScanStatus
 
@@ -194,6 +196,8 @@ export default function ScanPage() {
   const [pendingRecalls, setPendingRecalls] = useState<CancelledWaybillRecallListItem[]>([])
   const [completedRecalls, setCompletedRecalls] = useState<CancelledWaybillRecallListItem[]>([])
   const [pendingRecallCount, setPendingRecallCount] = useState(0)
+  const [todayReprintMatchCount, setTodayReprintMatchCount] = useState(0)
+  const [forceSoldoutToggle, setForceSoldoutToggle] = useState(false)
   const [recallListTab, setRecallListTab] = useState<'pending' | 'completed'>('pending')
   const [showManualForm, setShowManualForm] = useState(false)
   const [manualSubmitting, setManualSubmitting] = useState(false)
@@ -246,6 +250,23 @@ export default function ScanPage() {
       setRecallLoading(false)
     }
   }, [])
+
+  const loadReprintCount = useCallback(async () => {
+    try {
+      const res = await fetch('/api/bot/shipping/reprint-queue', { method: 'GET', cache: 'no-store' })
+      if (!res.ok) return
+      const data = (await res.json()) as { counts?: { todayMatched?: number } }
+      if (typeof data.counts?.todayMatched === 'number') {
+        setTodayReprintMatchCount(data.counts.todayMatched)
+      }
+    } catch {
+      // Non-fatal background refresh error
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadReprintCount()
+  }, [loadReprintCount])
 
   useEffect(() => {
     refocus()
@@ -495,18 +516,22 @@ export default function ScanPage() {
   }
 
   const submitOfficeRecallScan = useCallback(
-    async (rawTracking: string) => {
+    async (rawTracking: string, options?: { forceSoldoutRecall?: boolean }) => {
       unlockScanAudio()
       const trimmed = rawTracking.trim()
       if (!trimmed || officeSubmitting) return
 
+      const shouldForceSoldout = options?.forceSoldoutRecall ?? forceSoldoutToggle
       setOfficeSubmitting(true)
       setOfficeInputValue('')
       try {
         const res = await fetch('/api/shipping/scan/recall', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ trackingNumber: trimmed }),
+          body: JSON.stringify({
+            trackingNumber: trimmed,
+            forceSoldoutRecall: shouldForceSoldout,
+          }),
         })
         const data = (await res.json()) as OfficeRecallScanResult
         setOfficeResult(data)
@@ -514,10 +539,14 @@ export default function ScanPage() {
         if (data.outcome === 'normal_order_rejected') {
           playErrorBuzzer()
           speakScanMessage(data.ttsText || '정상 주문 송장입니다. 폐기하지 마세요')
-        } else if (data.outcome === 'recalled_full' || data.outcome === 'recalled_partial_combined') {
+        } else if (
+          data.outcome === 'recalled_full'
+          || data.outcome === 'recalled_partial_combined'
+          || data.outcome === 'recalled_soldout_unshipped'
+        ) {
           playSuccessChime()
           speakScanMessage(data.ttsText)
-          await loadRecalls()
+          await Promise.all([loadRecalls(), loadReprintCount()])
         } else if (data.outcome === 'already_recalled') {
           speakScanMessage(data.ttsText || '이미 회수 확인이 완료된 송장입니다')
         } else {
@@ -542,7 +571,7 @@ export default function ScanPage() {
         setTimeout(() => officeInputRef.current?.focus(), 60)
       }
     },
-    [loadRecalls, officeSubmitting],
+    [forceSoldoutToggle, loadRecalls, loadReprintCount, officeSubmitting],
   )
 
   const handleOfficeKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -615,9 +644,11 @@ export default function ScanPage() {
       ? result
         ? LOGISTICS_STATUS_STYLE[result.status]
         : 'bg-slate-900'
-      : officeResult?.outcome === 'normal_order_rejected'
-        ? 'bg-red-900'
-        : 'bg-indigo-950'
+      : mode === 'reprint_queue'
+        ? 'bg-slate-900'
+        : officeResult?.outcome === 'normal_order_rejected'
+          ? 'bg-red-900'
+          : 'bg-indigo-950'
 
   return (
     <div
@@ -664,7 +695,7 @@ export default function ScanPage() {
                 : 'bg-white/10 text-white hover:bg-white/20'
             }`}
           >
-            <span>사무실 취소송장 회수·폐기 스캔</span>
+            <span>사무실 회수·폐기 스캔</span>
             <span
               data-testid="unrecalled-count-badge"
               className={`rounded-full px-2 py-0.5 text-xs font-extrabold tabular-nums ${
@@ -676,6 +707,35 @@ export default function ScanPage() {
               }`}
             >
               미회수 {pendingRecallCount}건
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'reprint_queue'}
+            onClick={(e) => {
+              e.stopPropagation()
+              unlockScanAudio()
+              setMode('reprint_queue')
+            }}
+            className={`flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-bold transition-all ${
+              mode === 'reprint_queue'
+                ? 'bg-emerald-400 text-slate-950 shadow-md'
+                : 'bg-white/10 text-white hover:bg-white/20'
+            }`}
+          >
+            <span>미발송 입고대기 · 재출력 대기열</span>
+            <span
+              data-testid="today-reprint-count-badge"
+              className={`rounded-full px-2 py-0.5 text-xs font-extrabold tabular-nums ${
+                todayReprintMatchCount > 0
+                  ? 'bg-emerald-950 text-emerald-200'
+                  : mode === 'reprint_queue'
+                    ? 'bg-slate-900/15 text-slate-900'
+                    : 'bg-white/20 text-white'
+              }`}
+            >
+              당일입고 {todayReprintMatchCount}건
             </span>
           </button>
         </div>
@@ -1025,6 +1085,21 @@ export default function ScanPage() {
               </button>
             </div>
 
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white">
+                <input
+                  type="checkbox"
+                  checked={forceSoldoutToggle}
+                  onChange={(e) => setForceSoldoutToggle(e.target.checked)}
+                  className="h-4 w-4 accent-amber-300"
+                />
+                <span>품절 미발송 강제 회수 모드 (스캔 즉시 폐기 기록 + 입고대기 재출력 큐 등록)</span>
+              </label>
+              <span className="text-xs text-indigo-200">
+                취소 송장 · 품절 미발송 송장 모두 찍은 즉시 종이 송장은 파쇄(폐기)하세요.
+              </span>
+            </div>
+
             {/* Office Scan Feedback Banner */}
             {officeResult && (
               <div
@@ -1033,17 +1108,31 @@ export default function ScanPage() {
                 className={`mt-5 rounded-2xl border-2 p-5 shadow-lg ${
                   officeResult.outcome === 'recalled_full'
                     ? 'border-emerald-300 bg-emerald-700/90'
-                    : officeResult.outcome === 'recalled_partial_combined'
-                      ? 'border-amber-300 bg-amber-700/90'
-                      : officeResult.outcome === 'normal_order_rejected'
-                        ? 'border-yellow-300 bg-red-600'
-                        : officeResult.outcome === 'already_recalled'
-                          ? 'border-sky-300 bg-sky-800/80'
-                          : 'border-red-300 bg-red-800/90'
+                    : officeResult.outcome === 'recalled_soldout_unshipped'
+                      ? 'border-teal-300 bg-teal-700/95'
+                      : officeResult.outcome === 'recalled_partial_combined'
+                        ? 'border-amber-300 bg-amber-700/90'
+                        : officeResult.outcome === 'normal_order_rejected'
+                          ? 'border-yellow-300 bg-red-600'
+                          : officeResult.outcome === 'already_recalled'
+                            ? 'border-sky-300 bg-sky-800/80'
+                            : 'border-red-300 bg-red-800/90'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xl font-black sm:text-2xl">{officeResult.bannerTitle}</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="text-xl font-black sm:text-2xl">{officeResult.bannerTitle}</div>
+                    {officeResult.cancelApprovalReady && (
+                      <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-extrabold text-emerald-900">
+                        쇼핑몰 취소 승인 가능
+                      </span>
+                    )}
+                    {officeResult.outcome === 'recalled_soldout_unshipped' && (
+                      <span className="rounded-full bg-yellow-300 px-2.5 py-0.5 text-xs font-extrabold text-slate-950">
+                        입고대기 재출력 큐 자동 등록됨
+                      </span>
+                    )}
+                  </div>
                   <span className="rounded-md bg-black/30 px-3 py-1 font-mono text-sm font-bold">
                     {officeResult.trackingNumber}
                   </span>
@@ -1052,16 +1141,55 @@ export default function ScanPage() {
                   <p className="mt-1.5 text-sm font-semibold text-white/95">{officeResult.message}</p>
                 )}
 
-                {officeResult.outcome === 'normal_order_rejected' &&
-                  officeResult.normalOrders &&
-                  officeResult.normalOrders.length > 0 && (
-                    <div className="mt-3">
-                      <div className="mb-1 text-xs font-bold text-yellow-200">
-                        정상 출고 대상 주문 (절대 폐기 금지 — 물류 출고 진행)
+                {officeResult.outcome === 'recalled_soldout_unshipped' && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    {officeResult.matchedInboundEta && (
+                      <span className="rounded-lg bg-black/30 px-3 py-1.5 text-xs font-bold text-yellow-200">
+                        입고예정: {officeResult.matchedInboundEta.expectedDate} (
+                        {officeResult.matchedInboundEta.sourceLabel} ·{' '}
+                        {officeResult.matchedInboundEta.title})
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setMode('reprint_queue')}
+                      className="rounded-lg bg-white px-3 py-1.5 text-xs font-extrabold text-teal-950 hover:bg-teal-50"
+                    >
+                      미발송 입고대기 · 재출력 대기열 보기 →
+                    </button>
+                  </div>
+                )}
+
+                {officeResult.outcome === 'normal_order_rejected' && (
+                  <div className="mt-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-yellow-200 bg-black/30 p-3">
+                      <div className="text-sm font-extrabold text-yellow-100">
+                        {officeResult.confirmPrompt || '일반 정상 주문입니다 — 품절 미발송 회수 처리할까요?'}
                       </div>
-                      <OrderItemsList orders={officeResult.normalOrders} />
+                      <button
+                        type="button"
+                        data-testid="force-soldout-confirm-btn"
+                        disabled={officeSubmitting}
+                        onClick={() =>
+                          void submitOfficeRecallScan(officeResult.trackingNumber, {
+                            forceSoldoutRecall: true,
+                          })
+                        }
+                        className="rounded-lg bg-yellow-300 px-4 py-2 text-xs font-black text-slate-950 hover:bg-yellow-200 disabled:opacity-50"
+                      >
+                        품절 미발송 회수·폐기 확정
+                      </button>
                     </div>
-                  )}
+                    {officeResult.normalOrders && officeResult.normalOrders.length > 0 && (
+                      <div>
+                        <div className="mb-1 text-xs font-bold text-yellow-200">
+                          정상 출고 대상 주문 (실제 품절 미발송이 아니면 절대 폐기 금지)
+                        </div>
+                        <OrderItemsList orders={officeResult.normalOrders} />
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {officeResult.blockedOrders.length > 0 && (
                   <div className="mt-3">
@@ -1431,6 +1559,13 @@ export default function ScanPage() {
             )}
           </div>
         </div>
+      )}
+
+      {/* ═══════════════════════════════════════════════════════════════════
+          MODE 3: 미발송 입고대기 · 재출력 대기열 (전산 재고 반영 전 FIFO)
+          ═══════════════════════════════════════════════════════════════════ */}
+      {mode === 'reprint_queue' && (
+        <InboundReprintQueueTab onTodayCountChange={setTodayReprintMatchCount} />
       )}
     </div>
   )

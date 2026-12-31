@@ -659,7 +659,7 @@ export function ClaimsControlTower({
               물류 미회수 또는 몰·사방넷 후속 취소가 미완료된 취소 송장
             </p>
             <div className="mt-2 flex items-center justify-between text-[11px] font-bold text-rose-800 group-hover:underline">
-              <span>미회수 송장 확인 · 회수허브</span>
+              <span>미회수 송장 목록 보기</span>
               <span>→</span>
             </div>
           </Link>
@@ -672,22 +672,13 @@ export function ClaimsControlTower({
           data-testid="unrecalled-cancel-panel"
           className="rounded-xl border-2 border-rose-300 bg-rose-50/50 p-3.5"
         >
-          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-extrabold text-rose-950">
-                🛑 출고전 취소 차단 · 미회수 송장 현황 ({unrecalledCancelItems.length}건)
-              </h2>
-              <p className="text-xs text-rose-800">
-                물류에서 종이 송장을 회수해 스캔·폐기하면 사방넷/쇼핑몰 자동 취소 승인 큐로 전환됩니다.
-              </p>
-            </div>
-            <Link
-              href="/shipping/office-recall"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-rose-800"
-            >
-              회수송장 스캔·폐기 화면으로 이동
-              <ExternalLink className="h-3.5 w-3.5" />
-            </Link>
+          <div className="mb-2.5">
+            <h2 className="text-sm font-extrabold text-rose-950">
+              🛑 출고전 취소 차단 · 미회수 송장 현황 ({unrecalledCancelItems.length}건)
+            </h2>
+            <p className="text-xs text-rose-800">
+              물류에서 종이 송장을 회수해 스캔·폐기하면 사방넷/쇼핑몰 자동 취소 승인 큐로 전환됩니다.
+            </p>
           </div>
           {unrecalledCancelItems.length > 0 ? (
             <div className="max-h-56 overflow-y-auto rounded-lg border border-rose-200 bg-white">

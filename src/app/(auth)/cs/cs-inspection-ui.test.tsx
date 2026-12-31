@@ -398,9 +398,16 @@ describe('/cs redesigned warehouse inspection workstation', () => {
       expect.objectContaining({ claimTypes: ['return', 'exchange'] }),
     )
 
-    // 1. No redundant top workspace switcher (sidebar + top Keep-Alive tabs handle switching)
+    // 1. No redundant top workspace switcher or cross-menu links
     expect(screen.queryByTestId('cs-workspace-switcher')).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '상품검수 · CS 워크스테이션' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '반품/상품 검수' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /모바일 검수/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /회수송장 스캔·폐기/ })).not.toBeInTheDocument()
+    // All links on /cs should be external (carrier tracking / seller center), zero internal SaaS menu jumps
+    const internalLinks = screen
+      .queryAllByRole('link')
+      .filter((el) => (el.getAttribute('href') ?? '').startsWith('/'))
+    expect(internalLinks).toHaveLength(0)
 
     // 2. Urgent problem alert banner + 5 KPI cards (default: 물류 입고·검수 대기)
     expect(screen.getByTestId('cs-problem-alert-banner')).toHaveTextContent('자동승인 보류 1건')

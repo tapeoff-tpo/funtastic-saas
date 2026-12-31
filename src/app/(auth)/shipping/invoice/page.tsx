@@ -43,19 +43,12 @@ export default function InvoicePage() {
           <div>
             <h2 className="font-semibold text-base">① CJ 발주서 내보내기</h2>
             <p className="text-sm text-muted-foreground mt-1">
-              주문관리에서 출고할 주문을 선택한 뒤 아래 버튼을 누르거나,
-              주문관리 페이지에서 직접 내보내세요.
+              좌측 주문관리 메뉴에서 출고할 주문을 선택한 뒤 CJ 발주서를 내보내세요.
             </p>
           </div>
-          <a
-            href="/orders"
-            className="inline-flex items-center gap-2 rounded-lg bg-black px-4 py-2.5 text-sm font-medium text-white hover:bg-gray-800"
-          >
-            주문관리로 이동 →
-          </a>
           <div className="rounded-lg bg-muted/50 p-4 text-xs text-muted-foreground space-y-1">
             <div>1. 주문관리에서 출고할 주문 선택</div>
-            <div>2. 하단 액션바 → "CJ 발주서" 버튼 클릭</div>
+            <div>2. 하단 액션바 → &ldquo;CJ 발주서&rdquo; 버튼 클릭</div>
             <div>3. 다운로드된 엑셀을 CJ 웹에 업로드</div>
             <div>4. CJ에서 운송장번호가 부여된 엑셀 다운로드</div>
           </div>
@@ -145,25 +138,6 @@ export default function InvoicePage() {
           )}
         </section>
       </div>
-
-      {/* ── 스캔 출고 이동 ── */}
-      <section className="rounded-xl border border-black bg-gray-900 p-6 text-white">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="font-semibold text-base">③ 스캔 출고</h2>
-            <p className="text-sm text-white/70 mt-1">
-              운송장 임포트 완료 후 스캔 출고 화면으로 이동하세요.
-              바코드 스캔 시 자동으로 출고 처리됩니다.
-            </p>
-          </div>
-          <a
-            href="/shipping/scan"
-            className="rounded-lg bg-white px-5 py-2.5 text-sm font-semibold text-black hover:bg-gray-100 whitespace-nowrap"
-          >
-            스캔 출고 →
-          </a>
-        </div>
-      </section>
     </div>
   )
 }

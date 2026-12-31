@@ -1,8 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import Link from 'next/link'
-import { Download, Loader2, PackageCheck } from 'lucide-react'
+import { Download, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 function getKstTodayCompact(): string {
@@ -20,10 +19,6 @@ function getKstTodayCompact(): string {
 
 export function InboundPicklistQuickActions({ targetDate }: { targetDate?: string }) {
   const [downloading, setDownloading] = useState(false)
-
-  const queueHref = targetDate
-    ? `/shipping/scan?tab=reprint_queue&date=${encodeURIComponent(targetDate)}`
-    : '/shipping/scan?tab=reprint_queue'
 
   async function handleQuickDownload() {
     if (downloading) return
@@ -67,14 +62,6 @@ export function InboundPicklistQuickActions({ targetDate }: { targetDate?: strin
       className="inline-flex flex-wrap items-center gap-1.5"
       data-testid="import-documents-picklist-actions"
     >
-      <Link
-        href={queueHref}
-        data-testid="import-documents-picklist-link"
-        className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 transition-colors hover:bg-emerald-100"
-      >
-        <PackageCheck className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>📦 하차 분리 피킹표 · 재출력 대기열</span>
-      </Link>
       <button
         type="button"
         data-testid="import-documents-picklist-xlsx-btn"
@@ -87,7 +74,7 @@ export function InboundPicklistQuickActions({ targetDate }: { targetDate?: strin
         ) : (
           <Download className="h-3.5 w-3.5" aria-hidden="true" />
         )}
-        <span>{downloading ? '생성 중...' : '피킹표(.xlsx)'}</span>
+        <span>{downloading ? '생성 중...' : '하차 분리 피킹표(.xlsx)'}</span>
       </button>
     </div>
   )

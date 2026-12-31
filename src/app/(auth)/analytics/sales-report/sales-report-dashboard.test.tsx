@@ -537,18 +537,12 @@ describe('SalesReportDashboard UI', () => {
     // No redundant top hub nav bar
     expect(screen.queryByRole('navigation', { name: '매출 · 상품 분석 전환' })).not.toBeInTheDocument()
 
-    // Open unified manual data & bulk sales upload modal
+    // Open unified manual data & bulk sales upload modal (in-page only, no cross-page menu links)
     fireEvent.click(screen.getByRole('button', { name: /자료 · 대량매출 업로드/ }))
     expect(screen.getByRole('dialog', { name: '자료 · 매출 업로드' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: /로켓·대량매출 · 수기 자료 업로드/ }))
-    expect(screen.getByRole('link', { name: /사방넷·배송비·수수료 수기 자료 업로드/ })).toHaveAttribute(
-      'href',
-      '/analytics/data-uploads',
-    )
-    expect(screen.getByRole('link', { name: /로켓·대량 매출 등록 이력 보기/ })).toHaveAttribute(
-      'href',
-      '/analytics/rocket-outbound',
-    )
+    expect(screen.queryByRole('link', { name: /사방넷·배송비·수수료 수기 자료 업로드/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /로켓·대량 매출 등록 이력 보기/ })).not.toBeInTheDocument()
   })
 
   it('switches compact business entity tabs (종합 / 테이포프 / 벨로드) and renders clean shipping P&L without deficit alert clutter', () => {

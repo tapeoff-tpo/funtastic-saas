@@ -1,7 +1,6 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import Link from 'next/link'
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -789,27 +788,11 @@ export function SalesReportDashboard({
           ) : (
             <div className="mt-4 space-y-4">
               <p className="text-xs text-muted-foreground">
-                자동화 봇 없이 수기로 로켓배송·대량매출 파일을 등록하거나 사방넷·배송비 수기 자료
-                업로드 화면으로 바로 이동할 수 있습니다.
+                자동화 봇 없이 수기로 로켓배송·대량매출 파일을 이 화면에서 바로 업로드·등록할 수
+                있습니다.
               </p>
               <ChannelSalesActions />
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Link
-                    href="/analytics/data-uploads"
-                    onClick={() => setShowUploadModal(false)}
-                    className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 font-medium text-foreground hover:bg-muted"
-                  >
-                    사방넷·배송비·수수료 수기 자료 업로드 ↗
-                  </Link>
-                  <Link
-                    href="/analytics/rocket-outbound"
-                    onClick={() => setShowUploadModal(false)}
-                    className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 font-medium text-foreground hover:bg-muted"
-                  >
-                    로켓·대량 매출 등록 이력 보기 ↗
-                  </Link>
-                </div>
+              <div className="flex justify-end border-t pt-3 text-xs">
                 <button
                   type="button"
                   onClick={() => setShowUploadModal(false)}

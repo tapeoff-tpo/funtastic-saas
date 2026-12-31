@@ -1,7 +1,6 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
   AlertTriangle,
@@ -20,7 +19,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Smartphone,
   Truck,
 } from 'lucide-react'
 import { ClaimMediaViewer, type ClaimMediaItem } from '@/components/cs/claim-media-viewer'
@@ -875,7 +873,7 @@ export function WarehouseCsWorkstation({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
-            상품검수 · CS 워크스테이션
+            반품/상품 검수
           </h1>
           {kpiCounts.issueHold > 0 && (
             <span className="rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-extrabold text-white tabular-nums">
@@ -884,13 +882,6 @@ export function WarehouseCsWorkstation({
           )}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <Link
-            href="/mobile/inspection"
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-          >
-            <Smartphone className="h-3.5 w-3.5 text-slate-500" />
-            모바일 검수
-          </Link>
           {showManualRegistration && (
             <button
               type="button"

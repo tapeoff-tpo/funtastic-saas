@@ -157,20 +157,8 @@ export default async function PriceTablePage({
   }))
   return (
     <div className="space-y-2">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="text-xl font-bold">판매가 테이블</h1>
-        </div>
-        <div className="flex w-fit gap-2">
-          {canRegister && (
-            <Link href="/operations/marketplace-registration" prefetch={false} className="rounded-md border bg-background px-3 py-1.5 text-sm font-medium hover:bg-muted">
-              상품등록
-            </Link>
-          )}
-          <Link href="/analytics" className="rounded-md border bg-background px-3 py-2 text-sm font-medium hover:bg-muted">
-            매출분석으로
-          </Link>
-        </div>
+      <div>
+        <h1 className="text-xl font-bold">판매가 테이블</h1>
       </div>
 
       {activeSheet === '재고통합' && <p className="text-xs text-muted-foreground">

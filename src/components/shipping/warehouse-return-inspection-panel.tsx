@@ -1,12 +1,10 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import Link from 'next/link'
 import {
   AlertTriangle,
   Barcode,
   CheckCircle2,
-  ExternalLink,
   Image as ImageIcon,
   RefreshCw,
   Video,
@@ -650,13 +648,6 @@ export function WarehouseReturnInspectionBar() {
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             새로고침
           </button>
-          <Link
-            href="/shipping/office-recall"
-            className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100"
-          >
-            회수송장 스캔·폐기
-            <ExternalLink className="h-3 w-3" />
-          </Link>
         </div>
       </div>
 

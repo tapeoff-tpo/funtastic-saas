@@ -1,17 +1,14 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import Link from 'next/link'
 import {
   AlertTriangle,
   Barcode,
   Download,
-  ExternalLink,
   RefreshCw,
   RotateCcw,
   Search,
   ShieldAlert,
-  Truck,
 } from 'lucide-react'
 import {
   playErrorBuzzer,
@@ -366,39 +363,14 @@ export function OfficeRecallClient() {
 
   return (
     <div className="min-w-0 space-y-4 overflow-x-hidden pb-10">
-      {/* Top Header + Quick Navigation */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
-            회수송장 스캔·폐기
-          </h1>
-          <p className="text-xs text-slate-500">
-            물류에서 회수된 구 송장 바코드를 스캔하면 즉시 폐기 확정 + 4대 유형 자동 분류 + 오카 봇 연쇄 처리가 실행됩니다.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-          <Link
-            href="/shipping/scan"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-700 hover:bg-slate-50"
-          >
-            <Truck className="h-3.5 w-3.5" />
-            물류 출고 스캔
-          </Link>
-          <Link
-            href="/shipping/scan?tab=reprint_queue"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-emerald-800 hover:bg-emerald-100"
-          >
-            입고대기 재출력·하차분리 피킹
-            <ExternalLink className="h-3 w-3" />
-          </Link>
-          <Link
-            href="/cs"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-sky-800 hover:bg-sky-100"
-          >
-            상품검수/CS
-            <ExternalLink className="h-3 w-3" />
-          </Link>
-        </div>
+      {/* Top Header */}
+      <div>
+        <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
+          회수송장 스캔·폐기
+        </h1>
+        <p className="text-xs text-slate-500">
+          물류에서 회수된 구 송장 바코드를 스캔하면 즉시 폐기 확정 + 4대 유형 자동 분류 + 오카 봇 연쇄 처리가 실행됩니다.
+        </p>
       </div>
 
       {/* Prominent Urgent Alert Banner for Special / Problem Hold Cases */}
@@ -1098,13 +1070,6 @@ export function OfficeRecallClient() {
                             >
                               물류 검수
                             </button>
-                            <Link
-                              href="/orders/claims"
-                              className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-sky-700 hover:underline"
-                            >
-                              클레임 화면
-                              <ExternalLink className="h-2.5 w-2.5" />
-                            </Link>
                           </div>
                         </div>
                       )}

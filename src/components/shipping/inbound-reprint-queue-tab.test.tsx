@@ -245,7 +245,7 @@ describe('InboundReprintQueueTab & InboundPicklistQuickActions — Unloading Pic
     expect(await screen.findByTestId('pickle-share-preview')).toHaveTextContent('박스 #285')
   })
 
-  it('renders InboundPicklistQuickActions shortcut link and quick .xlsx button for /purchasing/import-documents', async () => {
+  it('renders InboundPicklistQuickActions quick .xlsx button without cross-menu links for /purchasing/import-documents', async () => {
     fetchMock.mockResolvedValueOnce(
       new Response(new Uint8Array([80, 75, 3, 4]), {
         status: 200,
@@ -259,9 +259,7 @@ describe('InboundReprintQueueTab & InboundPicklistQuickActions — Unloading Pic
 
     render(<InboundPicklistQuickActions targetDate="2026-12-31" />)
 
-    const link = screen.getByTestId('import-documents-picklist-link')
-    expect(link).toHaveAttribute('href', '/shipping/scan?tab=reprint_queue&date=2026-12-31')
-    expect(link).toHaveTextContent('하차 분리 피킹표 · 재출력 대기열')
+    expect(screen.queryByTestId('import-documents-picklist-link')).not.toBeInTheDocument()
 
     const downloadBtn = screen.getByTestId('import-documents-picklist-xlsx-btn')
     fireEvent.click(downloadBtn)

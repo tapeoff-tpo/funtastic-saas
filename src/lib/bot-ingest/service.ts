@@ -25,6 +25,8 @@ import {
 } from '@/lib/cs/inquiry-attachments'
 import { extractSafeSourceUrl } from '@/lib/cs/kakaobiz'
 import {
+  isBlankOrPlaceholderText,
+  isUsableUnmaskedText,
   normalizeBotIngestEntries,
   shouldUpgradeInquiryQuestion,
   type BotEntityType,
@@ -33,6 +35,8 @@ import {
   type NormalizedBotOrder,
   type RawIngestEntry,
 } from './normalize'
+
+export { isBlankOrPlaceholderText, isUsableUnmaskedText }
 
 export type BotIngestItemStatus =
   | 'inserted'
@@ -276,18 +280,6 @@ function hasMaskCharacter(value: string | null | undefined): boolean {
   return typeof value === 'string' && value.includes('*')
 }
 
-function isBlankOrPlaceholderText(value: string | null | undefined): boolean {
-  if (typeof value !== 'string') return true
-  const trimmed = value.trim()
-  return trimmed.length === 0 || trimmed === '-'
-}
-
-function isUsableUnmaskedText(value: string | null | undefined): value is string {
-  if (typeof value !== 'string') return false
-  const trimmed = value.trim()
-  return trimmed.length > 0 && trimmed !== '-' && !trimmed.includes('*')
-}
-
 function readExistingShippingAddress(
   value: ExistingOrderRecipientRow['shippingAddress'],
 ): { zipCode: string; address1: string; address2: string } {
@@ -343,7 +335,14 @@ function buildOrderUnmaskPatch(
     changedFields.push('buyerName')
   }
 
-  // Non-destructive phone unmasking: never overwrite an existing unmasked phone.
+  const existingAddr = readExistingShippingAddress(existing.shippingAddress)
+  const existingRecipientIsPlaceholder = isBlankOrPlaceholderText(existing.recipientName)
+  const existingAddr1IsPlaceholder = isBlankOrPlaceholderText(existingAddr.address1)
+
+  // Non-destructive phone unmasking: never overwrite an existing real phone on a normal order.
+  // Exception: when BOTH recipientName AND address1 were system placeholders (e.g. Kakao Gift
+  // pending acceptance "배송지미입력" + "카카오선물하기(배송지확인)"), replace temporary pre-acceptance
+  // phone values once the real recipient phone arrives.
   const existingPhone1Unmasked = isUsableUnmaskedText(existing.recipientPhone)
   const existingPhone2Unmasked = isUsableUnmaskedText(existing.recipientPhone2)
   const existingPhone1Masked = hasMaskCharacter(existing.recipientPhone)
@@ -356,15 +355,25 @@ function buildOrderUnmaskPatch(
       if (incomingPhone1) {
         updates.recipientPhone = incomingPhone1
         changedFields.push('recipientPhone')
-      } else if (existingPhone1Masked) {
+      } else if (existingPhone1Masked || (existing.recipientPhone && isBlankOrPlaceholderText(existing.recipientPhone))) {
         updates.recipientPhone = null
       }
       if (incomingPhone2) {
         updates.recipientPhone2 = incomingPhone2
         changedFields.push('recipientPhone2')
-      } else if (existingPhone2Masked) {
+      } else if (existingPhone2Masked || (existing.recipientPhone2 && isBlankOrPlaceholderText(existing.recipientPhone2))) {
         updates.recipientPhone2 = null
       }
+    }
+  } else if (existingRecipientIsPlaceholder && existingAddr1IsPlaceholder) {
+    if (incomingPhone2 && incomingPhone2 !== existing.recipientPhone2?.trim()) {
+      updates.recipientPhone2 = incomingPhone2
+      changedFields.push('recipientPhone2')
+    }
+    const effectivePhone2 = updates.recipientPhone2 ?? existing.recipientPhone2?.trim() ?? null
+    if (incomingPhone1 && incomingPhone1 !== existing.recipientPhone?.trim() && incomingPhone1 !== effectivePhone2) {
+      updates.recipientPhone = incomingPhone1
+      changedFields.push('recipientPhone')
     }
   } else {
     if (existingPhone1Masked && incomingPhone1 && incomingPhone1 !== existing.recipientPhone2?.trim()) {
@@ -377,26 +386,42 @@ function buildOrderUnmaskPatch(
     }
   }
 
-  // Non-destructive address unmasking: upgrade masked ('*') or blank sub-fields only,
+  // Non-destructive address unmasking: upgrade masked ('*') or blank/placeholder sub-fields only,
   // avoiding appending address2 onto an already-complete single-line unmasked address1.
-  const existingAddr = readExistingShippingAddress(existing.shippingAddress)
   const incomingZip = isUsableUnmaskedText(incoming.shippingAddress.zipCode) ? incoming.shippingAddress.zipCode.trim() : null
   const incomingAddr1 = isUsableUnmaskedText(incoming.shippingAddress.address1) ? incoming.shippingAddress.address1.trim() : null
   const incomingAddr2 = isUsableUnmaskedText(incoming.shippingAddress.address2) ? incoming.shippingAddress.address2.trim() : null
 
-  const existingAddr1NeedsUpgrade = hasMaskCharacter(existingAddr.address1) || isBlankOrPlaceholderText(existingAddr.address1)
-  const nextZip = (hasMaskCharacter(existingAddr.zipCode) || isBlankOrPlaceholderText(existingAddr.zipCode)) && incomingZip
+  const existingAddr1NeedsUpgrade = hasMaskCharacter(existingAddr.address1) || existingAddr1IsPlaceholder
+  const existingZipNeedsUpgrade =
+    hasMaskCharacter(existingAddr.zipCode)
+    || isBlankOrPlaceholderText(existingAddr.zipCode)
+    || (existingAddr1IsPlaceholder && Boolean(incomingAddr1))
+  const nextZip = existingZipNeedsUpgrade && incomingZip
     ? incomingZip
     : existingAddr.zipCode
   const nextAddr1 = existingAddr1NeedsUpgrade && incomingAddr1
     ? incomingAddr1
     : existingAddr.address1
-  const nextAddr2 = (
-    hasMaskCharacter(existingAddr.address2)
-    || (isBlankOrPlaceholderText(existingAddr.address2) && existingAddr1NeedsUpgrade)
-  ) && incomingAddr2
-    ? incomingAddr2
-    : existingAddr.address2
+  const existingAddr2IsPlaceholder = isBlankOrPlaceholderText(existingAddr.address2)
+  let nextAddr2 = existingAddr.address2
+  if (
+    (
+      hasMaskCharacter(existingAddr.address2)
+      || (existingAddr2IsPlaceholder && existingAddr1NeedsUpgrade)
+    )
+    && incomingAddr2
+  ) {
+    nextAddr2 = incomingAddr2
+  } else if (
+    existingAddr1IsPlaceholder
+    && Boolean(incomingAddr1)
+    && !incomingAddr2
+    && existingAddr2IsPlaceholder
+  ) {
+    // Remove leftover placeholder residue in address2 when upgrading placeholder address1 to a single-line real address
+    nextAddr2 = ''
+  }
 
   if (
     nextZip !== existingAddr.zipCode

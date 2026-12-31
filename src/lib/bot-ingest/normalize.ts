@@ -40,6 +40,31 @@ const PLACEHOLDER_TOKENS = new Set([
   '미상',
 ])
 
+const SYSTEM_PLACEHOLDER_TEXT_PATTERNS: readonly RegExp[] = [
+  /^배송지\s*미입력$/,
+  /^카카오(?:톡)?선물하기\s*\(배송지확인\)$/,
+  /^배송지\s*확인$/,
+  /^배송지\s*미확인$/,
+  /^배송지\s*입력\s*전$/,
+  /^선물하기\s*고객$/,
+  /^미입력$/,
+  /^(?:000|010)-?0000-?0000$/,
+  /^0{5,}$/,
+]
+
+export function isBlankOrPlaceholderText(value: string | null | undefined): boolean {
+  if (typeof value !== 'string') return true
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || trimmed === '-') return true
+  return SYSTEM_PLACEHOLDER_TEXT_PATTERNS.some((pattern) => pattern.test(trimmed))
+}
+
+export function isUsableUnmaskedText(value: string | null | undefined): value is string {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  return !isBlankOrPlaceholderText(trimmed) && !trimmed.includes('*')
+}
+
 const rawRecordSchema = z.record(z.string(), z.unknown())
 
 const requestObjectSchema = z.object({
@@ -1017,16 +1042,14 @@ function normalizeSingleOrder(
       ])
     : null
 
-  const isUnmaskedText = (value: string | null | undefined) =>
-    typeof value === 'string' && value.trim().length > 0 && value.trim() !== '-' && !value.includes('*')
   const hasUnmaskedRecipientUpdate = Boolean(
-    isUnmaskedText(explicitRecipientName)
-    || isUnmaskedText(explicitBuyerName)
-    || isUnmaskedText(recipientPhonePair.phone1)
-    || isUnmaskedText(recipientPhonePair.phone2)
-    || isUnmaskedText(shippingAddress.zipCode)
-    || isUnmaskedText(shippingAddress.address1)
-    || isUnmaskedText(shippingAddress.address2),
+    isUsableUnmaskedText(explicitRecipientName)
+    || isUsableUnmaskedText(explicitBuyerName)
+    || isUsableUnmaskedText(recipientPhonePair.phone1)
+    || isUsableUnmaskedText(recipientPhonePair.phone2)
+    || isUsableUnmaskedText(shippingAddress.zipCode)
+    || isUsableUnmaskedText(shippingAddress.address1)
+    || isUsableUnmaskedText(shippingAddress.address2),
   )
   const allowExistingOnlyPartialUpdate = hasUnmaskedRecipientUpdate || cancelSignal !== null
 

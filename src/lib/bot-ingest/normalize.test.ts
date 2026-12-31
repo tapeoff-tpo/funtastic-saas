@@ -4,6 +4,8 @@ import {
   normalizeBotMarketplaceId,
 } from './marketplaces'
 import {
+  isBlankOrPlaceholderText,
+  isUsableUnmaskedText,
   normalizeBotIngestEntries,
   parseBotIngestRequest,
   parseBotTimestamp,
@@ -257,5 +259,45 @@ describe('bot-ingest marketplace-specific ID derivation and normalization', () =
     const openItem = res.inquiries.find((q) => q.marketplaceInquiryId === 'OH-U1')
     expect(openItem?.externalCompleted).toBe(false)
     expect(openItem?.answeredAt).toBeNull()
+  })
+
+  it('classifies Kakao Gift and address-pending system placeholders as blank/unusable while keeping real values usable', () => {
+    const placeholders = [
+      '',
+      ' ',
+      '-',
+      null,
+      undefined,
+      '배송지미입력',
+      '배송지 미입력',
+      '카카오선물하기(배송지확인)',
+      '카카오톡선물하기(배송지확인)',
+      '카카오선물하기 (배송지확인)',
+      '배송지확인',
+      '배송지 확인',
+      '배송지미확인',
+      '배송지 미확인',
+      '배송지입력전',
+      '배송지 입력 전',
+      '선물하기고객',
+      '선물하기 고객',
+      '미입력',
+      '00000',
+      '000-0000-0000',
+      '010-0000-0000',
+    ]
+
+    for (const value of placeholders) {
+      expect(isBlankOrPlaceholderText(value)).toBe(true)
+      expect(isUsableUnmaskedText(value)).toBe(false)
+    }
+
+    expect(isUsableUnmaskedText('홍*동')).toBe(false)
+    expect(isUsableUnmaskedText('010-****-1234')).toBe(false)
+
+    for (const real of ['홍길동', '010-1234-5678', '06234', '서울시 강남구 테헤란로 123', '101동 202호']) {
+      expect(isBlankOrPlaceholderText(real)).toBe(false)
+      expect(isUsableUnmaskedText(real)).toBe(true)
+    }
   })
 })

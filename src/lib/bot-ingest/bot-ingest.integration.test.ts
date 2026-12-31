@@ -975,4 +975,206 @@ describe('bot order ingest masked-to-unmasked safe recipient enrichment', () => 
     const missingCheck = await pg.query(`SELECT count(*)::int AS n FROM orders WHERE marketplace_order_id = 'OH-NONEXISTENT-999'`)
     expect((missingCheck.rows[0] as { n: number }).n).toBe(0)
   })
+
+  it('upgrades Kakao Gift pending-acceptance placeholders (배송지미입력, 카카오선물하기(배송지확인), 선물하기고객, etc.) to real address/recipient/phone/zip without residue, and blocks reverse overwrite', async () => {
+    process.env.BOT_INGEST_API_TOKEN = 'bot-token-kakao-gift'
+    const headers = { authorization: 'Bearer bot-token-kakao-gift', 'x-bot-id': 'kakao-gift-bot' }
+
+    // 1. Seed exact production-like Kakao Gift 201 order:
+    //    buyer_name = '선물하기고객', recipient_name = '배송지미입력',
+    //    recipient_phone = NULL, recipient_phone2 = temporary pre-acceptance phone,
+    //    shipping_address = { zipCode: '42123', address1: '카카오선물하기(배송지확인)' }
+    const seedRes = await pg.query(
+      `INSERT INTO orders (
+        internal_no, user_id, marketplace_id, marketplace_order_id, status,
+        buyer_name, recipient_name, recipient_phone, recipient_phone2, shipping_address, ordered_at, total_amount
+      ) VALUES (
+        'KKG00001', $1, 'kakao-gift', '3569775862', 'new',
+        '선물하기고객', '배송지미입력', NULL, '010-1111-2222',
+        '{"zipCode":"42123","address1":"카카오선물하기(배송지확인)"}'::jsonb,
+        '2026-12-30T01:00:00Z', '25000'
+      ) RETURNING id`,
+      [WORKSPACE_USER_ID],
+    )
+    const kakaoOrderId = (seedRes.rows[0] as { id: string }).id
+
+    const realGiftPayload = {
+      marketplaceId: 'kakao-gift',
+      orders: [
+        {
+          marketplaceOrderId: '3569775862',
+          orderedAt: '2026-12-30T01:00:00Z',
+          buyerName: '김보냄',
+          recipientName: '이수령',
+          recipientPhone: '010-5555-6666',
+          shippingAddress: {
+            zipCode: '06234',
+            address1: '서울특별시 강남구 테헤란로 123',
+            address2: '101동 502호',
+          },
+          totalAmount: 25000,
+          items: [{ productName: '선물상품', quantity: 1, unitPrice: 25000 }],
+        },
+      ],
+    }
+
+    // dryRun must report would_update (NOT skipped_duplicate)
+    const dryRes = await botOrdersPost(
+      makeReq({ ...realGiftPayload, dryRun: true }, headers, 'http://localhost/api/bot/ingest/orders'),
+    )
+    expect(dryRes.status).toBe(200)
+    const dryBody = await dryRes.json()
+    expect(dryBody.summary).toMatchObject({ received: 1, wouldUpdate: 1, skippedDuplicate: 0, error: 0 })
+    expect(dryBody.results[0]).toMatchObject({
+      status: 'would_update',
+      recordId: kakaoOrderId,
+      reasonCode: 'WOULD_UNMASK_ORDER_RECIPIENT',
+    })
+
+    // Commit must update recipientName, buyerName, phone, zipCode, address1, and address2!
+    const commitRes = await botOrdersPost(
+      makeReq(realGiftPayload, headers, 'http://localhost/api/bot/ingest/orders'),
+    )
+    expect(commitRes.status).toBe(200)
+    const commitBody = await commitRes.json()
+    expect(commitBody.summary).toMatchObject({ received: 1, updated: 1, skippedDuplicate: 0, error: 0 })
+    expect(commitBody.results[0]).toMatchObject({
+      status: 'updated',
+      recordId: kakaoOrderId,
+      reasonCode: 'UPDATED_ORDER_RECIPIENT',
+    })
+
+    const updatedRow = await pg.query(
+      `SELECT buyer_name, recipient_name, recipient_phone, recipient_phone2, shipping_address
+       FROM orders WHERE id = $1`,
+      [kakaoOrderId],
+    )
+    expect(updatedRow.rows[0]).toEqual({
+      buyer_name: '김보냄',
+      recipient_name: '이수령',
+      recipient_phone: null,
+      recipient_phone2: '010-5555-6666',
+      shipping_address: {
+        zipCode: '06234',
+        address1: '서울특별시 강남구 테헤란로 123',
+        address2: '101동 502호',
+      },
+    })
+
+    // 2. Reverse overwrite protection: re-sending placeholders onto real order MUST be skipped_duplicate and preserve real data!
+    const reverseRes = await botOrdersPost(
+      makeReq(
+        {
+          marketplaceId: 'kakao-gift',
+          orders: [
+            {
+              marketplaceOrderId: '3569775862',
+              orderedAt: '2026-12-30T01:00:00Z',
+              buyerName: '선물하기고객',
+              recipientName: '배송지미입력',
+              recipientPhone: '010-0000-0000',
+              shippingAddress: {
+                zipCode: '00000',
+                address1: '카카오선물하기(배송지확인)',
+                address2: '배송지확인',
+              },
+              items: [{ productName: '선물상품', quantity: 1, unitPrice: 25000 }],
+            },
+          ],
+        },
+        headers,
+        'http://localhost/api/bot/ingest/orders',
+      ),
+    )
+    expect(reverseRes.status).toBe(200)
+    const reverseBody = await reverseRes.json()
+    expect(reverseBody.summary).toMatchObject({ received: 1, updated: 0, skippedDuplicate: 1, error: 0 })
+
+    const preservedRow = await pg.query(
+      `SELECT buyer_name, recipient_name, recipient_phone, recipient_phone2, shipping_address
+       FROM orders WHERE id = $1`,
+      [kakaoOrderId],
+    )
+    expect(preservedRow.rows[0]).toEqual({
+      buyer_name: '김보냄',
+      recipient_name: '이수령',
+      recipient_phone: null,
+      recipient_phone2: '010-5555-6666',
+      shipping_address: {
+        zipCode: '06234',
+        address1: '서울특별시 강남구 테헤란로 123',
+        address2: '101동 502호',
+      },
+    })
+
+    // 3. Other 5 placeholder variants + placeholder address2 residue cleanup when incoming real address has NO address2
+    await pg.query(
+      `INSERT INTO orders (
+        internal_no, user_id, marketplace_id, marketplace_order_id, status,
+        buyer_name, recipient_name, recipient_phone2, shipping_address, ordered_at, total_amount
+      ) VALUES
+        ('KKG00002', $1, 'kakao-gift', 'KG-PH-2', 'new', '선물하기 고객', '배송지 미입력', '010-0000-0000', '{"zipCode":"00000","address1":"카카오톡선물하기(배송지확인)","address2":"배송지미입력"}'::jsonb, '2026-12-30T02:00:00Z', '10000'),
+        ('KKG00003', $1, 'kakao-gift', 'KG-PH-3', 'new', '선물하기고객', '배송지확인', NULL, '{"zipCode":"","address1":"배송지미확인"}'::jsonb, '2026-12-30T03:00:00Z', '10000'),
+        ('KKG00004', $1, 'kakao-gift', 'KG-PH-4', 'new', '선물하기고객', '배송지 입력 전', NULL, '{"zipCode":"42000","address1":"배송지입력전"}'::jsonb, '2026-12-30T04:00:00Z', '10000')`,
+      [WORKSPACE_USER_ID],
+    )
+
+    const variantsRes = await botOrdersPost(
+      makeReq(
+        {
+          marketplaceId: 'kakao-gift',
+          orders: [
+            {
+              marketplaceOrderId: 'KG-PH-2',
+              recipientName: '박실명',
+              recipientPhone: '010-8888-9999',
+              shippingAddress: { zipCode: '13529', address1: '경기도 성남시 분당구 판교역로 166 1층' },
+            },
+            {
+              marketplaceOrderId: 'KG-PH-3',
+              recipientName: '최실명',
+              shippingAddress: { zipCode: '04524', address1: '서울시 중구 세종대로 110', address2: '2층' },
+            },
+            {
+              marketplaceOrderId: 'KG-PH-4',
+              recipientName: '정실명',
+              shippingAddress: { zipCode: '48058', address1: '부산시 해운대구 센텀중앙로 78' },
+            },
+          ],
+        },
+        headers,
+        'http://localhost/api/bot/ingest/orders',
+      ),
+    )
+    expect(variantsRes.status).toBe(200)
+    const variantsBody = await variantsRes.json()
+    expect(variantsBody.summary).toMatchObject({ received: 3, updated: 3, skippedDuplicate: 0, error: 0 })
+
+    const variantRows = await pg.query(
+      `SELECT marketplace_order_id, recipient_name, recipient_phone2, shipping_address
+       FROM orders WHERE marketplace_order_id IN ('KG-PH-2', 'KG-PH-3', 'KG-PH-4')
+       ORDER BY marketplace_order_id`,
+    )
+    expect(variantRows.rows).toEqual([
+      {
+        marketplace_order_id: 'KG-PH-2',
+        recipient_name: '박실명',
+        recipient_phone2: '010-8888-9999',
+        // Placeholder address2 ("배송지미입력") MUST be cleanly removed when incoming real address has no address2!
+        shipping_address: { zipCode: '13529', address1: '경기도 성남시 분당구 판교역로 166 1층' },
+      },
+      {
+        marketplace_order_id: 'KG-PH-3',
+        recipient_name: '최실명',
+        recipient_phone2: null,
+        shipping_address: { zipCode: '04524', address1: '서울시 중구 세종대로 110', address2: '2층' },
+      },
+      {
+        marketplace_order_id: 'KG-PH-4',
+        recipient_name: '정실명',
+        recipient_phone2: null,
+        shipping_address: { zipCode: '48058', address1: '부산시 해운대구 센텀중앙로 78' },
+      },
+    ])
+  })
 })

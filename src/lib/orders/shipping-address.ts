@@ -36,7 +36,12 @@ function extractZipFromLabeledText(value: string): { zipCode: string; rest: stri
   return null
 }
 
+const ADDRESS_PLACEHOLDER_PATTERN = /^\s*배송지\s*(?:미입력|확인|미확인|입력\s*전)\s*$/
+
 function stripAddressLabel(value: string): string {
+  if (ADDRESS_PLACEHOLDER_PATTERN.test(value)) {
+    return value.trim()
+  }
   const addressLabelPattern = String.raw`(?:\uc8fc\uc18c|\ubc30\uc1a1\uc9c0|\ubc30\uc1a1\uc8fc\uc18c|address)`
   return value.replace(new RegExp(String.raw`^\s*${addressLabelPattern}\s*[:：]?\s*`, 'i'), '').trim()
 }

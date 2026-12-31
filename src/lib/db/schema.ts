@@ -3535,3 +3535,99 @@ export const marketingCalendarEvents = pgTable(
     ),
   ],
 )
+
+// ─── Settlement Calendar Platform Rules & Entries (0088) ────────
+
+export const settlementPlatformRules = pgTable(
+  'settlement_platform_rules',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id').notNull(),
+    externalKey: text('external_key'),
+    platformCode: text('platform_code').notNull(),
+    platformName: text('platform_name').notNull(),
+    aliases: jsonb('aliases').$type<string[]>().notNull().default([]),
+    adminUrl: text('admin_url'),
+    payoutBasis: text('payout_basis'),
+    businessRegNo: text('business_reg_no'),
+    requiresApplication: boolean('requires_application').notNull().default(false),
+    applicationNote: text('application_note'),
+    invoiceMethod: text('invoice_method').notNull().default('자동발행'),
+    requiresManualInvoice: boolean('requires_manual_invoice').notNull().default(false),
+    payoutScheduleType: text('payout_schedule_type').notNull().default('monthly_fixed'),
+    payoutDay: integer('payout_day'),
+    payoutDelayDays: integer('payout_delay_days').notNull().default(14),
+    commissionRate: numeric('commission_rate', { precision: 7, scale: 4 }),
+    channelGroup: text('channel_group'),
+    sortOrder: integer('sort_order').notNull().default(100),
+    isActive: boolean('is_active').notNull().default(true),
+    source: text('source').notNull().default('daou_master'),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('settlement_platform_rules_user_external_key_uniq').on(
+      table.userId,
+      table.externalKey,
+    ),
+    uniqueIndex('settlement_platform_rules_user_platform_code_uniq').on(
+      table.userId,
+      table.platformCode,
+    ),
+    index('settlement_platform_rules_user_sort_idx').on(
+      table.userId,
+      table.sortOrder,
+      table.platformName,
+    ),
+  ],
+)
+
+export const settlementCalendarEntries = pgTable(
+  'settlement_calendar_entries',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id').notNull(),
+    externalKey: text('external_key'),
+    platformCode: text('platform_code').notNull(),
+    platformName: text('platform_name').notNull(),
+    rawLabel: text('raw_label'),
+    sourceMonth: text('source_month'),
+    payoutDate: date('payout_date').notNull(),
+    recordType: text('record_type').notNull().default('actual'),
+    expectedAmount: numeric('expected_amount', { precision: 14, scale: 2 }).notNull().default('0'),
+    actualAmount: numeric('actual_amount', { precision: 14, scale: 2 }),
+    requiresApplication: boolean('requires_application').notNull().default(false),
+    applicationStatus: text('application_status').notNull().default('not_required'),
+    invoiceMethod: text('invoice_method').notNull().default('자동발행'),
+    invoiceStatus: text('invoice_status').notNull().default('pending'),
+    depositStatus: text('deposit_status').notNull().default('pending'),
+    depositConfirmedAt: timestamp('deposit_confirmed_at', { withTimezone: true }),
+    invoiceIssuedAt: timestamp('invoice_issued_at', { withTimezone: true }),
+    adminUrl: text('admin_url'),
+    source: text('source').notNull().default('manual'),
+    memo: text('memo'),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+    createdBy: text('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('settlement_calendar_entries_user_external_key_uniq').on(
+      table.userId,
+      table.externalKey,
+    ),
+    index('settlement_calendar_entries_user_payout_date_idx').on(table.userId, table.payoutDate),
+    index('settlement_calendar_entries_user_platform_date_idx').on(
+      table.userId,
+      table.platformCode,
+      table.payoutDate,
+    ),
+    index('settlement_calendar_entries_user_type_deposit_idx').on(
+      table.userId,
+      table.recordType,
+      table.depositStatus,
+    ),
+    index('settlement_calendar_entries_user_source_month_idx').on(table.userId, table.sourceMonth),
+  ],
+)

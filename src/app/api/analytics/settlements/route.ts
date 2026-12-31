@@ -1,26 +1,34 @@
-import { NextRequest, NextResponse } from 'next/server'
-import { z } from 'zod'
-import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { saveSettlementConfirmation, saveSettlementRule } from '@/lib/analytics/settlement-calendar'
-import { createClient } from '@/lib/auth/server'
+/**
+ * GET / POST / PATCH / DELETE /api/analytics/settlements
+ *
+ * 정산 캘린더 웹 UI 전용 API.
+ * 기존 `{ type: 'confirmation' | 'rule' }` 레거시 요청과 100% 호환되면서
+ * 신규 플랫폼 마스터 규칙·실정산·예상정산 CRUD 및 전월 매출보고 기반 예상정산 생성을 지원합니다.
+ */
 
-const confirmationSchema = z.object({
-  type: z.literal('confirmation'), marketplaceId: z.string().min(1).max(50), date: z.string().date(),
-  actualAmount: z.number().min(0), memo: z.string().max(1000).nullable().optional(),
-})
-const ruleSchema = z.object({
-  type: z.literal('rule'), marketplaceId: z.string().min(1).max(50), payoutDelayDays: z.number().int().min(0).max(180),
-  commissionRate: z.number().min(0).max(100).nullable(),
-})
+import type { NextRequest } from 'next/server'
+import {
+  handleSettlementCalendarDelete,
+  handleSettlementCalendarGet,
+  handleSettlementCalendarPatch,
+  handleSettlementCalendarPost,
+} from '@/lib/analytics/settlement-calendar-route-handler'
 
-export async function POST(request: NextRequest) {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return NextResponse.json({ error: '로그인이 필요합니다.' }, { status: 401 })
-  const parsed = z.union([confirmationSchema, ruleSchema]).safeParse(await request.json().catch(() => null))
-  if (!parsed.success) return NextResponse.json({ error: '정산 입력값을 확인해주세요.' }, { status: 400 })
-  const userId = await getWorkspaceUserId(user.id)
-  if (parsed.data.type === 'confirmation') await saveSettlementConfirmation(userId, parsed.data)
-  else await saveSettlementRule(userId, parsed.data)
-  return NextResponse.json({ ok: true })
+export const dynamic = 'force-dynamic'
+export const revalidate = 0
+
+export async function GET(req: NextRequest) {
+  return handleSettlementCalendarGet(req, { allowBotToken: false })
+}
+
+export async function POST(req: NextRequest) {
+  return handleSettlementCalendarPost(req, { allowBotToken: false, allowLegacyPayload: true })
+}
+
+export async function PATCH(req: NextRequest) {
+  return handleSettlementCalendarPatch(req, { allowBotToken: false })
+}
+
+export async function DELETE(req: NextRequest) {
+  return handleSettlementCalendarDelete(req, { allowBotToken: false })
 }

@@ -244,6 +244,49 @@ describe('request menu authorization', () => {
     const allowedSessionRes = await proxy(request(path, 'GET'))
     expect(allowedSessionRes.headers.get('x-middleware-next')).toBe('1')
   })
+  it('exempts /api/bot/analytics/settlement-calendar from login redirect for bot-token and unauthenticated callers while enforcing /analytics/settlements permissions for session cookies', async () => {
+    const path = '/api/bot/analytics/settlement-calendar'
+    for (const method of ['GET', 'POST', 'PATCH', 'DELETE']) {
+      const noCookieRes = await proxy(new NextRequest(`https://app.example${path}`, { method }))
+      expect(noCookieRes.headers.get('x-middleware-next')).toBe('1')
+      expect(noCookieRes.headers.get('location')).toBeNull()
+
+      const bearerRes = await proxy(
+        new NextRequest(`https://app.example${path}`, {
+          method,
+          headers: { authorization: 'Bearer bot-secret' },
+        }),
+      )
+      expect(bearerRes.headers.get('x-middleware-next')).toBe('1')
+      expect(bearerRes.headers.get('location')).toBeNull()
+
+      const xBotTokenRes = await proxy(
+        new NextRequest(`https://app.example${path}`, {
+          method,
+          headers: { 'x-bot-token': 'bot-secret' },
+        }),
+      )
+      expect(xBotTokenRes.headers.get('x-middleware-next')).toBe('1')
+      expect(xBotTokenRes.headers.get('location')).toBeNull()
+    }
+    expect(mocks.user).not.toHaveBeenCalled()
+
+    mocks.access.mockResolvedValueOnce({ superAdmin: false, allowedMenus: ['/orders'] })
+    const forbiddenSessionRes = await proxy(request(path, 'GET'))
+    expect(forbiddenSessionRes.status).toBe(403)
+
+    mocks.access.mockResolvedValueOnce({ superAdmin: false, allowedMenus: ['/analytics/settlements'] })
+    const allowedSessionRes = await proxy(request(path, 'POST'))
+    expect(allowedSessionRes.headers.get('x-middleware-next')).toBe('1')
+
+    mocks.access.mockResolvedValueOnce({
+      superAdmin: false,
+      allowedMenus: ['/analytics/settlements'],
+      readOnlyMenus: ['/analytics/settlements'],
+    })
+    const readOnlyWriteRes = await proxy(request(path, 'PATCH'))
+    expect(readOnlyWriteRes.status).toBe(403)
+  })
   it('exempts /api/bot/quarantine/sync from login redirect for bot-token and unauthenticated callers while enforcing quarantine menu permissions for session cookies', async () => {
     const path = '/api/bot/quarantine/sync'
     const noCookieRes = await proxy(new NextRequest(`https://app.example${path}`, { method: 'GET' }))

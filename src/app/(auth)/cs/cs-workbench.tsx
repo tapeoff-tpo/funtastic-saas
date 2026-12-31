@@ -39,7 +39,10 @@ import {
 import { InquiryDraft, type InquiryDetailData } from '@/components/cs/inquiry-draft'
 import { InquiryAttachmentGallery } from '@/components/cs/inquiry-attachment-gallery'
 import { InquiryMarketplaceSummary } from '@/components/cs/inquiry-marketplace-summary'
-import { extractInquiryImages } from '@/lib/cs/inquiry-attachments'
+import {
+  extractInquiryAttachments,
+  type InquiryMediaAttachment,
+} from '@/lib/cs/inquiry-attachments'
 import {
   formatInquirySourceDomain,
   resolveInquirySourceUrl,
@@ -97,6 +100,11 @@ export interface SerializableCsTicket {
   optionName?: string | null
   processingMemo?: string | null
   images?: string[]
+  attachments?: InquiryMediaAttachment[]
+  hasMedia?: boolean
+  hasVideo?: boolean
+  lastMediaReceivedAt?: string | null
+  mediaShareRequestedAt?: string | null
   inspection?: ClaimInspectionRecord | null
 }
 
@@ -112,6 +120,7 @@ interface CsWorkbenchProps {
   title?: string
   showBarcodeLookup?: boolean
   showInspectionTools?: boolean
+  initialSelectedId?: string | null
   initialInquiryDraft?: { inquiryId: string; data: InquiryDetailData } | null
   inquirySummary?: InquiryMarketplaceSummaryData
   replyStatus?: InquiryReplyStatusFilterValue
@@ -121,6 +130,7 @@ interface CsWorkbenchProps {
     marketplace: string
     status: string
     search: string
+    hasMedia?: boolean
     sort?: string
   }
 }
@@ -273,13 +283,16 @@ export function CsWorkbench({
   title = '상품검수 / CS 작업함',
   showBarcodeLookup = true,
   showInspectionTools = true,
+  initialSelectedId = null,
   initialInquiryDraft = null,
   inquirySummary,
   replyStatus = 'active',
   filters,
 }: CsWorkbenchProps) {
   const router = useRouter()
-  const [selectedId, setSelectedId] = useState<string | null>(tickets[0]?.id ?? null)
+  const [selectedId, setSelectedId] = useState<string | null>(
+    initialSelectedId ?? tickets[0]?.id ?? null,
+  )
   const [selectedSource, setSelectedSource] = useState<CsTicketSource | null>(
     tickets[0]?.source ?? null,
   )
@@ -312,12 +325,32 @@ export function CsWorkbench({
     fallback: CsOrderDetailFallback | null
   } | null>(null)
   const [loadedInquiryMeta, setLoadedInquiryMeta] = useState<
-    Record<string, { question?: string; images?: string[]; sourceUrl?: string | null }>
+    Record<
+      string,
+      {
+        question?: string
+        images?: string[]
+        attachments?: InquiryMediaAttachment[]
+        sourceUrl?: string | null
+        lastMediaReceivedAt?: string | null
+        mediaShareRequestedAt?: string | null
+        followUpMessages?: Array<{ text: string; receivedAt: string; mediaUrls?: string[] }>
+      }
+    >
   >({})
   const inquiryRowRefs = useRef(new Map<string, HTMLElement>())
 
   const handleInquiryMetaLoaded = useCallback(
-    (meta: { id: string; question?: string; images?: string[]; sourceUrl?: string | null }) => {
+    (meta: {
+      id: string
+      question?: string
+      images?: string[]
+      attachments?: InquiryMediaAttachment[]
+      sourceUrl?: string | null
+      lastMediaReceivedAt?: string | null
+      mediaShareRequestedAt?: string | null
+      followUpMessages?: Array<{ text: string; receivedAt: string; mediaUrls?: string[] }>
+    }) => {
       setLoadedInquiryMeta((current) => {
         const prev = current[meta.id]
         const prevImages = prev?.images ?? []
@@ -325,11 +358,19 @@ export function CsWorkbench({
         const sameImages =
           prevImages.length === nextImages.length
           && prevImages.every((url, idx) => url === nextImages[idx])
+        const prevAtts = prev?.attachments ?? []
+        const nextAtts = meta.attachments ?? []
+        const sameAtts =
+          prevAtts.length === nextAtts.length
+          && prevAtts.every((att, idx) => att.url === nextAtts[idx]?.url && att.type === nextAtts[idx]?.type)
         if (
           prev
           && prev.question === meta.question
           && prev.sourceUrl === meta.sourceUrl
+          && prev.lastMediaReceivedAt === meta.lastMediaReceivedAt
+          && prev.mediaShareRequestedAt === meta.mediaShareRequestedAt
           && sameImages
+          && sameAtts
         ) {
           return current
         }
@@ -338,7 +379,11 @@ export function CsWorkbench({
           [meta.id]: {
             question: meta.question,
             images: meta.images,
+            attachments: meta.attachments,
             sourceUrl: meta.sourceUrl,
+            lastMediaReceivedAt: meta.lastMediaReceivedAt,
+            mediaShareRequestedAt: meta.mediaShareRequestedAt,
+            followUpMessages: meta.followUpMessages,
           },
         }
       })
@@ -483,14 +528,33 @@ export function CsWorkbench({
           ? activeInquiryMeta.question
           : activeSelected.description)
       : null
-  const activeInquiryImages = useMemo(() => {
+  const activeInquiryAttachments = useMemo(() => {
     if (!activeSelected || activeSelected.source !== 'inquiry') return []
-    const combinedRawImages = [
-      ...(activeSelected.images ?? []),
-      ...(activeInquiryMeta?.images ?? []),
-    ]
-    return extractInquiryImages({ images: combinedRawImages }, activeInquiryQuestion)
-  }, [activeInquiryMeta?.images, activeInquiryQuestion, activeSelected])
+    return extractInquiryAttachments(
+      {
+        attachments: [
+          ...(activeSelected.attachments ?? []),
+          ...(activeInquiryMeta?.attachments ?? []),
+        ],
+        images: [
+          ...(activeSelected.images ?? []),
+          ...(activeInquiryMeta?.images ?? []),
+        ],
+      },
+      activeInquiryQuestion,
+    )
+  }, [activeInquiryMeta?.attachments, activeInquiryMeta?.images, activeInquiryQuestion, activeSelected])
+  const activeInquiryImages = useMemo(
+    () => activeInquiryAttachments.map((item) => item.url),
+    [activeInquiryAttachments],
+  )
+  const activeInquiryHasMedia = activeInquiryAttachments.length > 0
+  const activeInquiryHasVideo = activeInquiryAttachments.some((item) => item.type === 'video')
+  const activeInquiryLastMediaAt =
+    activeInquiryMeta?.lastMediaReceivedAt ?? activeSelected?.lastMediaReceivedAt ?? null
+  const activeInquiryMediaSharedAt =
+    activeInquiryMeta?.mediaShareRequestedAt ?? activeSelected?.mediaShareRequestedAt ?? null
+  const activeInquiryFollowUps = activeInquiryMeta?.followUpMessages ?? []
   const activeInquirySourceUrl = useMemo(() => {
     if (!activeSelected || activeSelected.source !== 'inquiry') return null
     const explicit = isSafeInquirySourceUrl(activeInquiryMeta?.sourceUrl)
@@ -562,6 +626,9 @@ export function CsWorkbench({
     if (filters.search) {
       entries.push(['search', filters.search])
     }
+    if (isInquiryMode && filters.hasMedia) {
+      entries.push(['hasMedia', 'true'])
+    }
     if (isInquiryMode && filters.sort && filters.sort !== 'open_first') {
       entries.push(['sort', filters.sort])
     }
@@ -605,6 +672,7 @@ export function CsWorkbench({
     filters.marketplace
       || (replyStatus && replyStatus !== 'active')
       || filters.search.trim()
+      || filters.hasMedia
       || (filters.workstream && filters.workstream !== 'all')
       || page > 1,
   )
@@ -823,12 +891,28 @@ export function CsWorkbench({
             />
           </div>
           {isInquiryMode && <input type="hidden" name="page" value="1" />}
+          {isInquiryMode && filters.hasMedia && <input type="hidden" name="hasMedia" value="true" />}
           {isInquiryMode && pageSize !== DEFAULT_INQUIRY_PAGE_SIZE && (
             <input type="hidden" name="pageSize" value={String(pageSize)} />
           )}
           <Button type="submit" size="sm" className={isInquiryMode ? 'h-7 px-3 text-xs' : undefined}>
             검색
           </Button>
+          {isInquiryMode && (
+            <Link
+              href={filterHref('hasMedia', filters.hasMedia ? '' : 'true')}
+              onClick={confirmNavigationIfDirty}
+              data-testid="inquiry-has-media-filter"
+              aria-pressed={Boolean(filters.hasMedia)}
+              className={`inline-flex h-7 items-center gap-1 rounded border px-2.5 text-xs font-medium transition ${
+                filters.hasMedia
+                  ? 'border-indigo-700 bg-indigo-600 text-white'
+                  : 'border-indigo-200 bg-indigo-50/70 text-indigo-800 hover:bg-indigo-100'
+              }`}
+            >
+              <span>📸 사진/영상 첨부만</span>
+            </Link>
+          )}
         </form>
 
         {!isInquiryMode && (
@@ -1049,7 +1133,10 @@ export function CsWorkbench({
                 const rowKey = `${ticket.source}-${ticket.id}`
                 const isSelected =
                   activeSelected?.id === ticket.id && activeSelected.source === ticket.source
-                const rowPhotoCount = ticket.images?.length ?? 0
+                const rowPhotoCount = ticket.attachments?.length ?? ticket.images?.length ?? 0
+                const rowHasVideo = Boolean(
+                  ticket.hasVideo || ticket.attachments?.some((item) => item.type === 'video'),
+                )
                 return (
                   <div
                     key={rowKey}
@@ -1102,6 +1189,16 @@ export function CsWorkbench({
                         {ticket.channelName && (
                           <span className="inline-flex max-w-[140px] truncate rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-900 ring-1 ring-amber-200">
                             [{ticket.channelName}]
+                          </span>
+                        )}
+                        {rowPhotoCount > 0 && (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-indigo-700 ring-1 ring-indigo-200">
+                            📸 사진/영상 증빙 도착
+                          </span>
+                        )}
+                        {rowHasVideo && (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-purple-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-purple-800 ring-1 ring-purple-200">
+                            🎥 영상 포함
                           </span>
                         )}
                       </div>
@@ -1395,6 +1492,22 @@ export function CsWorkbench({
                       {activeSelected.needsHumanReview && (
                         <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-900 ring-1 ring-amber-400">
                           확인 필요
+                        </span>
+                      )}
+                      {activeSelected.source === 'inquiry' && activeInquiryHasMedia && (
+                        <span
+                          data-testid="inquiry-detail-media-badge"
+                          className="shrink-0 rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-800 ring-1 ring-indigo-200"
+                        >
+                          📸 사진/영상 증빙 도착
+                        </span>
+                      )}
+                      {activeSelected.source === 'inquiry' && activeInquiryHasVideo && (
+                        <span
+                          data-testid="inquiry-detail-video-badge"
+                          className="shrink-0 rounded-full bg-purple-50 px-2 py-0.5 text-xs font-semibold text-purple-800 ring-1 ring-purple-200"
+                        >
+                          🎥 영상 포함
                         </span>
                       )}
                     </div>
@@ -1754,9 +1867,27 @@ export function CsWorkbench({
                     >
                       {activeInquiryQuestion || '-'}
                     </div>
+                    {activeInquiryFollowUps.length > 0 && (
+                      <div className="space-y-1.5 rounded border border-indigo-100 bg-white p-2.5 text-xs">
+                        <div className="font-semibold text-indigo-800">
+                          후속 고객 메시지 ({activeInquiryFollowUps.length}건)
+                        </div>
+                        {activeInquiryFollowUps.map((msg, idx) => (
+                          <div key={`followup-${idx}`} className="border-t border-gray-100 pt-1.5 first:border-t-0 first:pt-0">
+                            <div className="text-[11px] text-gray-400">
+                              {formatDateTime(msg.receivedAt)}
+                            </div>
+                            <p className="whitespace-pre-wrap break-words text-gray-800">{msg.text}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     <InquiryAttachmentGallery
                       inquiryId={activeSelected.id}
                       images={activeInquiryImages}
+                      attachments={activeInquiryAttachments}
+                      lastMediaReceivedAt={activeInquiryLastMediaAt}
+                      mediaShareRequestedAt={activeInquiryMediaSharedAt}
                     />
                   </section>
                 )}

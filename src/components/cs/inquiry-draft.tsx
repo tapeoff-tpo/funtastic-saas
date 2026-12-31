@@ -12,6 +12,7 @@ import {
 } from '@/lib/cs/inquiry-reply'
 import { isKakaoBizMarketplace, isSafeInquirySourceUrl } from '@/lib/cs/kakaobiz'
 import type { LatestInquiryEvidence } from '@/lib/cs/inquiry-evidence'
+import type { InquiryMediaAttachment } from '@/lib/cs/inquiry-attachments'
 
 type LegacyDraft = {
   text: string
@@ -79,6 +80,12 @@ export type InquiryDetailData = {
     channelName?: string | null
     sourceUrl?: string | null
     images?: string[]
+    attachments?: InquiryMediaAttachment[]
+    hasMedia?: boolean
+    hasVideo?: boolean
+    lastMediaReceivedAt?: string | null
+    mediaShareRequestedAt?: string | null
+    followUpMessages?: Array<{ text: string; receivedAt: string; mediaUrls?: string[] }>
   }
   reply?: ReplySnapshot
   events?: ReplyEvent[]
@@ -248,7 +255,16 @@ export function InquiryDraft({
   initialInquiryId?: string
   onDirtyChange: (dirty: boolean) => void
   onStateSynced?: (nextState: InquiryReplyState, nextLabel: string) => void
-  onInquiryMetaLoaded?: (meta: { id: string; question?: string; images?: string[]; sourceUrl?: string | null }) => void
+  onInquiryMetaLoaded?: (meta: {
+    id: string
+    question?: string
+    images?: string[]
+    attachments?: InquiryMediaAttachment[]
+    sourceUrl?: string | null
+    lastMediaReceivedAt?: string | null
+    mediaShareRequestedAt?: string | null
+    followUpMessages?: Array<{ text: string; receivedAt: string; mediaUrls?: string[] }>
+  }) => void
 }) {
   const bootstrap =
     initialInquiryId === id && initialData?.reply && typeof initialData.canEdit === 'boolean'
@@ -276,7 +292,11 @@ export function InquiryDraft({
           id,
           question: bootstrap.inquiry.question,
           images: bootstrap.inquiry.images,
+          attachments: bootstrap.inquiry.attachments,
           sourceUrl: bootstrap.inquiry.sourceUrl,
+          lastMediaReceivedAt: bootstrap.inquiry.lastMediaReceivedAt,
+          mediaShareRequestedAt: bootstrap.inquiry.mediaShareRequestedAt,
+          followUpMessages: bootstrap.inquiry.followUpMessages,
         })
       }
       return () => controller.abort()
@@ -294,7 +314,11 @@ export function InquiryDraft({
             id,
             question: value.inquiry.question,
             images: value.inquiry.images,
+            attachments: value.inquiry.attachments,
             sourceUrl: value.inquiry.sourceUrl,
+            lastMediaReceivedAt: value.inquiry.lastMediaReceivedAt,
+            mediaShareRequestedAt: value.inquiry.mediaShareRequestedAt,
+            followUpMessages: value.inquiry.followUpMessages,
           })
         }
         const reply = deriveFallbackReply(value)
@@ -476,6 +500,11 @@ export function InquiryDraft({
           id,
           question: fresh.inquiry.question,
           images: fresh.inquiry.images,
+          attachments: fresh.inquiry.attachments,
+          sourceUrl: fresh.inquiry.sourceUrl,
+          lastMediaReceivedAt: fresh.inquiry.lastMediaReceivedAt,
+          mediaShareRequestedAt: fresh.inquiry.mediaShareRequestedAt,
+          followUpMessages: fresh.inquiry.followUpMessages,
         })
       }
 

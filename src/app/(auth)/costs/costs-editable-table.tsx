@@ -13,6 +13,11 @@ import {
 } from '@/lib/purchasing/purchase-delay'
 
 import type { ShipmentCostHistoryRow } from '@/lib/purchasing/shipment-cost-store'
+import {
+  COST_IMPORT_CONFIRM_STATUS_LABELS,
+  COST_IMPORT_LOADING_TYPE_LABELS,
+  type CostImportSkuTimelineEntry,
+} from '@/lib/costs/cost-import-types'
 
 export type CostEditableRow = {
   hasCustomsDutyHistory?: boolean
@@ -22,6 +27,7 @@ export type CostEditableRow = {
   purchasingStatus?: string | null
   purchasingStatusNote?: string | null
   shipmentCostHistory?: ShipmentCostHistoryRow[]
+  costImportHistory?: CostImportSkuTimelineEntry[]
   updatedAt: string
 }
 
@@ -617,22 +623,58 @@ function formatUpdatedAt(value: string) {
 
 function ShipmentCostHistory({ row }: { row: CostEditableRow }) {
   const history = row.shipmentCostHistory ?? []
+  const importHistory = row.costImportHistory ?? []
   const works = Number((row.data['works 신규 원가'] || row.data['works 기존 원가'] || '').replaceAll(',', ''))
   const latest = history[0]
   const delta = works > 0 && latest ? (latest.unitCost - works) / works : null
   const format = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 2 })
-  return <details className="space-y-2 rounded-md border p-3 text-sm" open={Boolean(latest)}>
-    <summary className="cursor-pointer font-semibold">회차별 원가</summary>
+  return <details className="space-y-2 rounded-md border p-3 text-sm" open={Boolean(latest || importHistory.length > 0)}>
+    <summary className="cursor-pointer font-semibold">회차별 원가{importHistory.length > 0 ? ` (수입원가 ${importHistory.length}건)` : ''}</summary>
     <p>웍스 기준 원가 {works > 0 ? `${format.format(works)}원` : '미입력'}</p>
     {latest && delta === null && <p className="text-amber-700">웍스 원가를 입력할지 검토해주세요.</p>}
     {delta !== null && Math.abs(delta) >= 0.05 && <p className="text-amber-700">
       최근 회차 원가가 웍스 원가보다 {format.format(Math.abs(delta) * 100)}% {delta > 0 ? '높습니다' : '낮습니다'}. 원가 입력값과 웍스 원가 수정 여부를 확인해주세요.
     </p>}
+    {importHistory.length > 0 && (
+      <div className="space-y-1.5 rounded border bg-muted/20 p-2 text-xs">
+        <div className="font-semibold text-foreground">회차별 수입원가 변동 타임라인</div>
+        <div className="overflow-auto">
+          <table className="w-full whitespace-nowrap text-left">
+            <thead>
+              <tr className="text-muted-foreground">
+                <th className="py-1 pr-3">입고일</th>
+                <th className="py-1 pr-3">회차</th>
+                <th className="py-1 pr-3">적재방식</th>
+                <th className="py-1 pr-3 text-right">수량</th>
+                <th className="py-1 pr-3 text-right">산출원가</th>
+                <th className="py-1 pr-3 text-right">증감률</th>
+                <th className="py-1 text-right">확정상태</th>
+              </tr>
+            </thead>
+            <tbody>
+              {importHistory.map((entry) => (
+                <tr key={entry.itemId} className="border-t">
+                  <td className="py-1 pr-3">{entry.arrivalDate ?? '-'}</td>
+                  <td className="py-1 pr-3 font-mono">{entry.batchCode}</td>
+                  <td className="py-1 pr-3">{COST_IMPORT_LOADING_TYPE_LABELS[entry.loadingType]}</td>
+                  <td className="py-1 pr-3 text-right">{format.format(entry.quantity)}</td>
+                  <td className="py-1 pr-3 text-right font-semibold">{format.format(entry.calculatedUnitCostKrw)}원</td>
+                  <td className="py-1 pr-3 text-right">
+                    {entry.diffPct != null ? `${entry.diffPct > 0 ? '+' : ''}${entry.diffPct.toFixed(1)}%` : '신상'}
+                  </td>
+                  <td className="py-1 text-right">{COST_IMPORT_CONFIRM_STATUS_LABELS[entry.confirmStatus]}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    )}
     {latest ? <div className="overflow-auto"><table className="w-full whitespace-nowrap text-left">
       <thead><tr><th>기준일</th><th>B/L</th><th>수량</th><th>단위원가</th></tr></thead>
       <tbody>{history.map((entry, index) => <tr key={index} className="border-t">
         <td>{entry.date}</td><td>{entry.bl}</td><td>{format.format(entry.quantity)}</td><td>{format.format(entry.unitCost)}원</td>
       </tr>)}</tbody>
-    </table></div> : <p className="text-muted-foreground">확정된 회차 원가가 없습니다.</p>}
+    </table></div> : importHistory.length === 0 ? <p className="text-muted-foreground">확정된 회차 원가가 없습니다.</p> : null}
   </details>
 }

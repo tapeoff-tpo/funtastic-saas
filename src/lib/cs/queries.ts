@@ -12,7 +12,7 @@ import {
   type ClaimInspectionRecord,
 } from './claim-inspection'
 import { loadLatestInquiryEvidence, type LatestInquiryEvidence } from './inquiry-evidence'
-import { extractInquiryImages } from './inquiry-attachments'
+import { extractInquiryImages, type InquiryMediaAttachment } from './inquiry-attachments'
 import { extractInquiryChannelName } from './kakaobiz'
 import { resolveInquirySourceUrl } from './inquiry-source-url'
 
@@ -94,6 +94,11 @@ export interface CsTicket {
   optionName?: string | null
   processingMemo?: string | null
   images?: string[]
+  attachments?: InquiryMediaAttachment[]
+  hasMedia?: boolean
+  hasVideo?: boolean
+  lastMediaReceivedAt?: string | null
+  mediaShareRequestedAt?: string | null
   inspection?: ClaimInspectionRecord | null
 }
 

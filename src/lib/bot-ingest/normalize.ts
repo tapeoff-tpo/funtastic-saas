@@ -9,9 +9,12 @@ import {
   validateAndNormalizeClaimImages,
 } from '@/lib/orders/claim-attachments'
 import {
-  INQUIRY_IMAGE_RAW_KEYS,
+  INQUIRY_MEDIA_RAW_KEYS,
+  INQUIRY_VIDEO_RAW_KEYS,
+  mergeInquiryAttachmentsNonDestructively,
   mergeInquiryImagesNonDestructively,
-  validateAndNormalizeInquiryImages,
+  validateAndNormalizeInquiryAttachments,
+  type InquiryMediaAttachment,
 } from '@/lib/cs/inquiry-attachments'
 import {
   extractInquiryChannelName,
@@ -165,6 +168,8 @@ export interface NormalizedBotInquiry {
   productName: string | null
   sourceUrl: string | null
   images: string[]
+  attachments: InquiryMediaAttachment[]
+  followUpMessage?: string | null
   rawData: Record<string, unknown>
   missingForInsert?: { reasonCode: string; message: string }
 }
@@ -1691,29 +1696,30 @@ function normalizeSingleInquiry(
     }
   }
 
-  // Validate optional attachment image URLs (http/https only, max 15, block data:/javascript:)
-  const imageFieldSources: unknown[] = []
-  for (const key of INQUIRY_IMAGE_RAW_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(raw, key) && raw[key] !== undefined && raw[key] !== null) {
-      imageFieldSources.push(raw[key])
-    }
-  }
-  if (questionInfo) {
-    for (const key of INQUIRY_IMAGE_RAW_KEYS) {
+  // Validate optional attachment media URLs (images, videos, files; http/https only, max 15, block data:/javascript:)
+  const videoKeySet = new Set<string>(INQUIRY_VIDEO_RAW_KEYS)
+  const mediaFieldSources: Array<{ source: unknown; defaultType: 'image' | 'video' }> = []
+  const nestedRawDataObj = isRecord(raw.rawData) ? raw.rawData : null
+  for (const container of [raw, nestedRawDataObj, questionInfo]) {
+    if (!container) continue
+    for (const key of INQUIRY_MEDIA_RAW_KEYS) {
       if (
-        Object.prototype.hasOwnProperty.call(questionInfo, key)
-        && questionInfo[key] !== undefined
-        && questionInfo[key] !== null
+        Object.prototype.hasOwnProperty.call(container, key)
+        && container[key] !== undefined
+        && container[key] !== null
       ) {
-        imageFieldSources.push(questionInfo[key])
+        mediaFieldSources.push({
+          source: container[key],
+          defaultType: videoKeySet.has(key) ? 'video' : 'image',
+        })
       }
     }
   }
 
-  const validatedImagesSet = new Set<string>()
-  const collectedImages: string[] = []
-  for (const source of imageFieldSources) {
-    const validated = validateAndNormalizeInquiryImages(source)
+  const collectedAttachmentsByUrl = new Map<string, InquiryMediaAttachment>()
+  const collectedAttachments: InquiryMediaAttachment[] = []
+  for (const { source, defaultType } of mediaFieldSources) {
+    const validated = validateAndNormalizeInquiryAttachments(source, defaultType)
     if (!validated.ok) {
       return {
         ok: false,
@@ -1728,15 +1734,22 @@ function normalizeSingleInquiry(
         },
       }
     }
-    for (const url of validated.urls) {
-      if (!validatedImagesSet.has(url)) {
-        validatedImagesSet.add(url)
-        collectedImages.push(url)
+    for (const att of validated.attachments) {
+      const existingAtt = collectedAttachmentsByUrl.get(att.url)
+      if (!existingAtt) {
+        collectedAttachmentsByUrl.set(att.url, { ...att })
+        collectedAttachments.push(collectedAttachmentsByUrl.get(att.url)!)
+      } else {
+        if (existingAtt.type === 'image' && att.type === 'video') existingAtt.type = 'video'
+        if (!existingAtt.mimeType && att.mimeType) existingAtt.mimeType = att.mimeType
+        if (!existingAtt.fileName && att.fileName) existingAtt.fileName = att.fileName
+        if (!existingAtt.caption && att.caption) existingAtt.caption = att.caption
+        if (!existingAtt.receivedAt && att.receivedAt) existingAtt.receivedAt = att.receivedAt
       }
     }
   }
-  const mergedImageCheck = validateAndNormalizeInquiryImages(collectedImages)
-  if (!mergedImageCheck.ok) {
+  const mergedAttachmentCheck = validateAndNormalizeInquiryAttachments(collectedAttachments)
+  if (!mergedAttachmentCheck.ok) {
     return {
       ok: false,
       error: {
@@ -1746,10 +1759,19 @@ function normalizeSingleInquiry(
         externalId: marketplaceInquiryId,
         marketplaceOrderId,
         reasonCode: 'INVALID_IMAGE_URL',
-        message: mergedImageCheck.error,
+        message: mergedAttachmentCheck.error,
       },
     }
   }
+  const mergedImageCheck = mergedAttachmentCheck
+
+  const followUpMessage = readText(raw, [
+    'followUpMessage',
+    'follow_up_message',
+    'newMessage',
+    'new_message',
+    'latestMessageText',
+  ])
 
   const rawSourceUrlCandidate =
     readRaw(raw, INQUIRY_SOURCE_URL_KEYS)
@@ -1828,8 +1850,15 @@ function normalizeSingleInquiry(
   delete sanitizedRawSource.imageUrls
   delete sanitizedRawSource.image_urls
   delete sanitizedRawSource.attachments
+  delete sanitizedRawSource.mediaUrls
+  delete sanitizedRawSource.media_urls
+  delete sanitizedRawSource.videoUrls
+  delete sanitizedRawSource.video_urls
+  delete sanitizedRawSource.videos
   delete sanitizedRawSource.photoUrls
   delete sanitizedRawSource.photos
+
+  const nowIso = new Date().toISOString()
 
   return {
     ok: true,
@@ -1847,7 +1876,9 @@ function normalizeSingleInquiry(
       externalCompleted,
       productName,
       sourceUrl: validatedSourceUrl.url,
-      images: mergedImageCheck.urls,
+      images: mergedAttachmentCheck.urls,
+      attachments: mergedAttachmentCheck.attachments,
+      ...(followUpMessage ? { followUpMessage } : {}),
       rawData: {
         ...sanitizedRawSource,
         source: 'bot-ingest',
@@ -1855,7 +1886,14 @@ function normalizeSingleInquiry(
         ...(botId ? { botId } : {}),
         marketplaceOrderId,
         ...(question ? { originalText: question } : {}),
-        ...(mergedImageCheck.urls.length > 0 ? { images: mergedImageCheck.urls } : {}),
+        ...(mergedAttachmentCheck.urls.length > 0
+          ? {
+              images: mergedAttachmentCheck.urls,
+              attachments: mergedAttachmentCheck.attachments,
+              mediaEvidenceReceived: true,
+              lastMediaReceivedAt: nowIso,
+            }
+          : {}),
         answer,
         answeredAt: answeredAt ? answeredAt.toISOString() : null,
         originalStatus: rawStatus ?? (answeredAt ? 'completed' : 'requested'),
@@ -1863,7 +1901,7 @@ function normalizeSingleInquiry(
         ...(resolvedChannelName ? { channelName: resolvedChannelName } : {}),
         ...(explicitSubChannel ? { subChannel: resolvedChannelName ?? explicitSubChannel.slice(0, 80) } : {}),
         ...(validatedSourceUrl.url ? { sourceUrl: validatedSourceUrl.url } : {}),
-        ingestedAt: new Date().toISOString(),
+        ingestedAt: nowIso,
       },
       ...(missingForInsert ? { missingForInsert } : {}),
     },
@@ -2129,13 +2167,26 @@ export function normalizeBotIngestEntries(params: {
           existing.question = result.value.question
           existing.rawData.originalText = result.value.question
         }
-        const mergedInBatchImages = mergeInquiryImagesNonDestructively(
-          existing.images,
-          result.value.images,
+        const mergedInBatchAttachments = mergeInquiryAttachmentsNonDestructively(
+          existing.attachments,
+          result.value.attachments,
         )
-        if (mergedInBatchImages) {
-          existing.images = mergedInBatchImages
-          existing.rawData.images = mergedInBatchImages
+        if (mergedInBatchAttachments) {
+          existing.attachments = mergedInBatchAttachments.merged
+          existing.images = mergedInBatchAttachments.merged.map((a) => a.url)
+          existing.rawData.attachments = mergedInBatchAttachments.merged
+          existing.rawData.images = existing.images
+          existing.rawData.mediaEvidenceReceived = true
+          existing.rawData.lastMediaReceivedAt = new Date().toISOString()
+        } else {
+          const mergedInBatchImages = mergeInquiryImagesNonDestructively(
+            existing.images,
+            result.value.images,
+          )
+          if (mergedInBatchImages) {
+            existing.images = mergedInBatchImages
+            existing.rawData.images = mergedInBatchImages
+          }
         }
         if (result.value.sourceUrl) {
           existing.sourceUrl = result.value.sourceUrl

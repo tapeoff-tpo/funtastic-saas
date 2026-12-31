@@ -9,7 +9,10 @@ import {
   orderItems,
   orders,
 } from '@/lib/db/schema'
-import { isUndefinedInquiryReplyTableError } from '@/lib/cs/inquiry-reply'
+import {
+  isRawInquiryDataCompleted,
+  isUndefinedInquiryReplyTableError,
+} from '@/lib/cs/inquiry-reply'
 import { generateInternalNo } from '@/lib/orders/internal-no'
 import { lockAndFindMarketplaceOrder } from '@/lib/orders/collection-identity'
 import { logOrderChange } from '@/lib/orders/change-log'
@@ -20,9 +23,17 @@ import {
   extractClaimProcessingMemoFromRawData,
 } from '@/lib/orders/claim-attachments'
 import {
-  extractInquiryImagesFromRawData,
-  mergeInquiryImagesNonDestructively,
+  extractInquiryAttachmentsFromRawData,
+  isDefectOrDamageInquiryText,
+  mergeInquiryAttachmentsNonDestructively,
+  type InquiryMediaAttachment,
+  type InquiryMediaType,
 } from '@/lib/cs/inquiry-attachments'
+import {
+  buildInquiryDetailUrl,
+  notifyOrcaInquiryMediaReceived,
+  type OrcaInquiryMediaReceivedPayload,
+} from '@/lib/cs/orca-inquiry-media-webhook'
 import { extractSafeSourceUrl } from '@/lib/cs/kakaobiz'
 import {
   isBlankOrPlaceholderText,
@@ -57,6 +68,10 @@ export interface BotIngestItemReport {
   recordId: string | null
   linkedOrderId: string | null
   itemCount?: number
+  newMediaAttached?: boolean
+  newMediaCount?: number
+  newMediaUrls?: string[]
+  mediaWebhookDispatched?: boolean
   reasonCode: string
   message: string
 }
@@ -74,6 +89,7 @@ export interface BotIngestReport {
     skippedDuplicate: number
     conflict: number
     error: number
+    newMediaAttachedCount: number
     byEntity: {
       order: { inserted: number; wouldInsert: number; updated: number; wouldUpdate: number; skippedDuplicate: number; conflict: number }
       claim: { inserted: number; wouldInsert: number; updated: number; wouldUpdate: number; skippedDuplicate: number; conflict: number }
@@ -1474,6 +1490,18 @@ function isActiveProcessingJob(
   return job.leaseExpiresAt.getTime() > now.getTime()
 }
 
+function readExistingFollowUpMessages(
+  rawData: Record<string, unknown> | null | undefined,
+): Array<{ text: string; receivedAt: string; mediaUrls?: string[] }> {
+  if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return []
+  const raw = rawData.followUpMessages
+  if (!Array.isArray(raw)) return []
+  return raw.filter(
+    (entry): entry is { text: string; receivedAt: string; mediaUrls?: string[] } =>
+      Boolean(entry) && typeof entry === 'object' && typeof (entry as { text?: unknown }).text === 'string',
+  )
+}
+
 function buildInquiryNonDestructivePatch(
   existing: {
     orderId: string | null
@@ -1486,14 +1514,39 @@ function buildInquiryNonDestructivePatch(
   hasContentEnrichment: boolean
   nextQuestion: string | null
   mergedImages: string[] | null
+  mergedAttachments: InquiryMediaAttachment[] | null
+  addedAttachments: InquiryMediaAttachment[]
+  followUpMessageText: string | null
   nextSourceUrl: string | null
   nextOrderId: string | null
 } {
   const nextQuestion = shouldUpgradeInquiryQuestion(existing.question, inquiry.question)
     ? inquiry.question.trim()
     : null
-  const existingImages = extractInquiryImagesFromRawData(existing.rawData)
-  const mergedImages = mergeInquiryImagesNonDestructively(existingImages, inquiry.images)
+  const existingAttachments = extractInquiryAttachmentsFromRawData(existing.rawData)
+  const mergedAttachmentResult = mergeInquiryAttachmentsNonDestructively(
+    existingAttachments,
+    inquiry.attachments,
+  )
+  const mergedAttachments = mergedAttachmentResult?.merged ?? null
+  const addedAttachments = mergedAttachmentResult?.added ?? []
+  const mergedImages = mergedAttachments ? mergedAttachments.map((a) => a.url) : null
+
+  const existingQuestionTrimmed = existing.question.trim()
+  const incomingQuestionTrimmed = inquiry.question.trim()
+  let followUpMessageText: string | null = null
+  if (inquiry.followUpMessage && inquiry.followUpMessage.trim()) {
+    followUpMessageText = inquiry.followUpMessage.trim()
+  } else if (
+    addedAttachments.length > 0
+    && incomingQuestionTrimmed.length > 0
+    && incomingQuestionTrimmed !== existingQuestionTrimmed
+    && !nextQuestion
+    && !existingQuestionTrimmed.includes(incomingQuestionTrimmed)
+  ) {
+    followUpMessageText = incomingQuestionTrimmed
+  }
+
   const existingSourceUrl = extractSafeSourceUrl(existing.rawData)
   const nextSourceUrl =
     inquiry.sourceUrl && inquiry.sourceUrl !== existingSourceUrl
@@ -1502,9 +1555,14 @@ function buildInquiryNonDestructivePatch(
   const nextOrderId = !existing.orderId && linkedOrderId ? linkedOrderId : null
 
   return {
-    hasContentEnrichment: Boolean(nextQuestion || mergedImages || nextSourceUrl),
+    hasContentEnrichment: Boolean(
+      nextQuestion || mergedAttachments || nextSourceUrl || followUpMessageText,
+    ),
     nextQuestion,
     mergedImages,
+    mergedAttachments,
+    addedAttachments,
+    followUpMessageText,
     nextSourceUrl,
     nextOrderId,
   }
@@ -1612,6 +1670,7 @@ async function inspectInquiryCandidate(
     }
 
     if (enrichmentPatch.hasContentEnrichment) {
+      const hasNewMedia = enrichmentPatch.addedAttachments.length > 0
       return {
         index: inquiry.index,
         entityType: 'inquiry',
@@ -1621,13 +1680,22 @@ async function inspectInquiryCandidate(
         status: 'would_update',
         recordId: existing.id,
         linkedOrderId: enrichmentPatch.nextOrderId ?? existing.orderId,
+        ...(hasNewMedia
+          ? {
+              newMediaAttached: true,
+              newMediaCount: enrichmentPatch.addedAttachments.length,
+              newMediaUrls: enrichmentPatch.addedAttachments.map((a) => a.url),
+            }
+          : {}),
         reasonCode: 'WOULD_ENRICH_INQUIRY',
         message:
-          enrichmentPatch.nextQuestion && enrichmentPatch.mergedImages
-            ? '기존 문의의 상세 원문과 첨부 사진을 비파괴 보완할 예정입니다.'
-            : enrichmentPatch.nextQuestion
-              ? '기존 문의의 상세 원문을 비파괴 보완할 예정입니다.'
-              : '기존 문의에 첨부 사진을 비파괴 추가할 예정입니다.',
+          enrichmentPatch.nextQuestion && hasNewMedia
+            ? '기존 문의의 상세 원문과 첨부 사진·영상을 비파괴 보완할 예정입니다.'
+            : hasNewMedia
+              ? `기존 문의에 사후 첨부 사진·영상 ${enrichmentPatch.addedAttachments.length}건을 비파괴 병합할 예정입니다.`
+              : enrichmentPatch.nextQuestion
+                ? '기존 문의의 상세 원문을 비파괴 보완할 예정입니다.'
+                : '기존 문의의 메타 정보를 비파괴 보완할 예정입니다.',
       }
     }
 
@@ -1664,6 +1732,7 @@ async function inspectInquiryCandidate(
   }
 
   const linkedOrderId = await resolveLinkedOrderId(userId, inquiry.marketplaceId, inquiry.marketplaceOrderId)
+  const initialMediaCount = inquiry.attachments.length
   return {
     index: inquiry.index,
     entityType: 'inquiry',
@@ -1673,9 +1742,28 @@ async function inspectInquiryCandidate(
     status: 'would_insert',
     recordId: null,
     linkedOrderId,
+    ...(initialMediaCount > 0
+      ? {
+          newMediaAttached: true,
+          newMediaCount: initialMediaCount,
+          newMediaUrls: inquiry.attachments.map((a) => a.url),
+        }
+      : {}),
     reasonCode: 'READY',
     message: '신규 문의 등록 대상입니다.',
   }
+}
+
+function collectDistinctMediaTypes(attachments: readonly InquiryMediaAttachment[]): InquiryMediaType[] {
+  const seen = new Set<InquiryMediaType>()
+  const out: InquiryMediaType[] = []
+  for (const att of attachments) {
+    if (!seen.has(att.type)) {
+      seen.add(att.type)
+      out.push(att.type)
+    }
+  }
+  return out
 }
 
 async function insertInquiryAtomically(
@@ -1684,8 +1772,9 @@ async function insertInquiryAtomically(
   botId: string | null,
 ): Promise<BotIngestItemReport> {
   const lockKey = ['inquiries', userId, inquiry.marketplaceId, inquiry.marketplaceInquiryId].join(':')
+  let mediaWebhookPayload: OrcaInquiryMediaReceivedPayload | null = null
 
-  return db.transaction(async (tx) => {
+  const report = await db.transaction(async (tx): Promise<BotIngestItemReport> => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`)
 
     const [existing] = await tx
@@ -1829,6 +1918,13 @@ async function insertInquiryAtomically(
           ...(!existingAnswer && trimmedAnswer ? { answer: trimmedAnswer } : {}),
           ...(enrichmentPatch.nextQuestion ? { originalText: enrichmentPatch.nextQuestion } : {}),
           ...(enrichmentPatch.mergedImages ? { images: enrichmentPatch.mergedImages } : {}),
+          ...(enrichmentPatch.mergedAttachments
+            ? {
+                attachments: enrichmentPatch.mergedAttachments,
+                mediaEvidenceReceived: true,
+                lastMediaReceivedAt: now.toISOString(),
+              }
+            : {}),
           ...(enrichmentPatch.nextSourceUrl ? { sourceUrl: enrichmentPatch.nextSourceUrl } : {}),
           ...(enrichmentPatch.hasContentEnrichment
             ? {
@@ -1969,6 +2065,23 @@ async function insertInquiryAtomically(
           }
         }
 
+        const addedCountOnComplete = enrichmentPatch.addedAttachments.length
+        if (addedCountOnComplete > 0) {
+          const combinedText = [existing.question, inquiry.question, inquiry.followUpMessage ?? ''].join(' ')
+          mediaWebhookPayload = {
+            event: 'inquiry.media_received',
+            inquiryId: existing.id,
+            marketplaceId: inquiry.marketplaceId,
+            externalId: inquiry.marketplaceInquiryId,
+            isFollowUpAttachment: true,
+            isDefectOrDamageCandidate: isDefectOrDamageInquiryText(combinedText),
+            newMediaCount: addedCountOnComplete,
+            mediaTypes: collectDistinctMediaTypes(enrichmentPatch.addedAttachments),
+            detailUrl: buildInquiryDetailUrl(existing.id),
+            receivedAt: now.toISOString(),
+          }
+        }
+
         return {
           index: inquiry.index,
           entityType: 'inquiry',
@@ -1978,25 +2091,77 @@ async function insertInquiryAtomically(
           status: 'updated',
           recordId: existing.id,
           linkedOrderId: updatedRows[0].orderId,
+          ...(addedCountOnComplete > 0
+            ? {
+                newMediaAttached: true,
+                newMediaCount: addedCountOnComplete,
+                newMediaUrls: enrichmentPatch.addedAttachments.map((a) => a.url),
+              }
+            : {}),
           reasonCode: 'UPDATED_ANSWERED',
           message: enrichmentPatch.hasContentEnrichment
-            ? '기존 미답변 문의에 답변 완료(answeredAt/answer)와 상세 원문·첨부 사진을 비파괴 반영했습니다.'
+            ? '기존 미답변 문의에 답변 완료(answeredAt/answer)와 상세 원문·첨부 미디어를 비파괴 반영했습니다.'
             : '기존 미답변 문의에 답변 완료(answeredAt/answer)를 비파괴 반영했습니다.',
         }
       }
 
       // Non-destructive content & attachment enrichment:
-      // Upgrades short/truncated summary -> full detailed question and appends missing image URLs.
-      // Preserves answeredAt, rawData._csDraft/_botDraft, and inquiry_reply_jobs untouched.
+      // Upgrades short/truncated summary -> full detailed question and appends missing media URLs (photos + videos).
+      // When follow-up media arrives on a completed or held inquiry, re-exposes it to active review while preserving existing drafts/history.
       if (enrichmentPatch.hasContentEnrichment) {
         const now = new Date()
+        const nowIso = now.toISOString()
+        const hasNewMedia = enrichmentPatch.addedAttachments.length > 0
+        const existingFollowUps = readExistingFollowUpMessages(existing.rawData)
+        const nextFollowUps =
+          enrichmentPatch.followUpMessageText
+            ? [
+                ...existingFollowUps,
+                {
+                  text: enrichmentPatch.followUpMessageText,
+                  receivedAt: nowIso,
+                  ...(hasNewMedia
+                    ? { mediaUrls: enrichmentPatch.addedAttachments.map((a) => a.url) }
+                    : {}),
+                },
+              ]
+            : null
+
+        const wasCompleted =
+          existing.answeredAt !== null || isRawInquiryDataCompleted(existing.rawData)
+        const shouldReopenForFollowUpMedia = hasNewMedia && wasCompleted
+        const existingAnswerText = readExistingAnswerText(existing.rawData)
+
         const rawPatch: Record<string, unknown> = {
           ...(enrichmentPatch.nextQuestion ? { originalText: enrichmentPatch.nextQuestion } : {}),
           ...(enrichmentPatch.mergedImages ? { images: enrichmentPatch.mergedImages } : {}),
+          ...(enrichmentPatch.mergedAttachments
+            ? {
+                attachments: enrichmentPatch.mergedAttachments.map((att) =>
+                  enrichmentPatch.addedAttachments.some((a) => a.url === att.url) && !att.receivedAt
+                    ? { ...att, receivedAt: nowIso }
+                    : att,
+                ),
+                mediaEvidenceReceived: true,
+                lastMediaReceivedAt: nowIso,
+              }
+            : {}),
+          ...(nextFollowUps ? { followUpMessages: nextFollowUps } : {}),
           ...(enrichmentPatch.nextSourceUrl ? { sourceUrl: enrichmentPatch.nextSourceUrl } : {}),
-          contentEnrichedAt: now.toISOString(),
+          ...(shouldReopenForFollowUpMedia
+            ? {
+                originalStatus: 'requested',
+                mediaEvidenceReopenedAt: nowIso,
+                ...(existingAnswerText ? { previousAnswer: existingAnswerText } : {}),
+              }
+            : {}),
+          contentEnrichedAt: nowIso,
           ...(botId ? { contentEnrichedBy: botId } : {}),
         }
+
+        const rawDataUpdateExpr = shouldReopenForFollowUpMedia
+          ? sql`(COALESCE(${inquiries.rawData}, '{}'::jsonb) - 'answer' - 'reply' - 'isAnswered' - 'is_answered' - 'answered' - 'closed' - 'completed' - 'answerStatus' - 'answer_status' - 'replyStatus' - 'reply_status' - 'status' - 'state') || ${JSON.stringify(rawPatch)}::jsonb`
+          : sql`COALESCE(${inquiries.rawData}, '{}'::jsonb) || ${JSON.stringify(rawPatch)}::jsonb`
 
         const [updatedRow] = await tx
           .update(inquiries)
@@ -2005,13 +2170,112 @@ async function insertInquiryAtomically(
               ? { orderId: sql`COALESCE(${inquiries.orderId}, ${enrichmentPatch.nextOrderId}::uuid)` }
               : {}),
             ...(enrichmentPatch.nextQuestion ? { question: enrichmentPatch.nextQuestion } : {}),
-            rawData: sql`COALESCE(${inquiries.rawData}, '{}'::jsonb) || ${JSON.stringify(rawPatch)}::jsonb`,
+            ...(shouldReopenForFollowUpMedia ? { answeredAt: null } : {}),
+            rawData: rawDataUpdateExpr,
             updatedAt: now,
           })
           .where(and(eq(inquiries.id, existing.id), eq(inquiries.userId, userId)))
           .returning({ id: inquiries.id, orderId: inquiries.orderId })
 
         if (updatedRow) {
+          // If new media arrived, also ensure inquiry_reply_jobs exposes it for staff review (reopening completed/held while preserving drafts).
+          if (hasNewMedia) {
+            await tx.execute(sql`SAVEPOINT sp_media_followup_job`)
+            try {
+              const [existingJob] = await tx
+                .select({
+                  id: inquiryReplyJobs.id,
+                  state: inquiryReplyJobs.state,
+                  draftText: inquiryReplyJobs.draftText,
+                  draftVersion: inquiryReplyJobs.draftVersion,
+                  claimId: inquiryReplyJobs.claimId,
+                  leaseExpiresAt: inquiryReplyJobs.leaseExpiresAt,
+                  needsHumanReview: inquiryReplyJobs.needsHumanReview,
+                  reviewReason: inquiryReplyJobs.reviewReason,
+                })
+                .from(inquiryReplyJobs)
+                .where(
+                  and(
+                    eq(inquiryReplyJobs.inquiryId, existing.id),
+                    eq(inquiryReplyJobs.workspaceId, userId),
+                  ),
+                )
+                .for('update')
+                .limit(1)
+
+              if (existingJob && !isActiveProcessingJob(existingJob, now)) {
+                const mediaReviewNote = `고객 사진·영상 증빙 ${enrichmentPatch.addedAttachments.length}건이 사후 도착했습니다. 첨부 미디어를 확인해 주세요.`
+                if (existingJob.state === 'completed' || existingJob.state === 'held') {
+                  const reopenedState = existingJob.draftText.trim().length > 0 ? 'drafted' : 'pending'
+                  const nextVersion = existingJob.draftVersion + 1
+                  await tx
+                    .update(inquiryReplyJobs)
+                    .set({
+                      state: reopenedState,
+                      needsHumanReview: true,
+                      reviewReason: mediaReviewNote,
+                      draftVersion: nextVersion,
+                      updatedAt: now,
+                    })
+                    .where(eq(inquiryReplyJobs.id, existingJob.id))
+
+                  await tx.insert(inquiryReplyEvents).values({
+                    jobId: existingJob.id,
+                    inquiryId: existing.id,
+                    workspaceId: userId,
+                    eventType: 'media_followup_reopened',
+                    fromState: existingJob.state,
+                    toState: reopenedState,
+                    actorType: 'bot',
+                    actorId: null,
+                    draftVersion: nextVersion,
+                    note: mediaReviewNote,
+                    metadata: {
+                      newMediaCount: enrichmentPatch.addedAttachments.length,
+                      mediaTypes: collectDistinctMediaTypes(enrichmentPatch.addedAttachments),
+                      ...(botId ? { botId } : {}),
+                    },
+                    createdAt: now,
+                  })
+                } else if (!existingJob.needsHumanReview) {
+                  await tx
+                    .update(inquiryReplyJobs)
+                    .set({
+                      needsHumanReview: true,
+                      reviewReason: existingJob.reviewReason || mediaReviewNote,
+                      updatedAt: now,
+                    })
+                    .where(eq(inquiryReplyJobs.id, existingJob.id))
+                }
+              }
+              await tx.execute(sql`RELEASE SAVEPOINT sp_media_followup_job`)
+            } catch (error) {
+              await tx.execute(sql`ROLLBACK TO SAVEPOINT sp_media_followup_job`)
+              await tx.execute(sql`RELEASE SAVEPOINT sp_media_followup_job`)
+              if (!isUndefinedInquiryReplyTableError(error)) {
+                throw error
+              }
+            }
+
+            const combinedText = [
+              existing.question,
+              inquiry.question,
+              enrichmentPatch.followUpMessageText ?? '',
+            ].join(' ')
+            mediaWebhookPayload = {
+              event: 'inquiry.media_received',
+              inquiryId: existing.id,
+              marketplaceId: inquiry.marketplaceId,
+              externalId: inquiry.marketplaceInquiryId,
+              isFollowUpAttachment: true,
+              isDefectOrDamageCandidate: isDefectOrDamageInquiryText(combinedText),
+              newMediaCount: enrichmentPatch.addedAttachments.length,
+              mediaTypes: collectDistinctMediaTypes(enrichmentPatch.addedAttachments),
+              detailUrl: buildInquiryDetailUrl(existing.id),
+              receivedAt: nowIso,
+            }
+          }
+
           return {
             index: inquiry.index,
             entityType: 'inquiry',
@@ -2021,13 +2285,22 @@ async function insertInquiryAtomically(
             status: 'updated',
             recordId: updatedRow.id,
             linkedOrderId: updatedRow.orderId,
+            ...(hasNewMedia
+              ? {
+                  newMediaAttached: true,
+                  newMediaCount: enrichmentPatch.addedAttachments.length,
+                  newMediaUrls: enrichmentPatch.addedAttachments.map((a) => a.url),
+                }
+              : {}),
             reasonCode: 'UPDATED_INQUIRY_ENRICHED',
             message:
-              enrichmentPatch.nextQuestion && enrichmentPatch.mergedImages
-                ? '기존 문의의 상세 원문과 첨부 사진을 비파괴 보완했습니다.'
-                : enrichmentPatch.nextQuestion
-                  ? '기존 문의의 상세 원문을 비파괴 보완했습니다.'
-                  : '기존 문의에 첨부 사진을 비파괴 추가했습니다.',
+              enrichmentPatch.nextQuestion && hasNewMedia
+                ? '기존 문의의 상세 원문과 첨부 사진·영상을 비파괴 보완했습니다.'
+                : hasNewMedia
+                  ? `기존 문의에 사후 첨부 사진·영상 ${enrichmentPatch.addedAttachments.length}건을 비파괴 병합했습니다.`
+                  : enrichmentPatch.nextQuestion
+                    ? '기존 문의의 상세 원문을 비파괴 보완했습니다.'
+                    : '기존 문의의 메타 정보를 비파괴 보완했습니다.',
           }
         }
       }
@@ -2115,6 +2388,23 @@ async function insertInquiryAtomically(
       }
     }
 
+    const hasInitialMedia = inquiry.attachments.length > 0
+    if (hasInitialMedia) {
+      const nowIso = new Date().toISOString()
+      mediaWebhookPayload = {
+        event: 'inquiry.media_received',
+        inquiryId: inserted.id,
+        marketplaceId: inquiry.marketplaceId,
+        externalId: inquiry.marketplaceInquiryId,
+        isFollowUpAttachment: false,
+        isDefectOrDamageCandidate: isDefectOrDamageInquiryText(inquiry.question),
+        newMediaCount: inquiry.attachments.length,
+        mediaTypes: collectDistinctMediaTypes(inquiry.attachments),
+        detailUrl: buildInquiryDetailUrl(inserted.id),
+        receivedAt: nowIso,
+      }
+    }
+
     return {
       index: inquiry.index,
       entityType: 'inquiry',
@@ -2124,10 +2414,27 @@ async function insertInquiryAtomically(
       status: 'inserted',
       recordId: inserted.id,
       linkedOrderId,
+      ...(hasInitialMedia
+        ? {
+            newMediaAttached: true,
+            newMediaCount: inquiry.attachments.length,
+            newMediaUrls: inquiry.attachments.map((a) => a.url),
+          }
+        : {}),
       reasonCode: 'INSERTED',
       message: '신규 문의를 등록했습니다.',
     }
   })
+
+  if (mediaWebhookPayload) {
+    const dispatched = await notifyOrcaInquiryMediaReceived(mediaWebhookPayload).catch(() => false)
+    return {
+      ...report,
+      mediaWebhookDispatched: dispatched,
+    }
+  }
+
+  return report
 }
 
 export async function runBotIngest(params: {
@@ -2300,8 +2607,10 @@ export async function runBotIngest(params: {
   let skippedDuplicate = 0
   let conflict = 0
   let error = 0
+  let newMediaAttachedCount = 0
 
   for (const row of results) {
+    if (row.newMediaAttached) newMediaAttachedCount++
     if (row.status === 'inserted') inserted++
     else if (row.status === 'would_insert') wouldInsert++
     else if (row.status === 'updated') updated++
@@ -2334,6 +2643,7 @@ export async function runBotIngest(params: {
       skippedDuplicate,
       conflict,
       error,
+      newMediaAttachedCount,
       byEntity,
     },
     results,

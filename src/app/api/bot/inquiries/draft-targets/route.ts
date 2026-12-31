@@ -24,6 +24,8 @@ export async function GET(req: NextRequest) {
 
   const rawIncludeBot = sp.get('includeExistingBotDraft')?.trim().toLowerCase()
   const includeExistingBotDraft = rawIncludeBot === 'true' || rawIncludeBot === '1'
+  const rawHasMedia = sp.get('hasMedia')?.trim().toLowerCase()
+  const hasMedia = rawHasMedia === 'true' || rawHasMedia === '1'
 
   const result = await listBotDraftTargets({
     workspaceUserId: auth.context.workspaceUserId,
@@ -32,6 +34,7 @@ export async function GET(req: NextRequest) {
     inquiryId,
     limit,
     includeExistingBotDraft,
+    hasMedia,
   })
 
   if (!result.ok) {

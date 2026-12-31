@@ -17,7 +17,10 @@ import {
 import { loadLatestInquiryEvidence } from '@/lib/cs/inquiry-evidence'
 import { extractInquiryChannelMeta } from '@/lib/cs/kakaobiz'
 import { resolveInquirySourceUrl } from '@/lib/cs/inquiry-source-url'
-import { extractInquiryImages } from '@/lib/cs/inquiry-attachments'
+import {
+  extractInquiryAttachments,
+  extractInquiryImages,
+} from '@/lib/cs/inquiry-attachments'
 import { db } from '@/lib/db'
 import {
   inquiries,
@@ -532,6 +535,20 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     rawData: row.rawData,
   })
   const inquiryImages = extractInquiryImages(row.rawData, row.question)
+  const inquiryAttachments = extractInquiryAttachments(row.rawData, row.question)
+  const hasMedia = inquiryAttachments.length > 0
+  const hasVideo = inquiryAttachments.some((item) => item.type === 'video')
+  const rawRecord =
+    row.rawData && typeof row.rawData === 'object' && !Array.isArray(row.rawData)
+      ? row.rawData
+      : null
+  const lastMediaReceivedAt =
+    typeof rawRecord?.lastMediaReceivedAt === 'string' ? rawRecord.lastMediaReceivedAt : null
+  const mediaShareRequestedAt =
+    typeof rawRecord?.mediaShareRequestedAt === 'string' ? rawRecord.mediaShareRequestedAt : null
+  const followUpMessages = Array.isArray(rawRecord?.followUpMessages)
+    ? (rawRecord.followUpMessages as Array<{ text: string; receivedAt: string; mediaUrls?: string[] }>)
+    : []
 
   return NextResponse.json({
     canEdit: auth.canEdit,
@@ -546,6 +563,12 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       channelName: channelMeta.channelName,
       sourceUrl: resolvedSourceUrl,
       images: inquiryImages,
+      attachments: inquiryAttachments,
+      hasMedia,
+      hasVideo,
+      lastMediaReceivedAt,
+      mediaShareRequestedAt,
+      followUpMessages,
     },
     reply,
     events: serializeEvents(eventRows),

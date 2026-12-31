@@ -52,6 +52,9 @@ export default async function CsInquiriesPage({
   const workstream = (asString(params.workstream) as CsFilters['workstream']) || 'all'
   const marketplace = asString(params.marketplace) ?? ''
   const search = asString(params.search) ?? ''
+  const rawHasMedia = asString(params.hasMedia)?.trim().toLowerCase()
+  const hasMedia = rawHasMedia === 'true' || rawHasMedia === '1'
+  const requestedInquiryId = asString(params.inquiryId)?.trim() || ''
 
   const result = await getInquiryWorkbenchData(workspaceUserId, {
     workstream,
@@ -59,12 +62,16 @@ export default async function CsInquiriesPage({
     replyStatus: asString(params.replyStatus),
     legacyStatus: asString(params.status),
     search,
+    ...(hasMedia ? { hasMedia: true } : {}),
     sort: asString(params.sort) === 'latest' ? 'latest' : 'open_first',
     page,
     pageSize,
   })
 
-  const firstTicket = result.tickets[0]
+  const matchedRequestedTicket = requestedInquiryId
+    ? result.tickets.find((ticket) => ticket.id === requestedInquiryId)
+    : undefined
+  const firstTicket = matchedRequestedTicket ?? result.tickets[0]
   const initialDraftData = firstTicket ? await loadInitialInquiry(firstTicket.id) : null
   const initialInquiryDraft = firstTicket && initialDraftData ? { inquiryId: firstTicket.id, data: initialDraftData } : null
 
@@ -108,6 +115,7 @@ export default async function CsInquiriesPage({
         title="문의"
         showBarcodeLookup={false}
         showInspectionTools={false}
+        initialSelectedId={firstTicket?.id ?? null}
         initialInquiryDraft={initialInquiryDraft}
         inquirySummary={result.summary}
         replyStatus={result.normalizedReplyStatus}
@@ -117,6 +125,7 @@ export default async function CsInquiriesPage({
           marketplace,
           status: result.normalizedReplyStatus,
           search,
+          ...(hasMedia ? { hasMedia: true } : {}),
           sort: asString(params.sort) === 'latest' ? 'latest' : 'open_first',
         }}
       />

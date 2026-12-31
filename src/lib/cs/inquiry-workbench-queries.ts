@@ -24,7 +24,11 @@ import {
 import type { CsTicket, CsTicketStats, CsWorkstream } from './queries'
 import { extractInquiryChannelMeta } from './kakaobiz'
 import { resolveInquirySourceUrl } from './inquiry-source-url'
-import { extractInquiryImages } from './inquiry-attachments'
+import {
+  extractInquiryAttachments,
+  extractInquiryImages,
+} from './inquiry-attachments'
+import { buildInquiryHasMediaSql } from './inquiry-bot-service'
 
 export interface InquirySummaryCounts {
   unanswered: number
@@ -57,6 +61,7 @@ export interface InquiryWorkbenchFilters {
   replyStatus?: string
   legacyStatus?: string
   search?: string
+  hasMedia?: boolean
   sort?: 'latest' | 'open_first'
   page?: number
   pageSize?: number
@@ -253,6 +258,9 @@ async function runInquiryWorkbenchQuery(
     )
     listConditions.push(sql`(${effectiveStateExpr}) IN (${stateLiterals})`)
   }
+  if (filters.hasMedia) {
+    listConditions.push(buildInquiryHasMediaSql())
+  }
   const listWhere = and(...listConditions)!
 
   type InquiryWorkbenchRowDb = {
@@ -294,8 +302,15 @@ async function runInquiryWorkbenchQuery(
     rawImageUrls: unknown
     rawImageUrlsSnake: unknown
     rawAttachments: unknown
+    rawMediaUrls: unknown
+    rawMediaUrlsSnake: unknown
+    rawVideoUrls: unknown
+    rawVideoUrlsSnake: unknown
+    rawVideos: unknown
     rawPhotoUrls: unknown
     rawPhotos: unknown
+    rawLastMediaReceivedAt: string | null
+    rawMediaShareRequestedAt: string | null
     productName: string | null
     systemMarketplaceName: string | null
   }
@@ -374,8 +389,15 @@ async function runInquiryWorkbenchQuery(
         ${inquiries.rawData}->'imageUrls' AS "rawImageUrls",
         ${inquiries.rawData}->'image_urls' AS "rawImageUrlsSnake",
         ${inquiries.rawData}->'attachments' AS "rawAttachments",
+        ${inquiries.rawData}->'mediaUrls' AS "rawMediaUrls",
+        ${inquiries.rawData}->'media_urls' AS "rawMediaUrlsSnake",
+        ${inquiries.rawData}->'videoUrls' AS "rawVideoUrls",
+        ${inquiries.rawData}->'video_urls' AS "rawVideoUrlsSnake",
+        ${inquiries.rawData}->'videos' AS "rawVideos",
         ${inquiries.rawData}->'photoUrls' AS "rawPhotoUrls",
-        ${inquiries.rawData}->'photos' AS "rawPhotos"
+        ${inquiries.rawData}->'photos' AS "rawPhotos",
+        NULLIF(${inquiries.rawData}->>'lastMediaReceivedAt', '') AS "rawLastMediaReceivedAt",
+        NULLIF(${inquiries.rawData}->>'mediaShareRequestedAt', '') AS "rawMediaShareRequestedAt"
       FROM ${inquiries}
       ${replyJobsJoin}
       LEFT JOIN ${orders} ON ${orders.id} = ${inquiries.orderId} AND ${orders.userId} = ${inquiries.userId}
@@ -424,8 +446,15 @@ async function runInquiryWorkbenchQuery(
         pi."rawImageUrls",
         pi."rawImageUrlsSnake",
         pi."rawAttachments",
+        pi."rawMediaUrls",
+        pi."rawMediaUrlsSnake",
+        pi."rawVideoUrls",
+        pi."rawVideoUrlsSnake",
+        pi."rawVideos",
         pi."rawPhotoUrls",
         pi."rawPhotos",
+        pi."rawLastMediaReceivedAt",
+        pi."rawMediaShareRequestedAt",
         first_item.product_name AS "productName",
         NULLIF(mc.metadata->>'systemMarketplaceName', '') AS "systemMarketplaceName"
       FROM paged_inquiries pi
@@ -588,17 +617,23 @@ async function runInquiryWorkbenchQuery(
       rawData: rawUrlMeta,
     })
 
-    const inquiryImages = extractInquiryImages(
-      {
-        images: row.rawImages,
-        imageUrls: row.rawImageUrls,
-        image_urls: row.rawImageUrlsSnake,
-        attachments: row.rawAttachments,
-        photoUrls: row.rawPhotoUrls,
-        photos: row.rawPhotos,
-      },
-      row.question,
-    )
+    const rawMediaContainer = {
+      images: row.rawImages,
+      imageUrls: row.rawImageUrls,
+      image_urls: row.rawImageUrlsSnake,
+      attachments: row.rawAttachments,
+      mediaUrls: row.rawMediaUrls,
+      media_urls: row.rawMediaUrlsSnake,
+      videoUrls: row.rawVideoUrls,
+      video_urls: row.rawVideoUrlsSnake,
+      videos: row.rawVideos,
+      photoUrls: row.rawPhotoUrls,
+      photos: row.rawPhotos,
+    }
+    const inquiryAttachments = extractInquiryAttachments(rawMediaContainer, row.question)
+    const inquiryImages = extractInquiryImages(rawMediaContainer, row.question)
+    const hasMedia = inquiryAttachments.length > 0
+    const hasVideo = inquiryAttachments.some((item) => item.type === 'video')
 
     return {
       id: row.id,
@@ -631,6 +666,11 @@ async function runInquiryWorkbenchQuery(
       channelName: channelMeta.channelName,
       sourceUrl: resolvedSourceUrl,
       images: inquiryImages,
+      attachments: inquiryAttachments,
+      hasMedia,
+      hasVideo,
+      lastMediaReceivedAt: row.rawLastMediaReceivedAt ?? null,
+      mediaShareRequestedAt: row.rawMediaShareRequestedAt ?? null,
     }
   })
 

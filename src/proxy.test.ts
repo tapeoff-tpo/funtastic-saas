@@ -170,6 +170,32 @@ describe('request menu authorization', () => {
     const forbiddenSessionRes = await proxy(request('/api/bot/trade/shipments', 'POST'))
     expect(forbiddenSessionRes.status).toBe(403)
   })
+  it('exempts /api/bot/costs(/*) from login redirect for bot-token and unauthenticated callers while enforcing /costs menu permissions for session cookies', async () => {
+    const path = '/api/bot/costs/batches'
+    const noCookieRes = await proxy(new NextRequest(`https://app.example${path}`, { method: 'POST' }))
+    expect(noCookieRes.headers.get('x-middleware-next')).toBe('1')
+    expect(noCookieRes.headers.get('location')).toBeNull()
+
+    const botTokenRes = await proxy(
+      new NextRequest(`https://app.example${path}`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer bot-secret' },
+      }),
+    )
+    expect(botTokenRes.headers.get('x-middleware-next')).toBe('1')
+    expect(botTokenRes.headers.get('location')).toBeNull()
+    expect(mocks.user).not.toHaveBeenCalled()
+
+    // Session cookie without /costs permission is blocked with 403
+    mocks.access.mockResolvedValueOnce({ superAdmin: false, allowedMenus: ['/orders'] })
+    const forbiddenSessionRes = await proxy(request(path, 'GET'))
+    expect(forbiddenSessionRes.status).toBe(403)
+
+    // Session cookie with /costs permission is allowed
+    mocks.access.mockResolvedValueOnce({ superAdmin: false, allowedMenus: ['/costs'] })
+    const allowedSessionRes = await proxy(request(path, 'GET'))
+    expect(allowedSessionRes.headers.get('x-middleware-next')).toBe('1')
+  })
   it('clears any residual proxy snapshot cookie when visiting /login', async () => {
     const req = new NextRequest('https://app.example/login', {
       headers: { cookie: 'funtastic_session=revoked; funtastic_proxy_session=stale.sig' },

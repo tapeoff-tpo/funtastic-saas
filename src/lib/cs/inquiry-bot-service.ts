@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { inquiries, inquiryReplyEvents, inquiryReplyJobs, orders } from '@/lib/db/schema'
 import { MARKETPLACE_DISPLAY_NAMES } from '@/lib/marketplace/collect-options'
@@ -16,6 +16,11 @@ import {
   type InquiryReplyState,
 } from './inquiry-reply'
 import { loadLatestInquiryEvidenceBatch, type LatestInquiryEvidence } from './inquiry-evidence'
+import {
+  extractInquiryAttachments,
+  type InquiryMediaAttachment,
+} from './inquiry-attachments'
+import { buildInquiryDetailUrl } from './orca-inquiry-media-webhook'
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -92,6 +97,10 @@ export interface BotDraftTargetItem {
     requestedAt: string
     channelName: string | null
     sourceUrl: string | null
+    attachments: InquiryMediaAttachment[]
+    hasMedia: boolean
+    hasVideo: boolean
+    lastMediaReceivedAt: string | null
   }
   reply: {
     state: InquiryReplyState
@@ -117,6 +126,7 @@ export async function listBotDraftTargets(params: {
   inquiryId?: string | null
   limit?: number
   includeExistingBotDraft?: boolean
+  hasMedia?: boolean
 }): Promise<BotServiceResult<{ ok: true; count: number; items: BotDraftTargetItem[] }>> {
   const normalizedMarketplace = normalizeMarketplaceFilter(params.marketplace)
   if (
@@ -156,6 +166,10 @@ export async function listBotDraftTargets(params: {
 
   if (params.inquiryId) {
     conditions.push(eq(inquiries.id, params.inquiryId.trim()))
+  }
+
+  if (params.hasMedia) {
+    conditions.push(buildInquiryHasMediaSql())
   }
 
   // Never expose approved, processing, completed, held, failed, or manually edited drafts.
@@ -249,6 +263,13 @@ export async function listBotDraftTargets(params: {
       question: row.question,
       marketplaceInquiryId: row.marketplaceInquiryId,
     })
+    const attachments = extractInquiryAttachments(row.rawData, row.question)
+    const rawRec =
+      row.rawData && typeof row.rawData === 'object' && !Array.isArray(row.rawData)
+        ? (row.rawData as Record<string, unknown>)
+        : null
+    const lastMediaReceivedAt =
+      typeof rawRec?.lastMediaReceivedAt === 'string' ? rawRec.lastMediaReceivedAt : null
     return {
       inquiry: {
         id: row.inquiryId,
@@ -267,6 +288,10 @@ export async function listBotDraftTargets(params: {
           sourceUrl: channelMeta.sourceUrl,
           rawData: row.rawData,
         }),
+        attachments,
+        hasMedia: attachments.length > 0,
+        hasVideo: attachments.some((a) => a.type === 'video'),
+        lastMediaReceivedAt,
       },
       reply: {
         state,
@@ -1721,4 +1746,166 @@ export async function completeInquiryExternally(params: {
       },
     }
   })
+}
+
+export function buildInquiryHasMediaSql(): SQL<boolean> {
+  return sql<boolean>`(
+    COALESCE((${inquiries.rawData}->>'mediaEvidenceReceived')::boolean, false) = true
+    OR (jsonb_typeof(${inquiries.rawData}->'attachments') = 'array' AND jsonb_array_length(${inquiries.rawData}->'attachments') > 0)
+    OR (jsonb_typeof(${inquiries.rawData}->'images') = 'array' AND jsonb_array_length(${inquiries.rawData}->'images') > 0)
+    OR (jsonb_typeof(${inquiries.rawData}->'imageUrls') = 'array' AND jsonb_array_length(${inquiries.rawData}->'imageUrls') > 0)
+    OR (jsonb_typeof(${inquiries.rawData}->'image_urls') = 'array' AND jsonb_array_length(${inquiries.rawData}->'image_urls') > 0)
+    OR (jsonb_typeof(${inquiries.rawData}->'mediaUrls') = 'array' AND jsonb_array_length(${inquiries.rawData}->'mediaUrls') > 0)
+    OR (jsonb_typeof(${inquiries.rawData}->'media_urls') = 'array' AND jsonb_array_length(${inquiries.rawData}->'media_urls') > 0)
+    OR (jsonb_typeof(${inquiries.rawData}->'videoUrls') = 'array' AND jsonb_array_length(${inquiries.rawData}->'videoUrls') > 0)
+    OR (jsonb_typeof(${inquiries.rawData}->'video_urls') = 'array' AND jsonb_array_length(${inquiries.rawData}->'video_urls') > 0)
+    OR (jsonb_typeof(${inquiries.rawData}->'videos') = 'array' AND jsonb_array_length(${inquiries.rawData}->'videos') > 0)
+    OR (jsonb_typeof(${inquiries.rawData}->'photoUrls') = 'array' AND jsonb_array_length(${inquiries.rawData}->'photoUrls') > 0)
+    OR (jsonb_typeof(${inquiries.rawData}->'photos') = 'array' AND jsonb_array_length(${inquiries.rawData}->'photos') > 0)
+    OR ${inquiries.question} ~* 'https?://[^\\s<>''"]+\\.(?:jpe?g|png|webp|gif|bmp|avif|heic|jfif|mp4|mov|webm|m4v)(?:\\?[^\\s<>''"]*)?'
+  )`
+}
+
+export interface BotInquiryListItem {
+  id: string
+  marketplaceId: string
+  marketplaceName: string
+  externalId: string
+  marketplaceInquiryId: string
+  marketplaceOrderId: string | null
+  inquiryType: string
+  question: string
+  requestedAt: string
+  answeredAt: string | null
+  channelName: string | null
+  sourceUrl: string | null
+  detailUrl: string
+  attachments: InquiryMediaAttachment[]
+  hasMedia: boolean
+  hasVideo: boolean
+  lastMediaReceivedAt: string | null
+  mediaShareRequestedAt: string | null
+}
+
+export async function listBotInquiries(params: {
+  workspaceUserId: string
+  marketplace?: string | null
+  allowedMarketplaces?: string[] | null
+  inquiryId?: string | null
+  hasMedia?: boolean
+  limit?: number
+}): Promise<BotServiceResult<{ ok: true; count: number; items: BotInquiryListItem[] }>> {
+  const normalizedMarketplace = normalizeMarketplaceFilter(params.marketplace)
+  if (
+    normalizedMarketplace
+    && !isMarketplaceAllowedForBot(params.allowedMarketplaces ?? null, normalizedMarketplace)
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'MARKETPLACE_FORBIDDEN',
+      error: `해당 봇 토큰은 '${normalizedMarketplace}' 쇼핑몰에 접근할 수 없습니다.`,
+    }
+  }
+
+  if (params.inquiryId && !isValidUuid(params.inquiryId)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_INQUIRY_ID',
+      error: '유효하지 않은 inquiryId 형식입니다.',
+    }
+  }
+
+  const limit = Math.min(Math.max(Math.floor(params.limit ?? 50), 1), 200)
+  const conditions: SQL[] = [eq(inquiries.userId, params.workspaceUserId)]
+
+  if (normalizedMarketplace) {
+    conditions.push(eq(inquiries.marketplaceId, normalizedMarketplace))
+  } else if (params.allowedMarketplaces && params.allowedMarketplaces.length > 0) {
+    conditions.push(inArray(inquiries.marketplaceId, params.allowedMarketplaces))
+  }
+
+  if (params.inquiryId) {
+    conditions.push(eq(inquiries.id, params.inquiryId.trim()))
+  }
+
+  if (params.hasMedia) {
+    conditions.push(buildInquiryHasMediaSql())
+  }
+
+  const rows = await db
+    .select({
+      id: inquiries.id,
+      marketplaceId: inquiries.marketplaceId,
+      marketplaceInquiryId: inquiries.marketplaceInquiryId,
+      marketplaceOrderId: inquiries.marketplaceOrderId,
+      inquiryType: inquiries.inquiryType,
+      question: inquiries.question,
+      requestedAt: inquiries.requestedAt,
+      answeredAt: inquiries.answeredAt,
+      rawData: inquiries.rawData,
+    })
+    .from(inquiries)
+    .where(and(...conditions))
+    .orderBy(desc(inquiries.updatedAt), desc(inquiries.requestedAt))
+    .limit(limit)
+
+  const items: BotInquiryListItem[] = []
+  for (const row of rows) {
+    const attachments = extractInquiryAttachments(row.rawData, row.question)
+    if (params.hasMedia && attachments.length === 0) continue
+
+    const channelMeta = extractInquiryChannelMeta({
+      marketplaceId: row.marketplaceId,
+      rawData: row.rawData,
+      question: row.question,
+      marketplaceInquiryId: row.marketplaceInquiryId,
+    })
+    const rawRec =
+      row.rawData && typeof row.rawData === 'object' && !Array.isArray(row.rawData)
+        ? (row.rawData as Record<string, unknown>)
+        : null
+    const lastMediaReceivedAt =
+      typeof rawRec?.lastMediaReceivedAt === 'string' ? rawRec.lastMediaReceivedAt : null
+    const mediaShareRequestedAt =
+      typeof rawRec?.mediaShareRequestedAt === 'string' ? rawRec.mediaShareRequestedAt : null
+
+    items.push({
+      id: row.id,
+      marketplaceId: row.marketplaceId,
+      marketplaceName: marketplaceDisplayName(row.marketplaceId),
+      externalId: row.marketplaceInquiryId,
+      marketplaceInquiryId: row.marketplaceInquiryId,
+      marketplaceOrderId: row.marketplaceOrderId,
+      inquiryType: row.inquiryType,
+      question: row.question,
+      requestedAt: row.requestedAt.toISOString(),
+      answeredAt: row.answeredAt ? row.answeredAt.toISOString() : null,
+      channelName: channelMeta.channelName,
+      sourceUrl: resolveInquirySourceUrl({
+        marketplaceId: row.marketplaceId,
+        marketplaceInquiryId: row.marketplaceInquiryId,
+        inquiryType: row.inquiryType,
+        sourceUrl: channelMeta.sourceUrl,
+        rawData: row.rawData,
+      }),
+      detailUrl: buildInquiryDetailUrl(row.id),
+      attachments,
+      hasMedia: attachments.length > 0,
+      hasVideo: attachments.some((a) => a.type === 'video'),
+      lastMediaReceivedAt,
+      mediaShareRequestedAt,
+    })
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    data: {
+      ok: true,
+      count: items.length,
+      items,
+    },
+  }
 }

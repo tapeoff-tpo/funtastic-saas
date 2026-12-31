@@ -8,6 +8,7 @@ import {
   jsonb,
   boolean,
   integer,
+  bigint,
   numeric,
   customType,
   uniqueIndex,
@@ -2963,6 +2964,101 @@ export const tradeShipments = pgTable(
     check(
       'trade_shipments_source_check',
       sql`${table.source} IN ('manual', 'bot', 'china_outbound', 'unipass')`,
+    ),
+  ],
+)
+
+// ─── Import Cost Review Batches (0081) ───────────────────────────
+
+export const costImportBatches = pgTable(
+  'cost_import_batches',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id').notNull(),
+    batchCode: text('batch_code').notNull(),
+    title: text('title').notNull(),
+    arrivalDate: date('arrival_date'),
+    loadingType: text('loading_type').notNull().default('pallet'),
+    totalBlCbm: numeric('total_bl_cbm'),
+    namhwaTotalKrw: bigint('namhwa_total_krw', { mode: 'number' }),
+    importVatKrw: bigint('import_vat_krw', { mode: 'number' }),
+    inlandTransportKrw: bigint('inland_transport_krw', { mode: 'number' }),
+    allocatedLogisticsAd1Krw: bigint('allocated_logistics_ad1_krw', { mode: 'number' }),
+    isProvisional: boolean('is_provisional').notNull().default(false),
+    itemCount: integer('item_count').notNull().default(0),
+    status: text('status').notNull().default('pending_review'),
+    notes: text('notes'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('cost_import_batches_user_code_uniq').on(table.userId, table.batchCode),
+    index('cost_import_batches_user_arrival_idx').on(
+      table.userId,
+      table.arrivalDate,
+      table.createdAt,
+    ),
+    check(
+      'cost_import_batches_loading_type_check',
+      sql`${table.loadingType} IN ('pallet', 'bulk_manual', 'ssj_separate')`,
+    ),
+    check(
+      'cost_import_batches_status_check',
+      sql`${table.status} IN ('pending_review', 'partially_confirmed', 'confirmed')`,
+    ),
+  ],
+)
+
+export const costImportBatchItems = pgTable(
+  'cost_import_batch_items',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id').notNull(),
+    batchId: uuid('batch_id')
+      .notNull()
+      .references(() => costImportBatches.id, { onDelete: 'cascade' }),
+    lineNo: integer('line_no').notNull(),
+    productId: uuid('product_id').references(() => products.id, { onDelete: 'set null' }),
+    boxNo: text('box_no'),
+    boxCount: integer('box_count'),
+    palletTag: text('pallet_tag'),
+    sku: text('sku').notNull(),
+    productName: text('product_name').notNull(),
+    optionName: text('option_name'),
+    quantity: integer('quantity').notNull(),
+    warehouseType: text('warehouse_type'),
+    location: text('location'),
+    weightKg: numeric('weight_kg'),
+    rawCbm: numeric('raw_cbm'),
+    allocatedCbm: numeric('allocated_cbm'),
+    exchangeRate: numeric('exchange_rate'),
+    unitPriceCny: numeric('unit_price_cny'),
+    unitPriceKrw: numeric('unit_price_krw'),
+    cnShippingUnitCny: numeric('cn_shipping_unit_cny'),
+    cnShippingUnitKrw: numeric('cn_shipping_unit_krw'),
+    krLogisticsTotalKrw: numeric('kr_logistics_total_krw'),
+    krLogisticsUnitKrw: numeric('kr_logistics_unit_krw'),
+    calculatedUnitCostKrw: numeric('calculated_unit_cost_krw').notNull(),
+    previousUnitCostKrw: numeric('previous_unit_cost_krw'),
+    diffKrw: numeric('diff_krw'),
+    diffPct: numeric('diff_pct'),
+    anomalyFlags: jsonb('anomaly_flags').$type<string[]>().notNull().default([]),
+    anomalyNote: text('anomaly_note'),
+    priceSource: text('price_source'),
+    confirmStatus: text('confirm_status').notNull().default('pending'),
+    confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
+    confirmedBy: text('confirmed_by'),
+    appliedMasterCostBeforeKrw: numeric('applied_master_cost_before_krw'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('cost_import_batch_items_batch_line_uniq').on(table.batchId, table.lineNo),
+    index('cost_import_batch_items_user_sku_idx').on(table.userId, table.sku),
+    index('cost_import_batch_items_user_confirm_status_idx').on(table.userId, table.confirmStatus),
+    check(
+      'cost_import_batch_items_confirm_status_check',
+      sql`${table.confirmStatus} IN ('pending', 'confirmed', 'held')`,
     ),
   ],
 )

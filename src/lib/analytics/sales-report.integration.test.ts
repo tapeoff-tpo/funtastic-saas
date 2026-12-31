@@ -391,4 +391,294 @@ describe('0082 sales_reports migration & bot API integration', () => {
     expect(switchJson.detail.snapshot.snapshotKey).toBe('2026-12-25_excel')
     expect(switchJson.detail.snapshot.confirmedSalesKrw).toBe(172_125_244)
   })
+
+  it('aggregates 2026 annual cumulative view without double-counting Dec dual snapshots and matches Tapeoff+Belload=Total', async () => {
+    const annualPayload = {
+      snapshots: [
+        {
+          reportMonth: '2026-11',
+          snapshotKey: '2026-11-30_excel',
+          snapshotType: 'excel_report',
+          title: '2026년 11월 마감',
+          periodStart: '2026-11-01',
+          periodEnd: '2026-11-30',
+          asOfDate: '2026-11-30',
+          monthTotalDays: 30,
+          progressDays: 30,
+          generalProgressRate: 1,
+          coupangRocketRoundsTotal: 9,
+          coupangRocketRoundsDone: 9,
+          coupangProgressRate: 1,
+          isDefault: true,
+          confirmedSalesKrw: 110_000_000,
+          projectedMonthSalesKrw: 110_000_000,
+          expectedSettlementKrw: 104_000_000,
+          grossProfitKrw: 35_000_000,
+          grossProfitRate: 35_000_000 / 110_000_000,
+          channels: [
+            {
+              rowOrder: 0,
+              channelGroup: 'B2B',
+              salesTypeLabel: 'B2B',
+              siteName: '펀타스틱 B2B',
+              ownerEntity: '테이포프',
+              generalSalesKrw: 85_000_000,
+              paidShippingKrw: 15_000_000,
+              confirmedSalesKrw: 100_000_000,
+              projectedMonthSalesKrw: 100_000_000,
+              feeRate: 0.04,
+              platformFeeKrw: 4_000_000,
+              expectedSettlementKrw: 96_000_000,
+              productCostKrw: 48_000_000,
+              parcelCount: 5000,
+              actualShippingCostKrw: 10_000_000,
+              boxCostKrw: 400_000,
+              vatNetKrw: 4_500_000,
+              grossProfitKrw: 32_000_000,
+              grossProfitRate: 0.32,
+              profitExclShippingKrw: 24_000_000,
+              profitRateExclShipping: 24_000_000 / 85_000_000,
+            },
+            {
+              rowOrder: 1,
+              channelGroup: 'B2C',
+              salesTypeLabel: '입점몰',
+              siteName: '스마트스토어_생활살림',
+              ownerEntity: '벨로드',
+              generalSalesKrw: 9_000_000,
+              paidShippingKrw: 1_000_000,
+              confirmedSalesKrw: 10_000_000,
+              projectedMonthSalesKrw: 10_000_000,
+              feeRate: 0.06,
+              platformFeeKrw: 600_000,
+              expectedSettlementKrw: 9_400_000,
+              productCostKrw: 4_500_000,
+              parcelCount: 400,
+              actualShippingCostKrw: 780_000,
+              boxCostKrw: 32_000,
+              vatNetKrw: 500_000,
+              grossProfitKrw: 3_000_000,
+              grossProfitRate: 0.3,
+              profitExclShippingKrw: 2_500_000,
+              profitRateExclShipping: 2_500_000 / 9_000_000,
+            },
+          ],
+          skus: [
+            {
+              sku: '102257-0001',
+              productName: '푸어드 쌀통2kg',
+              quantity: 100,
+              orderCount: 50,
+              salesKrw: 2_000_000,
+              platformFeeKrw: 80_000,
+              unitCostKrw: 1800,
+              productCostKrw: 180_000,
+              shippingAndBoxCostKrw: 100_000,
+              netProfitKrw: 1_490_909,
+              profitRate: 0.745,
+              contributionShare: 0.02,
+              contributionGrade: 'S',
+              marginAlert: 'high',
+            },
+          ],
+        },
+        // Non-default 12/25 mid-month snapshot — MUST NOT be double-counted in annual mode!
+        {
+          reportMonth: '2026-12',
+          snapshotKey: '2026-12-25_excel',
+          snapshotType: 'excel_report',
+          title: '2026년 12월 확정(12/25)',
+          periodStart: '2026-12-01',
+          periodEnd: '2026-12-25',
+          asOfDate: '2026-12-25',
+          monthTotalDays: 31,
+          progressDays: 25,
+          generalProgressRate: 25 / 31,
+          coupangRocketRoundsTotal: 9,
+          coupangRocketRoundsDone: 7,
+          coupangProgressRate: 7 / 9,
+          isDefault: false,
+          confirmedSalesKrw: 99_999_999,
+          projectedMonthSalesKrw: 99_999_999,
+          expectedSettlementKrw: 90_000_000,
+          grossProfitKrw: 30_000_000,
+          grossProfitRate: 0.3,
+          channels: [
+            {
+              rowOrder: 0,
+              channelGroup: 'B2B',
+              salesTypeLabel: 'B2B',
+              siteName: '펀타스틱 B2B',
+              ownerEntity: '테이포프',
+              generalSalesKrw: 99_999_999,
+              confirmedSalesKrw: 99_999_999,
+              projectedMonthSalesKrw: 99_999_999,
+              grossProfitKrw: 30_000_000,
+              grossProfitRate: 0.3,
+            },
+          ],
+          skus: [
+            {
+              sku: '102257-0001',
+              productName: '푸어드 쌀통2kg',
+              quantity: 999,
+              orderCount: 999,
+              salesKrw: 99_000_000,
+              platformFeeKrw: 0,
+              unitCostKrw: 1800,
+              productCostKrw: 1_800_000,
+              shippingAndBoxCostKrw: 0,
+              netProfitKrw: 50_000_000,
+              profitRate: 0.5,
+              contributionShare: 0.9,
+              contributionGrade: 'S',
+              marginAlert: 'high',
+            },
+          ],
+        },
+        // Default 12/31 final snapshot — ONLY this one must be included for 2026-12!
+        {
+          reportMonth: '2026-12',
+          snapshotKey: '2026-12-31_final',
+          snapshotType: 'final_combined',
+          title: '2026년 12월 최종 마감',
+          periodStart: '2026-12-01',
+          periodEnd: '2026-12-31',
+          asOfDate: '2026-12-31',
+          monthTotalDays: 31,
+          progressDays: 31,
+          generalProgressRate: 1,
+          coupangRocketRoundsTotal: 9,
+          coupangRocketRoundsDone: 9,
+          coupangProgressRate: 1,
+          isDefault: true,
+          confirmedSalesKrw: 132_000_000,
+          projectedMonthSalesKrw: 132_000_000,
+          expectedSettlementKrw: 124_800_000,
+          grossProfitKrw: 42_000_000,
+          grossProfitRate: 42_000_000 / 132_000_000,
+          channels: [
+            {
+              rowOrder: 0,
+              channelGroup: 'B2B',
+              salesTypeLabel: 'B2B',
+              siteName: '펀타스틱 B2B',
+              ownerEntity: '테이포프',
+              generalSalesKrw: 102_000_000,
+              paidShippingKrw: 18_000_000,
+              confirmedSalesKrw: 120_000_000,
+              projectedMonthSalesKrw: 120_000_000,
+              feeRate: 0.04,
+              platformFeeKrw: 4_800_000,
+              expectedSettlementKrw: 115_200_000,
+              productCostKrw: 58_000_000,
+              parcelCount: 6000,
+              actualShippingCostKrw: 12_000_000,
+              boxCostKrw: 480_000,
+              vatNetKrw: 5_400_000,
+              grossProfitKrw: 38_400_000,
+              grossProfitRate: 0.32,
+              profitExclShippingKrw: 29_000_000,
+              profitRateExclShipping: 29_000_000 / 102_000_000,
+            },
+            {
+              rowOrder: 1,
+              channelGroup: 'B2C',
+              salesTypeLabel: '입점몰',
+              siteName: '스마트스토어_생활살림',
+              ownerEntity: '벨로드',
+              generalSalesKrw: 10_800_000,
+              paidShippingKrw: 1_200_000,
+              confirmedSalesKrw: 12_000_000,
+              projectedMonthSalesKrw: 12_000_000,
+              feeRate: 0.06,
+              platformFeeKrw: 720_000,
+              expectedSettlementKrw: 11_280_000,
+              productCostKrw: 5_400_000,
+              parcelCount: 480,
+              actualShippingCostKrw: 936_000,
+              boxCostKrw: 38_400,
+              vatNetKrw: 600_000,
+              grossProfitKrw: 3_600_000,
+              grossProfitRate: 0.3,
+              profitExclShippingKrw: 3_000_000,
+              profitRateExclShipping: 3_000_000 / 10_800_000,
+            },
+          ],
+          skus: [
+            {
+              sku: '102257-0001',
+              productName: '푸어드 쌀통2kg',
+              quantity: 120,
+              orderCount: 60,
+              salesKrw: 2_400_000,
+              platformFeeKrw: 96_000,
+              unitCostKrw: 1800,
+              productCostKrw: 216_000,
+              shippingAndBoxCostKrw: 120_000,
+              netProfitKrw: 1_789_091,
+              profitRate: 0.745,
+              contributionShare: 0.02,
+              contributionGrade: 'S',
+              marginAlert: 'high',
+            },
+          ],
+        },
+      ],
+    }
+
+    const postRes = await botSalesPost(
+      new NextRequest('https://app.example/api/bot/analytics/sales-reports', {
+        method: 'POST',
+        headers: botHeaders(),
+        body: JSON.stringify(annualPayload),
+      }),
+    )
+    expect(postRes.status).toBe(200)
+
+    const annualRes = await botSalesGet(
+      new NextRequest('https://app.example/api/bot/analytics/sales-reports?mode=annual&year=2026', {
+        method: 'GET',
+        headers: botHeaders(),
+      }),
+    )
+    expect(annualRes.status).toBe(200)
+    const annualJson = await annualRes.json()
+    expect(annualJson.mode).toBe('annual')
+    expect(annualJson.detail.includedMonths).toEqual(['2026-11', '2026-12'])
+    expect(annualJson.detail.snapshot.metadata.representativeSnapshotKeys).toEqual([
+      '2026-11-30_excel',
+      '2026-12-31_final',
+    ])
+
+    // Exact sum without double-counting 2026-12-25_excel:
+    // Tapeoff = 100M + 120M = 220M, Belload = 10M + 12M = 22M, Total = 242M
+    expect(annualJson.detail.grandTotal.confirmedSalesKrw).toBe(242_000_000)
+    expect(annualJson.detail.entitySummary.tapeoff.confirmedSalesKrw).toBe(220_000_000)
+    expect(annualJson.detail.entitySummary.belload.confirmedSalesKrw).toBe(22_000_000)
+    expect(
+      annualJson.detail.entitySummary.tapeoff.grossProfitKrw +
+        annualJson.detail.entitySummary.belload.grossProfitKrw,
+    ).toBe(annualJson.detail.entitySummary.all.grossProfitKrw)
+    expect(annualJson.detail.annualMonthlyEntitySeries).toHaveLength(2)
+    expect(annualJson.detail.channels.find((c: { siteName: string }) => c.siteName === '펀타스틱 B2B').activeMonths).toBe(2)
+
+    // SKU summed strictly from 11/30 + 12/31 (100 + 120 = 220, NOT +999 from 12/25!)
+    expect(annualJson.detail.skus).toHaveLength(1)
+    expect(annualJson.detail.skus[0].quantity).toBe(220)
+    expect(annualJson.detail.skus[0].salesKrw).toBe(4_400_000)
+
+    // Entity-filtered Bot API query
+    const belloadRes = await botSalesGet(
+      new NextRequest(
+        'https://app.example/api/bot/analytics/sales-reports?mode=annual&year=2026&entity=belload',
+        { method: 'GET', headers: botHeaders() },
+      ),
+    )
+    expect(belloadRes.status).toBe(200)
+    const belloadJson = await belloadRes.json()
+    expect(belloadJson.detail.grandTotal.confirmedSalesKrw).toBe(22_000_000)
+    expect(belloadJson.detail.channels).toHaveLength(1)
+    expect(belloadJson.detail.channels[0].siteName).toBe('스마트스토어_생활살림')
+  })
 })

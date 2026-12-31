@@ -13,12 +13,14 @@ import { authenticateBotOrderBulkIdentity } from '@/lib/bot-ingest/auth'
 import { assertMenuAccess, assertMenuEdit } from '@/lib/auth/menu-access'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import {
+  getSalesReportAnnualDetail,
   getSalesReportDetail,
   listSalesReportMonthlyHistory,
   listSalesReportSnapshots,
   parseSalesReportIngestPayload,
   upsertSalesReportData,
 } from '@/lib/analytics/sales-report-service'
+import { parseOwnerEntityParam } from '@/lib/analytics/sales-report-formulas'
 
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
@@ -51,20 +53,49 @@ export async function GET(req: NextRequest) {
   }
 
   const sp = req.nextUrl.searchParams
+  const mode = sp.get('mode')?.trim().toLowerCase() === 'annual' ? 'annual' : 'monthly'
+  const year = sp.get('year')?.trim() || '2026'
   const month = sp.get('month')?.trim() || null
   const snapshotKey = sp.get('snapshotKey')?.trim() || null
-  const includeDetail = sp.get('detail') === '1' || sp.get('detail') === 'true' || Boolean(snapshotKey)
+  const entity = parseOwnerEntityParam(sp.get('entity'))
+  const includeDetail =
+    mode === 'annual' ||
+    sp.get('detail') === '1' ||
+    sp.get('detail') === 'true' ||
+    Boolean(snapshotKey)
 
   try {
+    if (mode === 'annual') {
+      const detail = await getSalesReportAnnualDetail({
+        workspaceUserId,
+        year,
+        entity,
+      })
+      return NextResponse.json(
+        {
+          ok: true,
+          mode: 'annual',
+          year,
+          entity,
+          found: Boolean(detail),
+          detail,
+        },
+        { status: 200, headers: NO_STORE },
+      )
+    }
+
     if (includeDetail) {
       const detail = await getSalesReportDetail({
         workspaceUserId,
         reportMonth: month,
         snapshotKey,
+        entity,
       })
       return NextResponse.json(
         {
           ok: true,
+          mode: 'monthly',
+          entity,
           found: Boolean(detail),
           detail,
         },

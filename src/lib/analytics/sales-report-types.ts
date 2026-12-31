@@ -11,6 +11,16 @@ export type SalesReportSnapshotType =
 
 export type SalesChannelGroup = 'B2B' | 'SPECIAL' | 'B2C'
 
+export type SalesOwnerEntityKey = 'all' | 'tapeoff' | 'belload'
+
+export type SalesReportPeriodMode = 'monthly' | 'annual'
+
+export type SalesShippingAlertType =
+  | 'center_inbound'
+  | 'free_shipping_erosion'
+  | 'shipping_deficit'
+  | 'none'
+
 export type ContributionGrade = 'S' | 'A' | 'B' | 'C' | 'D' | 'F' | 'N'
 
 export type MarginAlertLevel = 'high' | 'healthy' | 'normal' | 'low' | 'negative'
@@ -54,6 +64,7 @@ export interface SalesReportChannelRowInput {
   prevMonthSamePeriodKrw?: number | null
   vsPrevSamePeriodRatio?: number | null
   orderCount?: number
+  activeMonths?: number
 }
 
 export interface SalesReportSkuRowInput {
@@ -220,7 +231,90 @@ export interface SalesReportSnapshotSummary {
   updatedAt: string
 }
 
+export interface SalesEntitySummaryItem {
+  entity: SalesOwnerEntityKey
+  label: string
+  confirmedSalesKrw: number
+  salesExclShippingKrw: number
+  paidShippingKrw: number
+  expectedSettlementKrw: number
+  platformFeeKrw: number
+  productCostKrw: number
+  actualShippingCostKrw: number
+  boxCostKrw: number
+  vatNetKrw: number
+  parcelCount: number
+  grossProfitKrw: number
+  grossProfitRate: number
+  profitExclShippingKrw: number
+  profitRateExclShipping: number
+  netShippingPnlKrw: number
+  salesShare: number
+  profitShare: number
+  activeChannelCount: number
+  totalChannelCount: number
+}
+
+export interface SalesShippingPnlMetrics {
+  pureProductSalesKrw: number
+  paidShippingKrw: number
+  confirmedSalesKrw: number
+  parcelCount: number
+  actualShippingCostKrw: number
+  boxCostKrw: number
+  totalLogisticsCostKrw: number
+  netShippingPnlKrw: number
+  avgShippingCostPerParcelKrw: number
+  avgNetShippingPerParcelKrw: number
+  shippingErosionRate: number
+  grossProfitRate: number
+  profitRateExclShipping: number
+  marginDiffPctPoints: number
+  marginInterpretation: string
+}
+
+export interface SalesChannelShippingAlert {
+  channelKey: string
+  siteName: string
+  mallAccountId?: string | null
+  channelGroup: SalesChannelGroup
+  ownerEntity: 'tapeoff' | 'belload'
+  alertType: SalesShippingAlertType
+  pureProductSalesKrw: number
+  paidShippingKrw: number
+  actualShippingCostKrw: number
+  boxCostKrw: number
+  totalLogisticsCostKrw: number
+  netShippingPnlKrw: number
+  erosionRate: number
+  grossProfitRate: number
+  profitRateExclShipping: number
+  badgeLabel: string
+  actionHint: string | null
+}
+
+export interface SalesReportMonthlyEntityPoint {
+  reportMonth: string
+  snapshotKey: string
+  totalSalesKrw: number
+  totalProfitKrw: number
+  totalProfitRate: number
+  tapeoffSalesKrw: number
+  tapeoffProfitKrw: number
+  tapeoffProfitRate: number
+  belloadSalesKrw: number
+  belloadProfitKrw: number
+  belloadProfitRate: number
+}
+
 export interface SalesReportDetailResponse {
+  periodMode?: SalesReportPeriodMode
+  reportYear?: string
+  includedMonths?: string[]
+  entityFilter?: SalesOwnerEntityKey
+  entitySummary?: Record<SalesOwnerEntityKey, SalesEntitySummaryItem>
+  shippingPnl?: SalesShippingPnlMetrics
+  annualMonthlyEntitySeries?: SalesReportMonthlyEntityPoint[]
   snapshot: SalesReportSnapshotSummary
   availableSnapshotsForMonth: SalesReportSnapshotSummary[]
   availableMonths: string[]

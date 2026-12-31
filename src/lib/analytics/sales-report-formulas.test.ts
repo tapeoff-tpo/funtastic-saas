@@ -3,9 +3,14 @@ import * as XLSX from 'xlsx'
 import {
   calculateChannelRowMetrics,
   calculateTopKpiProjections,
+  classifyChannelShippingAlert,
   classifyContributionGrade,
+  computeEntityBreakdown,
   computeGroupSubtotalsAndTotal,
+  computeShippingPnlMetrics,
+  getChannelShippingAlerts,
   normalizeOrderIdForDedupe,
+  normalizeOwnerEntity,
 } from './sales-report-formulas'
 import { parseSalesReportWorkbook } from './sales-report-parser'
 import { buildLiveSalesReportFromOrders } from './sales-report-live'
@@ -390,5 +395,235 @@ describe('sales-report 19-sheet Excel formula parity', () => {
     expect(parsed.snapshot.skus[0].sku).toBe('112226-0001')
     expect(JSON.stringify(parsed)).not.toContain('홍길동_SECRET_PII')
     expect(JSON.stringify(parsed)).not.toContain('601999999999')
+  })
+
+  it('splits Tapeoff vs Belload with 0-won discrepancy across all additive metrics', () => {
+    const baseRow = (
+      overrides: Partial<SalesReportChannelRowInput>,
+    ): SalesReportChannelRowInput => ({
+      rowOrder: 0,
+      channelGroup: 'B2C',
+      salesTypeLabel: '입점몰',
+      siteName: '테스트',
+      generalSalesKrw: 0,
+      alwaysEventSalesKrw: 0,
+      eventSalesKrw: 0,
+      paidShippingKrw: 0,
+      confirmedSalesKrw: 0,
+      expectedRemainingSalesKrw: 0,
+      projectedMonthSalesKrw: 0,
+      feeRate: 0,
+      platformFeeKrw: 0,
+      expectedSettlementKrw: 0,
+      productCostKrw: 0,
+      vatNetKrw: 0,
+      parcelCount: 0,
+      actualShippingCostKrw: 0,
+      boxCostKrw: 0,
+      grossProfitKrw: 0,
+      grossProfitRate: 0,
+      netSalesExclShippingKrw: 0,
+      profitExclShippingKrw: 0,
+      profitRateExclShipping: 0,
+      otherInputVatKrw: 0,
+      purchaseCostVatKrw: 0,
+      salesVatKrw: 0,
+      ...overrides,
+    })
+
+    const channels: SalesReportChannelRowInput[] = [
+      baseRow({
+        rowOrder: 0,
+        channelGroup: 'B2B',
+        salesTypeLabel: 'B2B',
+        siteName: '펀타스틱 B2B',
+        ownerEntity: '테이포프',
+        generalSalesKrw: 50_000_000,
+        paidShippingKrw: 9_000_000,
+        confirmedSalesKrw: 59_000_000,
+        platformFeeKrw: 2_360_000,
+        expectedSettlementKrw: 56_640_000,
+        productCostKrw: 28_000_000,
+        parcelCount: 3000,
+        actualShippingCostKrw: 5_850_000,
+        boxCostKrw: 240_000,
+        vatNetKrw: 2_818_182,
+        grossProfitKrw: 19_500_000,
+        grossProfitRate: 19_500_000 / 59_000_000,
+        profitExclShippingKrw: 15_000_000,
+        profitRateExclShipping: 15_000_000 / 50_000_000,
+      }),
+      baseRow({
+        rowOrder: 1,
+        channelGroup: 'B2C',
+        salesTypeLabel: '입점몰',
+        siteName: '쿠팡',
+        ownerEntity: '벨로드',
+        generalSalesKrw: 4_000_000,
+        paidShippingKrw: 300_000,
+        confirmedSalesKrw: 4_300_000,
+        platformFeeKrw: 473_000,
+        expectedSettlementKrw: 3_827_000,
+        productCostKrw: 1_800_000,
+        parcelCount: 220,
+        actualShippingCostKrw: 429_000,
+        boxCostKrw: 17_600,
+        vatNetKrw: 227_273,
+        grossProfitKrw: 1_410_000,
+        grossProfitRate: 1_410_000 / 4_300_000,
+        profitExclShippingKrw: 1_200_000,
+        profitRateExclShipping: 1_200_000 / 4_000_000,
+      }),
+      baseRow({
+        rowOrder: 2,
+        channelGroup: 'B2C',
+        salesTypeLabel: '입점몰',
+        siteName: '스마트스토어_생활살림',
+        ownerEntity: '벨로드',
+        generalSalesKrw: 6_000_000,
+        paidShippingKrw: 700_000,
+        confirmedSalesKrw: 6_700_000,
+        platformFeeKrw: 402_000,
+        expectedSettlementKrw: 6_298_000,
+        productCostKrw: 2_600_000,
+        parcelCount: 310,
+        actualShippingCostKrw: 604_500,
+        boxCostKrw: 24_800,
+        vatNetKrw: 372_727,
+        grossProfitKrw: 2_780_000,
+        grossProfitRate: 2_780_000 / 6_700_000,
+        profitExclShippingKrw: 2_200_000,
+        profitRateExclShipping: 2_200_000 / 6_000_000,
+      }),
+    ]
+
+    // `쿠팡` with ownerEntity='벨로드' must classify as belload even though siteName does not say 벨로드
+    expect(normalizeOwnerEntity(channels[1])).toBe('belload')
+    expect(normalizeOwnerEntity({ siteName: '벨로드 스마트스토어' })).toBe('belload')
+    expect(normalizeOwnerEntity(channels[0])).toBe('tapeoff')
+
+    const breakdown = computeEntityBreakdown(channels)
+    expect(breakdown.tapeoff.confirmedSalesKrw + breakdown.belload.confirmedSalesKrw).toBe(
+      breakdown.all.confirmedSalesKrw,
+    )
+    expect(breakdown.tapeoff.expectedSettlementKrw + breakdown.belload.expectedSettlementKrw).toBe(
+      breakdown.all.expectedSettlementKrw,
+    )
+    expect(breakdown.tapeoff.productCostKrw + breakdown.belload.productCostKrw).toBe(
+      breakdown.all.productCostKrw,
+    )
+    expect(breakdown.tapeoff.actualShippingCostKrw + breakdown.belload.actualShippingCostKrw).toBe(
+      breakdown.all.actualShippingCostKrw,
+    )
+    expect(breakdown.tapeoff.boxCostKrw + breakdown.belload.boxCostKrw).toBe(
+      breakdown.all.boxCostKrw,
+    )
+    expect(breakdown.tapeoff.vatNetKrw + breakdown.belload.vatNetKrw).toBe(
+      breakdown.all.vatNetKrw,
+    )
+    expect(breakdown.tapeoff.netShippingPnlKrw + breakdown.belload.netShippingPnlKrw).toBe(
+      breakdown.all.netShippingPnlKrw,
+    )
+    expect(breakdown.tapeoff.grossProfitKrw + breakdown.belload.grossProfitKrw).toBe(
+      breakdown.all.grossProfitKrw,
+    )
+    expect(breakdown.tapeoff.profitExclShippingKrw + breakdown.belload.profitExclShippingKrw).toBe(
+      breakdown.all.profitExclShippingKrw,
+    )
+    expect(breakdown.belload.activeChannelCount).toBe(2)
+    expect(breakdown.tapeoff.activeChannelCount).toBe(1)
+  })
+
+  it('computes Shipping P&L Bridge and classifies center-inbound vs free-shipping erosion (>=10%) alerts', () => {
+    const metrics = computeShippingPnlMetrics({
+      generalSalesKrw: 100_000_000,
+      alwaysEventSalesKrw: 0,
+      eventSalesKrw: 0,
+      paidShippingKrw: 15_000_000,
+      confirmedSalesKrw: 115_000_000,
+      parcelCount: 5000,
+      actualShippingCostKrw: 10_000_000,
+      boxCostKrw: 500_000,
+      grossProfitRate: 0.34,
+      profitRateExclShipping: 0.31,
+    })
+
+    // 15,000,000 - 10,000,000 - 500,000 = +4,500,000
+    expect(metrics.netShippingPnlKrw).toBe(4_500_000)
+    expect(metrics.totalLogisticsCostKrw).toBe(10_500_000)
+    expect(metrics.avgShippingCostPerParcelKrw).toBe(2000)
+    expect(metrics.avgNetShippingPerParcelKrw).toBe(900)
+    expect(metrics.shippingErosionRate).toBe(0)
+    expect(metrics.marginDiffPctPoints).toBe(3)
+
+    const rocketRow: SalesReportChannelRowInput = {
+      rowOrder: 0,
+      channelGroup: 'SPECIAL',
+      salesTypeLabel: '특수몰',
+      siteName: '쿠팡 로켓배송(신)',
+      ownerEntity: '테이포프',
+      generalSalesKrw: 31_380_420,
+      alwaysEventSalesKrw: 0,
+      eventSalesKrw: 0,
+      paidShippingKrw: 0,
+      confirmedSalesKrw: 31_380_420,
+      expectedRemainingSalesKrw: 0,
+      projectedMonthSalesKrw: 31_380_420,
+      feeRate: 0,
+      platformFeeKrw: 0,
+      expectedSettlementKrw: 31_380_420,
+      productCostKrw: 20_000_000,
+      vatNetKrw: 1_000_000,
+      parcelCount: 0,
+      actualShippingCostKrw: 1_094_514,
+      boxCostKrw: 0,
+      grossProfitKrw: 9_360_000,
+      grossProfitRate: 0.2983,
+      netSalesExclShippingKrw: 31_380_420,
+      profitExclShippingKrw: 8_538_000,
+      profitRateExclShipping: 0.2721,
+      otherInputVatKrw: 0,
+      purchaseCostVatKrw: 0,
+      salesVatKrw: 0,
+    }
+
+    const ablyRow: SalesReportChannelRowInput = {
+      ...rocketRow,
+      rowOrder: 1,
+      channelGroup: 'B2C',
+      salesTypeLabel: '입점몰',
+      siteName: '에이블리',
+      generalSalesKrw: 2_668_948,
+      confirmedSalesKrw: 2_668_948,
+      actualShippingCostKrw: 570_000,
+      boxCostKrw: 29_387,
+      grossProfitRate: 0.3211,
+      profitRateExclShipping: 0.5019,
+    }
+
+    const surplusRow: SalesReportChannelRowInput = {
+      ...rocketRow,
+      rowOrder: 2,
+      channelGroup: 'B2B',
+      salesTypeLabel: 'B2B',
+      siteName: '펀타스틱 B2B',
+      generalSalesKrw: 50_000_000,
+      paidShippingKrw: 9_000_000,
+      confirmedSalesKrw: 59_000_000,
+      actualShippingCostKrw: 6_000_000,
+      boxCostKrw: 250_000,
+    }
+
+    expect(classifyChannelShippingAlert(rocketRow).alertType).toBe('center_inbound')
+    const ablyAlert = classifyChannelShippingAlert(ablyRow)
+    expect(ablyAlert.alertType).toBe('free_shipping_erosion')
+    expect(ablyAlert.erosionRate).toBeCloseTo(0.2246, 3)
+    expect(ablyAlert.actionHint).toContain('객단가 상향')
+    expect(classifyChannelShippingAlert(surplusRow).alertType).toBe('none')
+
+    const alerts = getChannelShippingAlerts([surplusRow, ablyRow, rocketRow])
+    expect(alerts).toHaveLength(2)
+    expect(alerts[0].siteName).toBe('쿠팡 로켓배송(신)') // worst deficit first
+    expect(alerts[1].siteName).toBe('에이블리')
   })
 })

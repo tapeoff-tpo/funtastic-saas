@@ -17,13 +17,26 @@ import {
   salesReportSkuRows,
   salesReportSnapshots,
 } from '@/lib/db/schema'
-import { computeGroupSubtotalsAndTotal, roundNum } from './sales-report-formulas'
+import {
+  classifyContributionGrade,
+  classifyMarginAlert,
+  computeEntityBreakdown,
+  computeGroupSubtotalsAndTotal,
+  computeShippingPnlMetrics,
+  filterChannelsByEntity,
+  formatOwnerEntityLabel,
+  normalizeOwnerEntity,
+  roundNum,
+  safeDiv,
+} from './sales-report-formulas'
 import type {
   ContributionGrade,
   MarginAlertLevel,
   SalesChannelGroup,
+  SalesOwnerEntityKey,
   SalesReportChannelRowInput,
   SalesReportDetailResponse,
+  SalesReportMonthlyEntityPoint,
   SalesReportMonthlyHistoryInput,
   SalesReportSkuRowInput,
   SalesReportSnapshotInput,
@@ -738,10 +751,127 @@ export async function getLatestImportCostMapBySku(
   return result
 }
 
+const SNAPSHOT_TYPE_PRIORITY: Record<SalesReportSnapshotType, number> = {
+  final_combined: 4,
+  excel_report: 3,
+  historical_summary: 2,
+  live_aggregate: 1,
+}
+
+/**
+ * Picks strictly ONE representative snapshot per month for a given year
+ * (prevents double-counting e.g. `2026-12-25_excel` + `2026-12-31_final`).
+ */
+export function selectRepresentativeSnapshotsForYear(
+  allSnapshots: SalesReportSnapshotSummary[],
+  year: string,
+): SalesReportSnapshotSummary[] {
+  const byMonth = new Map<string, SalesReportSnapshotSummary[]>()
+  for (const snap of allSnapshots) {
+    if (!snap.reportMonth.startsWith(`${year}-`)) continue
+    const list = byMonth.get(snap.reportMonth) ?? []
+    list.push(snap)
+    byMonth.set(snap.reportMonth, list)
+  }
+
+  const picked: SalesReportSnapshotSummary[] = []
+  const sortedMonths = Array.from(byMonth.keys()).sort((a, b) => a.localeCompare(b))
+  for (const month of sortedMonths) {
+    const candidates = byMonth.get(month) ?? []
+    candidates.sort((a, b) => {
+      if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1
+      const pDiff =
+        (SNAPSHOT_TYPE_PRIORITY[b.snapshotType] ?? 0) -
+        (SNAPSHOT_TYPE_PRIORITY[a.snapshotType] ?? 0)
+      if (pDiff !== 0) return pDiff
+      if (a.asOfDate !== b.asOfDate) return b.asOfDate.localeCompare(a.asOfDate)
+      return b.updatedAt.localeCompare(a.updatedAt)
+    })
+    if (candidates[0]) picked.push(candidates[0])
+  }
+  return picked
+}
+
+async function fetchMonthlyEntitySeriesForYear(
+  repSnapshots: SalesReportSnapshotSummary[],
+): Promise<SalesReportMonthlyEntityPoint[]> {
+  if (repSnapshots.length === 0) return []
+  const snapshotIds = repSnapshots.map((s) => s.id)
+  const rows = await db
+    .select({
+      snapshotId: salesReportChannelRows.snapshotId,
+      ownerEntity: salesReportChannelRows.ownerEntity,
+      siteName: salesReportChannelRows.siteName,
+      mallName: salesReportChannelRows.mallName,
+      mallAccountId: salesReportChannelRows.mallAccountId,
+      excludedFromSubtotal: salesReportChannelRows.excludedFromSubtotal,
+      confirmedSalesKrw: salesReportChannelRows.confirmedSalesKrw,
+      grossProfitKrw: salesReportChannelRows.grossProfitKrw,
+    })
+    .from(salesReportChannelRows)
+    .where(inArray(salesReportChannelRows.snapshotId, snapshotIds))
+
+  const accBySnapId = new Map<
+    string,
+    {
+      tapeoffSalesKrw: number
+      tapeoffProfitKrw: number
+      belloadSalesKrw: number
+      belloadProfitKrw: number
+    }
+  >()
+
+  for (const r of rows) {
+    if (r.excludedFromSubtotal) continue
+    const bucket = accBySnapId.get(r.snapshotId) ?? {
+      tapeoffSalesKrw: 0,
+      tapeoffProfitKrw: 0,
+      belloadSalesKrw: 0,
+      belloadProfitKrw: 0,
+    }
+    const entity = normalizeOwnerEntity(r)
+    const sales = toNum(r.confirmedSalesKrw)
+    const profit = toNum(r.grossProfitKrw)
+    if (entity === 'belload') {
+      bucket.belloadSalesKrw += sales
+      bucket.belloadProfitKrw += profit
+    } else {
+      bucket.tapeoffSalesKrw += sales
+      bucket.tapeoffProfitKrw += profit
+    }
+    accBySnapId.set(r.snapshotId, bucket)
+  }
+
+  return repSnapshots.map((snap) => {
+    const acc = accBySnapId.get(snap.id) ?? {
+      tapeoffSalesKrw: 0,
+      tapeoffProfitKrw: 0,
+      belloadSalesKrw: 0,
+      belloadProfitKrw: 0,
+    }
+    const totalSalesKrw = acc.tapeoffSalesKrw + acc.belloadSalesKrw
+    const totalProfitKrw = acc.tapeoffProfitKrw + acc.belloadProfitKrw
+    return {
+      reportMonth: snap.reportMonth,
+      snapshotKey: snap.snapshotKey,
+      totalSalesKrw: roundNum(totalSalesKrw, 2),
+      totalProfitKrw: roundNum(totalProfitKrw, 2),
+      totalProfitRate: roundNum(safeDiv(totalProfitKrw, totalSalesKrw), 6),
+      tapeoffSalesKrw: roundNum(acc.tapeoffSalesKrw, 2),
+      tapeoffProfitKrw: roundNum(acc.tapeoffProfitKrw, 2),
+      tapeoffProfitRate: roundNum(safeDiv(acc.tapeoffProfitKrw, acc.tapeoffSalesKrw), 6),
+      belloadSalesKrw: roundNum(acc.belloadSalesKrw, 2),
+      belloadProfitKrw: roundNum(acc.belloadProfitKrw, 2),
+      belloadProfitRate: roundNum(safeDiv(acc.belloadProfitKrw, acc.belloadSalesKrw), 6),
+    }
+  })
+}
+
 export async function getSalesReportDetail(params: {
   workspaceUserId: string
   reportMonth?: string | null
   snapshotKey?: string | null
+  entity?: SalesOwnerEntityKey
 }): Promise<SalesReportDetailResponse | null> {
   const [allSnapshots, monthlyHistory] = await Promise.all([
     listSalesReportSnapshots(params.workspaceUserId),
@@ -770,7 +900,10 @@ export async function getSalesReportDetail(params: {
 
   if (!selectedSnapshot) return null
 
-  const [channelDbRows, skuDbRows] = await Promise.all([
+  const targetYear = targetMonth.slice(0, 4)
+  const yearRepSnapshots = selectRepresentativeSnapshotsForYear(allSnapshots, targetYear)
+
+  const [channelDbRows, skuDbRows, annualMonthlyEntitySeries] = await Promise.all([
     db
       .select()
       .from(salesReportChannelRows)
@@ -781,16 +914,17 @@ export async function getSalesReportDetail(params: {
       .from(salesReportSkuRows)
       .where(eq(salesReportSkuRows.snapshotId, selectedSnapshot.id))
       .orderBy(desc(salesReportSkuRows.salesKrw)),
+    fetchMonthlyEntitySeriesForYear(yearRepSnapshots),
   ])
 
-  const channels: SalesReportChannelRowInput[] = channelDbRows.map((r) => ({
+  const allChannels: SalesReportChannelRowInput[] = channelDbRows.map((r) => ({
     rowOrder: r.rowOrder,
     channelGroup: r.channelGroup as SalesChannelGroup,
     salesTypeLabel: r.salesTypeLabel,
     siteName: r.siteName,
     mallName: r.mallName,
     mallAccountId: r.mallAccountId,
-    ownerEntity: r.ownerEntity,
+    ownerEntity: r.ownerEntity ?? formatOwnerEntityLabel(normalizeOwnerEntity(r)),
     excludedFromSubtotal: r.excludedFromSubtotal,
     generalSalesKrw: toNum(r.generalSalesKrw),
     alwaysEventSalesKrw: toNum(r.alwaysEventSalesKrw),
@@ -823,6 +957,10 @@ export async function getSalesReportDetail(params: {
     vsPrevSamePeriodRatio: toOptNum(r.vsPrevSamePeriodRatio),
     orderCount: r.orderCount,
   }))
+
+  const entityFilter: SalesOwnerEntityKey = params.entity ?? 'all'
+  const entitySummary = computeEntityBreakdown(allChannels)
+  const channels = filterChannelsByEntity(allChannels, entityFilter)
 
   // Enrich SKUs with latest landed import cost from `cost_import_batch_items` (0081)
   const skuList = skuDbRows.map((r) => r.sku)
@@ -878,10 +1016,471 @@ export async function getSalesReportDetail(params: {
   })
 
   const { groupSubtotals, grandTotal } = computeGroupSubtotalsAndTotal(channels)
+  const shippingPnl = computeShippingPnlMetrics(grandTotal)
 
   return {
+    periodMode: 'monthly',
+    reportYear: targetYear,
+    includedMonths: [targetMonth],
+    entityFilter,
+    entitySummary,
+    shippingPnl,
+    annualMonthlyEntitySeries,
     snapshot: selectedSnapshot,
     availableSnapshotsForMonth,
+    availableMonths,
+    groupSubtotals,
+    grandTotal,
+    channels,
+    skus,
+    skuSummary: {
+      totalSkus: skus.length,
+      activeSkus: skus.filter((s) => s.salesKrw > 0).length,
+      gradeCounts,
+      negativeMarginCount,
+      lowMarginCount,
+      highMarginCount,
+      withLatestImportCostCount,
+    },
+    monthlyHistory,
+  }
+}
+
+/**
+ * Aggregates full-year cumulative performance (e.g., 2026-01 ~ 2026-12) using
+ * strictly ONE representative snapshot per month (`isDefault = true`, never double-counting
+ * mid-month & final snapshots for the same month).
+ */
+export async function getSalesReportAnnualDetail(params: {
+  workspaceUserId: string
+  year?: string | null
+  entity?: SalesOwnerEntityKey
+}): Promise<SalesReportDetailResponse | null> {
+  const [allSnapshots, monthlyHistory] = await Promise.all([
+    listSalesReportSnapshots(params.workspaceUserId),
+    listSalesReportMonthlyHistory(params.workspaceUserId),
+  ])
+
+  if (allSnapshots.length === 0) return null
+
+  const availableMonths = Array.from(new Set(allSnapshots.map((s) => s.reportMonth))).sort((a, b) =>
+    b.localeCompare(a),
+  )
+  const targetYear =
+    params.year && /^\d{4}$/.test(params.year)
+      ? params.year
+      : (availableMonths[0]?.slice(0, 4) ?? '2026')
+
+  const repSnapshots = selectRepresentativeSnapshotsForYear(allSnapshots, targetYear)
+  if (repSnapshots.length === 0) return null
+
+  const snapshotIds = repSnapshots.map((s) => s.id)
+  const snapById = new Map(repSnapshots.map((s) => [s.id, s]))
+
+  const [channelDbRows, skuDbRows] = await Promise.all([
+    db
+      .select()
+      .from(salesReportChannelRows)
+      .where(inArray(salesReportChannelRows.snapshotId, snapshotIds))
+      .orderBy(asc(salesReportChannelRows.rowOrder)),
+    db
+      .select()
+      .from(salesReportSkuRows)
+      .where(inArray(salesReportSkuRows.snapshotId, snapshotIds)),
+  ])
+
+  // 1. Monthly entity series (Jan..Dec Tapeoff vs Belload)
+  const monthEntityAcc = new Map<
+    string,
+    {
+      tapeoffSalesKrw: number
+      tapeoffProfitKrw: number
+      belloadSalesKrw: number
+      belloadProfitKrw: number
+    }
+  >()
+
+  // 2. Cumulative channel rows keyed by (entity, channelGroup, siteName, mallAccountId)
+  const channelAccMap = new Map<
+    string,
+    {
+      row: SalesReportChannelRowInput
+      activeMonthSet: Set<string>
+      minRowOrder: number
+    }
+  >()
+
+  for (const r of channelDbRows) {
+    const snap = snapById.get(r.snapshotId)
+    const entity = normalizeOwnerEntity(r)
+    const sales = toNum(r.confirmedSalesKrw)
+    const profit = toNum(r.grossProfitKrw)
+
+    if (snap && !r.excludedFromSubtotal) {
+      const mAcc = monthEntityAcc.get(snap.id) ?? {
+        tapeoffSalesKrw: 0,
+        tapeoffProfitKrw: 0,
+        belloadSalesKrw: 0,
+        belloadProfitKrw: 0,
+      }
+      if (entity === 'belload') {
+        mAcc.belloadSalesKrw += sales
+        mAcc.belloadProfitKrw += profit
+      } else {
+        mAcc.tapeoffSalesKrw += sales
+        mAcc.tapeoffProfitKrw += profit
+      }
+      monthEntityAcc.set(snap.id, mAcc)
+    }
+
+    const chGroup = r.channelGroup as SalesChannelGroup
+    const accKey = `${entity}::${chGroup}::${r.siteName}::${r.mallAccountId ?? ''}`
+    let entry = channelAccMap.get(accKey)
+    if (!entry) {
+      entry = {
+        row: {
+          rowOrder: r.rowOrder,
+          channelGroup: chGroup,
+          salesTypeLabel: r.salesTypeLabel,
+          siteName: r.siteName,
+          mallName: r.mallName,
+          mallAccountId: r.mallAccountId,
+          ownerEntity: formatOwnerEntityLabel(entity),
+          excludedFromSubtotal: r.excludedFromSubtotal,
+          generalSalesKrw: 0,
+          alwaysEventSalesKrw: 0,
+          eventSalesKrw: 0,
+          paidShippingKrw: 0,
+          confirmedSalesKrw: 0,
+          expectedRemainingSalesKrw: 0,
+          projectedMonthSalesKrw: 0,
+          feeRate: toOptNum(r.feeRate),
+          platformFeeKrw: 0,
+          expectedSettlementKrw: 0,
+          productCostKrw: 0,
+          vatNetKrw: 0,
+          parcelCount: 0,
+          actualShippingCostKrw: 0,
+          boxCostKrw: 0,
+          grossProfitKrw: 0,
+          grossProfitRate: 0,
+          netSalesExclShippingKrw: 0,
+          profitExclShippingKrw: 0,
+          profitRateExclShipping: 0,
+          otherInputVatKrw: 0,
+          purchaseCostVatKrw: 0,
+          salesVatKrw: 0,
+          orderCount: 0,
+          activeMonths: 0,
+        },
+        activeMonthSet: new Set<string>(),
+        minRowOrder: r.rowOrder,
+      }
+      channelAccMap.set(accKey, entry)
+    }
+
+    const target = entry.row
+    target.generalSalesKrw += toNum(r.generalSalesKrw)
+    target.alwaysEventSalesKrw += toNum(r.alwaysEventSalesKrw)
+    target.eventSalesKrw += toNum(r.eventSalesKrw)
+    target.paidShippingKrw += toNum(r.paidShippingKrw)
+    target.confirmedSalesKrw += sales
+    target.expectedRemainingSalesKrw += toNum(r.expectedRemainingSalesKrw)
+    target.projectedMonthSalesKrw += toNum(r.projectedMonthSalesKrw)
+    target.platformFeeKrw += toNum(r.platformFeeKrw)
+    target.expectedSettlementKrw += toNum(r.expectedSettlementKrw)
+    target.productCostKrw += toNum(r.productCostKrw)
+    target.vatNetKrw += toNum(r.vatNetKrw)
+    target.parcelCount += r.parcelCount
+    target.actualShippingCostKrw += toNum(r.actualShippingCostKrw)
+    target.boxCostKrw += toNum(r.boxCostKrw)
+    target.grossProfitKrw += profit
+    target.netSalesExclShippingKrw += toNum(r.netSalesExclShippingKrw)
+    target.profitExclShippingKrw += toNum(r.profitExclShippingKrw)
+    target.otherInputVatKrw += toNum(r.otherInputVatKrw)
+    target.purchaseCostVatKrw += toNum(r.purchaseCostVatKrw)
+    target.salesVatKrw += toNum(r.salesVatKrw)
+    target.orderCount = (target.orderCount ?? 0) + r.orderCount
+    if (r.rowOrder < entry.minRowOrder) entry.minRowOrder = r.rowOrder
+    if (snap && sales > 0) {
+      entry.activeMonthSet.add(snap.reportMonth)
+    }
+  }
+
+  const groupRank: Record<SalesChannelGroup, number> = { B2B: 0, SPECIAL: 1, B2C: 2 }
+  const allAnnualChannels: SalesReportChannelRowInput[] = Array.from(channelAccMap.values())
+    .sort((a, b) => {
+      const gDiff = groupRank[a.row.channelGroup] - groupRank[b.row.channelGroup]
+      if (gDiff !== 0) return gDiff
+      return b.row.confirmedSalesKrw - a.row.confirmedSalesKrw
+    })
+    .map((entry, idx) => {
+      const r = entry.row
+      const pureSales = r.generalSalesKrw + r.alwaysEventSalesKrw + r.eventSalesKrw
+      return {
+        ...r,
+        rowOrder: idx,
+        feeRate:
+          r.confirmedSalesKrw > 0 ? roundNum(safeDiv(r.platformFeeKrw, r.confirmedSalesKrw), 6) : r.feeRate,
+        grossProfitRate: roundNum(safeDiv(r.grossProfitKrw, r.confirmedSalesKrw), 6),
+        profitRateExclShipping: roundNum(safeDiv(r.profitExclShippingKrw, pureSales), 6),
+        activeMonths: entry.activeMonthSet.size,
+      }
+    })
+
+  const annualMonthlyEntitySeries: SalesReportMonthlyEntityPoint[] = repSnapshots.map((snap) => {
+    const acc = monthEntityAcc.get(snap.id) ?? {
+      tapeoffSalesKrw: 0,
+      tapeoffProfitKrw: 0,
+      belloadSalesKrw: 0,
+      belloadProfitKrw: 0,
+    }
+    const totalSalesKrw = acc.tapeoffSalesKrw + acc.belloadSalesKrw
+    const totalProfitKrw = acc.tapeoffProfitKrw + acc.belloadProfitKrw
+    return {
+      reportMonth: snap.reportMonth,
+      snapshotKey: snap.snapshotKey,
+      totalSalesKrw: roundNum(totalSalesKrw, 2),
+      totalProfitKrw: roundNum(totalProfitKrw, 2),
+      totalProfitRate: roundNum(safeDiv(totalProfitKrw, totalSalesKrw), 6),
+      tapeoffSalesKrw: roundNum(acc.tapeoffSalesKrw, 2),
+      tapeoffProfitKrw: roundNum(acc.tapeoffProfitKrw, 2),
+      tapeoffProfitRate: roundNum(safeDiv(acc.tapeoffProfitKrw, acc.tapeoffSalesKrw), 6),
+      belloadSalesKrw: roundNum(acc.belloadSalesKrw, 2),
+      belloadProfitKrw: roundNum(acc.belloadProfitKrw, 2),
+      belloadProfitRate: roundNum(safeDiv(acc.belloadProfitKrw, acc.belloadSalesKrw), 6),
+    }
+  })
+
+  // 3. Aggregate SKU rows across the year
+  const skuAccMap = new Map<
+    string,
+    {
+      sku: string
+      productName: string
+      optionName: string | null
+      quantity: number
+      orderCount: number
+      salesKrw: number
+      platformFeeKrw: number
+      productCostKrw: number
+      shippingAndBoxCostKrw: number
+      netProfitKrw: number
+      latestImportUnitCostKrw: number | null
+      latestImportBatchCode: string | null
+      isNewProduct: boolean
+      latestMonth: string
+    }
+  >()
+
+  let totalSkuSales = 0
+  for (const r of skuDbRows) {
+    const snap = snapById.get(r.snapshotId)
+    const snapMonth = snap?.reportMonth ?? ''
+    const salesKrw = toNum(r.salesKrw)
+    totalSkuSales += salesKrw
+
+    let acc = skuAccMap.get(r.sku)
+    if (!acc) {
+      acc = {
+        sku: r.sku,
+        productName: r.productName,
+        optionName: r.optionName,
+        quantity: 0,
+        orderCount: 0,
+        salesKrw: 0,
+        platformFeeKrw: 0,
+        productCostKrw: 0,
+        shippingAndBoxCostKrw: 0,
+        netProfitKrw: 0,
+        latestImportUnitCostKrw: toOptNum(r.latestImportUnitCostKrw),
+        latestImportBatchCode: r.latestImportBatchCode ?? null,
+        isNewProduct: Boolean(r.isNewProduct),
+        latestMonth: snapMonth,
+      }
+      skuAccMap.set(r.sku, acc)
+    }
+
+    acc.quantity += r.quantity
+    acc.orderCount += r.orderCount
+    acc.salesKrw += salesKrw
+    acc.platformFeeKrw += toNum(r.platformFeeKrw)
+    acc.productCostKrw += toNum(r.productCostKrw)
+    acc.shippingAndBoxCostKrw += toNum(r.shippingAndBoxCostKrw)
+    acc.netProfitKrw += toNum(r.netProfitKrw)
+    if (snapMonth >= acc.latestMonth) {
+      acc.latestMonth = snapMonth
+      if (r.productName) acc.productName = r.productName
+      if (r.optionName) acc.optionName = r.optionName
+      const imp = toOptNum(r.latestImportUnitCostKrw)
+      if (imp !== null) {
+        acc.latestImportUnitCostKrw = imp
+        acc.latestImportBatchCode = r.latestImportBatchCode ?? acc.latestImportBatchCode
+      }
+    }
+  }
+
+  const skuKeys = Array.from(skuAccMap.keys())
+  const latestImportCostMap = await getLatestImportCostMapBySku(params.workspaceUserId, skuKeys)
+
+  const gradeCounts: Record<ContributionGrade, number> = {
+    S: 0,
+    A: 0,
+    B: 0,
+    C: 0,
+    D: 0,
+    F: 0,
+    N: 0,
+  }
+  let negativeMarginCount = 0
+  let lowMarginCount = 0
+  let highMarginCount = 0
+  let withLatestImportCostCount = 0
+
+  const skus: SalesReportSkuRowInput[] = Array.from(skuAccMap.values())
+    .sort((a, b) => b.salesKrw - a.salesKrw)
+    .map((acc) => {
+      const liveImport = latestImportCostMap.get(acc.sku)
+      const latestImportUnitCostKrw = liveImport?.unitCostKrw ?? acc.latestImportUnitCostKrw
+      const latestImportBatchCode = liveImport?.batchCode ?? acc.latestImportBatchCode ?? null
+      if (latestImportUnitCostKrw !== null) withLatestImportCostCount++
+
+      const unitCostKrw = acc.quantity > 0 ? roundNum(acc.productCostKrw / acc.quantity, 2) : null
+      const profitRate = roundNum(safeDiv(acc.netProfitKrw, acc.salesKrw), 6)
+      const { contributionShare, contributionGrade } = classifyContributionGrade(
+        acc.salesKrw,
+        totalSkuSales,
+        acc.isNewProduct,
+      )
+      const marginAlert = classifyMarginAlert(profitRate, acc.salesKrw)
+
+      if (contributionGrade in gradeCounts) gradeCounts[contributionGrade]++
+      if (marginAlert === 'negative') negativeMarginCount++
+      else if (marginAlert === 'low') lowMarginCount++
+      else if (marginAlert === 'high') highMarginCount++
+
+      return {
+        sku: acc.sku,
+        productName: acc.productName,
+        optionName: acc.optionName,
+        quantity: acc.quantity,
+        orderCount: acc.orderCount,
+        salesKrw: roundNum(acc.salesKrw, 2),
+        platformFeeKrw: roundNum(acc.platformFeeKrw, 2),
+        unitCostKrw,
+        latestImportUnitCostKrw,
+        latestImportBatchCode,
+        productCostKrw: roundNum(acc.productCostKrw, 2),
+        shippingAndBoxCostKrw: roundNum(acc.shippingAndBoxCostKrw, 2),
+        netProfitKrw: roundNum(acc.netProfitKrw, 2),
+        profitRate,
+        contributionShare,
+        contributionGrade,
+        marginAlert,
+        isNewProduct: acc.isNewProduct,
+      }
+    })
+
+  const entityFilter: SalesOwnerEntityKey = params.entity ?? 'all'
+  const entitySummary = computeEntityBreakdown(allAnnualChannels)
+  const channels = filterChannelsByEntity(allAnnualChannels, entityFilter)
+  const { groupSubtotals, grandTotal } = computeGroupSubtotalsAndTotal(channels)
+  const shippingPnl = computeShippingPnlMetrics(grandTotal)
+
+  const includedMonths = repSnapshots.map((s) => s.reportMonth)
+  const firstSnap = repSnapshots[0]
+  const lastSnap = repSnapshots[repSnapshots.length - 1]
+  const firstM = Number(firstSnap.reportMonth.slice(5, 7))
+  const lastM = Number(lastSnap.reportMonth.slice(5, 7))
+
+  const pureProductSales =
+    grandTotal.generalSalesKrw + grandTotal.alwaysEventSalesKrw + grandTotal.eventSalesKrw
+  const totalSalesVat = channels.reduce(
+    (sum, c) => (c.excludedFromSubtotal ? sum : sum + c.salesVatKrw),
+    0,
+  )
+  const totalPurchaseVat = channels.reduce(
+    (sum, c) => (c.excludedFromSubtotal ? sum : sum + c.purchaseCostVatKrw),
+    0,
+  )
+  const totalOtherInputVat = channels.reduce(
+    (sum, c) => (c.excludedFromSubtotal ? sum : sum + c.otherInputVatKrw),
+    0,
+  )
+  const totalMonthDays = repSnapshots.reduce((sum, s) => sum + s.monthTotalDays, 0)
+  const totalProgressDays = repSnapshots.reduce((sum, s) => sum + s.progressDays, 0)
+  const totalRocketRoundsTotal = repSnapshots.reduce((sum, s) => sum + s.coupangRocketRoundsTotal, 0)
+  const totalRocketRoundsDone = repSnapshots.reduce((sum, s) => sum + s.coupangRocketRoundsDone, 0)
+
+  const annualSnapshot: SalesReportSnapshotSummary = {
+    id: `annual-${targetYear}`,
+    reportMonth: lastSnap.reportMonth,
+    snapshotKey: `${targetYear}_annual`,
+    snapshotType: 'final_combined',
+    title: `${targetYear}년 연간 누계 실적 (${firstM}~${lastM}월 · ${includedMonths.length}개월 마감 합산)`,
+    periodStart: firstSnap.periodStart,
+    periodEnd: lastSnap.periodEnd,
+    asOfDate: lastSnap.asOfDate,
+    monthTotalDays: totalMonthDays,
+    progressDays: totalProgressDays,
+    generalProgressRate: roundNum(safeDiv(totalProgressDays, totalMonthDays), 6),
+    coupangRocketRoundsTotal: totalRocketRoundsTotal,
+    coupangRocketRoundsDone: totalRocketRoundsDone,
+    coupangProgressRate: roundNum(safeDiv(totalRocketRoundsDone, totalRocketRoundsTotal), 6),
+    isDefault: true,
+    sourceFilename: null,
+    confirmedSalesKrw: roundNum(grandTotal.confirmedSalesKrw, 2),
+    expectedRemainingSalesKrw: roundNum(grandTotal.expectedRemainingSalesKrw, 2),
+    projectedMonthSalesKrw: roundNum(grandTotal.projectedMonthSalesKrw, 2),
+    platformFeeKrw: roundNum(grandTotal.platformFeeKrw, 2),
+    expectedSettlementKrw: roundNum(grandTotal.expectedSettlementKrw, 2),
+    projectedSettlementKrw: roundNum(grandTotal.expectedSettlementKrw, 2),
+    productCostKrw: roundNum(grandTotal.productCostKrw, 2),
+    vatNetKrw: roundNum(grandTotal.vatNetKrw, 2),
+    salesVatKrw: roundNum(totalSalesVat, 2),
+    purchaseCostVatKrw: roundNum(totalPurchaseVat, 2),
+    otherInputVatKrw: roundNum(totalOtherInputVat, 2),
+    parcelCount: grandTotal.parcelCount,
+    paidShippingKrw: roundNum(grandTotal.paidShippingKrw, 2),
+    actualShippingCostKrw: roundNum(grandTotal.actualShippingCostKrw, 2),
+    boxCostKrw: roundNum(grandTotal.boxCostKrw, 2),
+    grossProfitKrw: roundNum(grandTotal.grossProfitKrw, 2),
+    grossProfitRate: grandTotal.grossProfitRate,
+    projectedGrossProfitKrw: roundNum(grandTotal.grossProfitKrw, 2),
+    salesExclShippingKrw: roundNum(pureProductSales, 2),
+    netSalesExclShippingKrw: roundNum(grandTotal.netSalesExclShippingKrw, 2),
+    profitExclShippingKrw: roundNum(grandTotal.profitExclShippingKrw, 2),
+    profitRateExclShipping: grandTotal.profitRateExclShipping,
+    prevMonthTotalSalesKrw: null,
+    prevMonthSamePeriodKrw: null,
+    prev2MonthTotalSalesKrw: null,
+    prev2MonthSamePeriodKrw: null,
+    prevMonthNonSpecialSalesKrw: null,
+    projectedNonSpecialSalesKrw: roundNum(
+      groupSubtotals.B2B.confirmedSalesKrw + groupSubtotals.B2C.confirmedSalesKrw,
+      2,
+    ),
+    newProductSalesKrw: 0,
+    newProductProjectedSalesKrw: 0,
+    metadata: {
+      annualMode: true,
+      reportYear: targetYear,
+      includedMonths,
+      representativeSnapshotKeys: repSnapshots.map((s) => s.snapshotKey),
+    },
+    updatedAt: lastSnap.updatedAt,
+  }
+
+  return {
+    periodMode: 'annual',
+    reportYear: targetYear,
+    includedMonths,
+    entityFilter,
+    entitySummary,
+    shippingPnl,
+    annualMonthlyEntitySeries,
+    snapshot: annualSnapshot,
+    availableSnapshotsForMonth: [annualSnapshot],
     availableMonths,
     groupSubtotals,
     grandTotal,

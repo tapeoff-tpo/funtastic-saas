@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { describe, expect, it } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { SalesReportDashboard } from './sales-report-dashboard'
 import type { SalesReportDetailResponse } from '@/lib/analytics/sales-report-types'
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
 
 function makeFixture(): SalesReportDetailResponse {
   return {
@@ -284,6 +289,7 @@ function makeFixture(): SalesReportDetailResponse {
         siteName: '펀타스틱 B2B',
         mallName: '펀타스틱 B2B',
         mallAccountId: 'admin',
+        ownerEntity: '테이포프',
         generalSalesKrw: 50_000_000,
         alwaysEventSalesKrw: 0,
         eventSalesKrw: 0,
@@ -309,6 +315,102 @@ function makeFixture(): SalesReportDetailResponse {
         salesVatKrw: 5_409_091,
         vsPrevMonthRatio: 1.05,
         orderCount: 3300,
+      },
+      {
+        rowOrder: 1,
+        channelGroup: 'SPECIAL',
+        salesTypeLabel: '특수몰',
+        siteName: '쿠팡 로켓배송(신)',
+        mallName: '쿠팡 로켓배송(신)',
+        ownerEntity: '테이포프',
+        generalSalesKrw: 31_380_420,
+        alwaysEventSalesKrw: 0,
+        eventSalesKrw: 0,
+        paidShippingKrw: 0,
+        confirmedSalesKrw: 31_380_420,
+        expectedRemainingSalesKrw: 0,
+        projectedMonthSalesKrw: 31_380_420,
+        feeRate: 0,
+        platformFeeKrw: 0,
+        expectedSettlementKrw: 31_380_420,
+        productCostKrw: 19_000_000,
+        vatNetKrw: 1_125_493,
+        parcelCount: 0,
+        actualShippingCostKrw: 1_094_514,
+        boxCostKrw: 0,
+        grossProfitKrw: 9_360_000,
+        grossProfitRate: 0.2983,
+        netSalesExclShippingKrw: 31_380_420,
+        profitExclShippingKrw: 8_538_000,
+        profitRateExclShipping: 0.2721,
+        otherInputVatKrw: 99_501,
+        purchaseCostVatKrw: 1_727_273,
+        salesVatKrw: 2_852_765,
+        orderCount: 0,
+      },
+      {
+        rowOrder: 2,
+        channelGroup: 'B2C',
+        salesTypeLabel: '입점몰',
+        siteName: '에이블리',
+        mallName: '에이블리',
+        ownerEntity: '테이포프',
+        generalSalesKrw: 2_668_948,
+        alwaysEventSalesKrw: 0,
+        eventSalesKrw: 0,
+        paidShippingKrw: 0,
+        confirmedSalesKrw: 2_668_948,
+        expectedRemainingSalesKrw: 0,
+        projectedMonthSalesKrw: 2_668_948,
+        feeRate: 0.165,
+        platformFeeKrw: 440_376,
+        expectedSettlementKrw: 2_228_572,
+        productCostKrw: 700_000,
+        vatNetKrw: 179_000,
+        parcelCount: 300,
+        actualShippingCostKrw: 570_000,
+        boxCostKrw: 29_387,
+        grossProfitKrw: 857_000,
+        grossProfitRate: 0.3211,
+        netSalesExclShippingKrw: 2_228_572,
+        profitExclShippingKrw: 1_339_545,
+        profitRateExclShipping: 0.5019,
+        otherInputVatKrw: 94_524,
+        purchaseCostVatKrw: 63_636,
+        salesVatKrw: 242_632,
+        orderCount: 300,
+      },
+      {
+        rowOrder: 3,
+        channelGroup: 'B2C',
+        salesTypeLabel: '입점몰',
+        siteName: '스마트스토어_생활살림',
+        mallName: '스마트스토어',
+        ownerEntity: '벨로드',
+        generalSalesKrw: 5_000_000,
+        alwaysEventSalesKrw: 0,
+        eventSalesKrw: 0,
+        paidShippingKrw: 750_000,
+        confirmedSalesKrw: 5_750_000,
+        expectedRemainingSalesKrw: 0,
+        projectedMonthSalesKrw: 5_750_000,
+        feeRate: 0.06,
+        platformFeeKrw: 345_000,
+        expectedSettlementKrw: 5_405_000,
+        productCostKrw: 2_200_000,
+        vatNetKrw: 322_727,
+        parcelCount: 250,
+        actualShippingCostKrw: 487_500,
+        boxCostKrw: 20_000,
+        grossProfitKrw: 2_380_000,
+        grossProfitRate: 0.4139,
+        netSalesExclShippingKrw: 4_655_000,
+        profitExclShippingKrw: 2_031_818,
+        profitRateExclShipping: 0.4064,
+        otherInputVatKrw: 77_500,
+        purchaseCostVatKrw: 200_000,
+        salesVatKrw: 522_727,
+        orderCount: 250,
       },
     ],
     skus: [
@@ -408,5 +510,119 @@ describe('SalesReportDashboard UI', () => {
     // Open Excel upload modal
     fireEvent.click(screen.getByRole('button', { name: /엑셀\(\(보고\) 양식\) 업로드/ }))
     expect(screen.getByRole('dialog', { name: '엑셀 매출보고 업로드' })).toBeInTheDocument()
+  })
+
+  it('switches business entity tabs (All / Tapeoff / Belload) and filters shipping deficit channels', () => {
+    render(<SalesReportDashboard initialData={makeFixture()} />)
+
+    // Shipping P&L Bridge & Erosion Alerts render on initial load
+    expect(screen.getByText('배송비 손익 브릿지 (Shipping P&L Bridge)')).toBeInTheDocument()
+    expect(screen.getByText(/무료배송 · 센터입고 물류비 적자 Top 경보/)).toBeInTheDocument()
+    expect(screen.getByText('센터입고 물류비 부담')).toBeInTheDocument()
+    expect(screen.getByText(/무배 택배비 잠식 주의/)).toBeInTheDocument()
+
+    // Switch to Belload (개인) tab -> KPIs and channel table immediately update to Belload only
+    fireEvent.click(screen.getByRole('tab', { name: /③ 벨로드 \(개인\)/ }))
+    expect(screen.getByTestId('kpi-total-sales')).toHaveTextContent('575만')
+    expect(screen.getAllByText('스마트스토어_생활살림').length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText('펀타스틱 B2B')).not.toBeInTheDocument()
+    expect(screen.queryByText('에이블리')).not.toBeInTheDocument()
+
+    // Switch to Tapeoff (법인) tab -> Tapeoff channels visible, Belload hidden
+    fireEvent.click(screen.getByRole('tab', { name: /② 테이포프 \(법인\)/ }))
+    expect(screen.getAllByText('에이블리').length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText('스마트스토어_생활살림')).not.toBeInTheDocument()
+
+    // Click one-click shipping deficit filter chip -> hides surplus 펀타스틱 B2B from table
+    fireEvent.click(screen.getByRole('button', { name: /배송비 적자·무배 잠식 채널만 보기/ }))
+    expect(screen.getAllByText('에이블리').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText('쿠팡 로켓배송(신)').length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText('admin')).not.toBeInTheDocument()
+  })
+
+  it('switches to 2026 annual cumulative mode via API and displays annual entity share & active months', async () => {
+    const annualDetail: SalesReportDetailResponse = {
+      ...makeFixture(),
+      periodMode: 'annual',
+      reportYear: '2026',
+      includedMonths: [
+        '2026-01',
+        '2026-02',
+        '2026-03',
+        '2026-04',
+        '2026-05',
+        '2026-06',
+        '2026-07',
+        '2026-08',
+        '2026-09',
+        '2026-10',
+        '2026-11',
+        '2026-12',
+      ],
+      channels: makeFixture().channels.map((c) => ({ ...c, activeMonths: 12 })),
+      annualMonthlyEntitySeries: [
+        {
+          reportMonth: '2026-11',
+          snapshotKey: '2026-11-30_excel',
+          totalSalesKrw: 204_000_000,
+          totalProfitKrw: 62_800_000,
+          totalProfitRate: 0.3078,
+          tapeoffSalesKrw: 193_000_000,
+          tapeoffProfitKrw: 59_500_000,
+          tapeoffProfitRate: 0.3083,
+          belloadSalesKrw: 11_000_000,
+          belloadProfitKrw: 3_300_000,
+          belloadProfitRate: 0.3,
+        },
+        {
+          reportMonth: '2026-12',
+          snapshotKey: '2026-12-31_final',
+          totalSalesKrw: 206_917_508,
+          totalProfitKrw: 65_818_305,
+          totalProfitRate: 0.3181,
+          tapeoffSalesKrw: 196_000_000,
+          tapeoffProfitKrw: 62_000_000,
+          tapeoffProfitRate: 0.3163,
+          belloadSalesKrw: 10_917_508,
+          belloadProfitKrw: 3_818_305,
+          belloadProfitRate: 0.3497,
+        },
+      ],
+    }
+    annualDetail.grandTotal = {
+      ...annualDetail.grandTotal,
+      confirmedSalesKrw: 2_766_008_209,
+      grossProfitKrw: 939_359_603,
+      grossProfitRate: 0.3396,
+    }
+    annualDetail.snapshot = {
+      ...annualDetail.snapshot,
+      snapshotKey: '2026_annual',
+      title: '2026년 연간 누계 실적 (1~12월 · 12개월 마감 합산)',
+      confirmedSalesKrw: 2_766_008_209,
+      grossProfitKrw: 939_359_603,
+      grossProfitRate: 0.3396,
+    }
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, mode: 'annual', year: '2026', detail: annualDetail }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+
+    render(<SalesReportDashboard initialData={makeFixture()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: /2026 연간\(1~12월\) 누계 보기/ }))
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/analytics/sales-report?mode=annual&year=2026',
+        expect.objectContaining({ cache: 'no-store' }),
+      )
+      expect(screen.getByText(/2026년 연간\(1~12월\) 사업자별 실적 구성/)).toBeInTheDocument()
+      expect(screen.getByText('활동 개월수')).toBeInTheDocument()
+      expect(screen.getByTestId('kpi-total-sales')).toHaveTextContent('27.66억')
+    })
   })
 })

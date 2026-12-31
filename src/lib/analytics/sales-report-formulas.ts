@@ -37,8 +37,12 @@ import type {
   ContributionGrade,
   MarginAlertLevel,
   SalesChannelGroup,
+  SalesChannelShippingAlert,
+  SalesEntitySummaryItem,
   SalesGroupSubtotal,
+  SalesOwnerEntityKey,
   SalesReportChannelRowInput,
+  SalesShippingPnlMetrics,
 } from './sales-report-types'
 
 export const SPECIAL_PROJECTION_EXEMPT_SITES = new Set([
@@ -831,4 +835,296 @@ export function lookupLearnedBoxCost(boxSize: string | null | undefined): number
     if (clean.includes(key)) return cost
   }
   return 0
+}
+
+/**
+ * Classifies a channel row into `belload` (벨로드 개인) vs `tapeoff` (테이포프 법인).
+ * Checks `ownerEntity` first (critical because B2C `쿠팡` belongs to `벨로드`),
+ * then falls back to `siteName`, `mallName`, and `mallAccountId`.
+ */
+export function normalizeOwnerEntity(row: {
+  ownerEntity?: string | null
+  siteName?: string | null
+  mallName?: string | null
+  mallAccountId?: string | null
+}): 'tapeoff' | 'belload' {
+  const combined = `${row.ownerEntity ?? ''} ${row.siteName ?? ''} ${row.mallName ?? ''} ${row.mallAccountId ?? ''}`.toLowerCase()
+  if (combined.includes('벨로드') || combined.includes('belload')) {
+    return 'belload'
+  }
+  return 'tapeoff'
+}
+
+export function formatOwnerEntityLabel(entity: 'tapeoff' | 'belload'): string {
+  return entity === 'belload' ? '벨로드' : '테이포프'
+}
+
+export function parseOwnerEntityParam(raw: string | null | undefined): SalesOwnerEntityKey {
+  const v = (raw ?? '').trim().toLowerCase()
+  if (v === 'tapeoff' || v === '테이포프') return 'tapeoff'
+  if (v === 'belload' || v === '벨로드') return 'belload'
+  return 'all'
+}
+
+export function filterChannelsByEntity(
+  channels: SalesReportChannelRowInput[],
+  entity: SalesOwnerEntityKey,
+): SalesReportChannelRowInput[] {
+  if (entity === 'all') return channels
+  return channels.filter((row) => normalizeOwnerEntity(row) === entity)
+}
+
+/**
+ * Computes exact entity-level breakdown (`all`, `tapeoff`, `belload`) guaranteeing
+ * `tapeoff + belload === all` across every additive metric (0-won discrepancy).
+ */
+export function computeEntityBreakdown(
+  channels: SalesReportChannelRowInput[],
+): Record<SalesOwnerEntityKey, SalesEntitySummaryItem> {
+  const tapeoffRows = channels.filter((c) => normalizeOwnerEntity(c) === 'tapeoff')
+  const belloadRows = channels.filter((c) => normalizeOwnerEntity(c) === 'belload')
+
+  const allAgg = computeGroupSubtotalsAndTotal(channels).grandTotal
+  const tapeoffAgg = computeGroupSubtotalsAndTotal(tapeoffRows).grandTotal
+  const belloadAgg = computeGroupSubtotalsAndTotal(belloadRows).grandTotal
+
+  const buildItem = (
+    entity: SalesOwnerEntityKey,
+    label: string,
+    rows: SalesReportChannelRowInput[],
+    agg: SalesGroupSubtotal,
+  ): SalesEntitySummaryItem => {
+    const salesExclShippingKrw = agg.generalSalesKrw + agg.alwaysEventSalesKrw + agg.eventSalesKrw
+    const netShippingPnlKrw = agg.paidShippingKrw - agg.actualShippingCostKrw - agg.boxCostKrw
+    const activeChannelCount = rows.filter(
+      (r) => !r.excludedFromSubtotal && r.confirmedSalesKrw > 0,
+    ).length
+    const totalChannelCount = rows.filter((r) => !r.excludedFromSubtotal).length
+
+    return {
+      entity,
+      label,
+      confirmedSalesKrw: agg.confirmedSalesKrw,
+      salesExclShippingKrw,
+      paidShippingKrw: agg.paidShippingKrw,
+      expectedSettlementKrw: agg.expectedSettlementKrw,
+      platformFeeKrw: agg.platformFeeKrw,
+      productCostKrw: agg.productCostKrw,
+      actualShippingCostKrw: agg.actualShippingCostKrw,
+      boxCostKrw: agg.boxCostKrw,
+      vatNetKrw: agg.vatNetKrw,
+      parcelCount: agg.parcelCount,
+      grossProfitKrw: agg.grossProfitKrw,
+      grossProfitRate: agg.grossProfitRate,
+      profitExclShippingKrw: agg.profitExclShippingKrw,
+      profitRateExclShipping: agg.profitRateExclShipping,
+      netShippingPnlKrw,
+      salesShare: roundNum(safeDiv(agg.confirmedSalesKrw, allAgg.confirmedSalesKrw), 6),
+      profitShare: roundNum(safeDiv(agg.grossProfitKrw, allAgg.grossProfitKrw), 6),
+      activeChannelCount,
+      totalChannelCount,
+    }
+  }
+
+  return {
+    all: buildItem('all', '종합 전체 (테이포프+벨로드)', channels, allAgg),
+    tapeoff: buildItem('tapeoff', '테이포프 (법인)', tapeoffRows, tapeoffAgg),
+    belload: buildItem('belload', '벨로드 (개인)', belloadRows, belloadAgg),
+  }
+}
+
+/**
+ * Computes Shipping P&L Bridge & margin-comparison diagnostics for any subtotal/entity/period.
+ */
+export function computeShippingPnlMetrics(input: {
+  generalSalesKrw: number
+  alwaysEventSalesKrw: number
+  eventSalesKrw: number
+  paidShippingKrw: number
+  confirmedSalesKrw: number
+  parcelCount: number
+  actualShippingCostKrw: number
+  boxCostKrw: number
+  grossProfitRate: number
+  profitRateExclShipping: number
+}): SalesShippingPnlMetrics {
+  const pureProductSalesKrw =
+    (input.generalSalesKrw || 0) +
+    (input.alwaysEventSalesKrw || 0) +
+    (input.eventSalesKrw || 0)
+  const paidShippingKrw = input.paidShippingKrw || 0
+  const confirmedSalesKrw = input.confirmedSalesKrw || pureProductSalesKrw + paidShippingKrw
+  const parcelCount = input.parcelCount || 0
+  const actualShippingCostKrw = input.actualShippingCostKrw || 0
+  const boxCostKrw = input.boxCostKrw || 0
+  const totalLogisticsCostKrw = actualShippingCostKrw + boxCostKrw
+  const netShippingPnlKrw = paidShippingKrw - totalLogisticsCostKrw
+
+  const avgShippingCostPerParcelKrw = roundNum(safeDiv(actualShippingCostKrw, parcelCount), 0)
+  const avgNetShippingPerParcelKrw = roundNum(safeDiv(netShippingPnlKrw, parcelCount), 0)
+  const shippingErosionRate =
+    netShippingPnlKrw < 0 && pureProductSalesKrw > 0
+      ? roundNum(safeDiv(-netShippingPnlKrw, pureProductSalesKrw), 6)
+      : 0
+
+  const grossProfitRate = input.grossProfitRate || 0
+  const profitRateExclShipping = input.profitRateExclShipping || 0
+  const marginDiffPctPoints = roundNum((grossProfitRate - profitRateExclShipping) * 100, 2)
+
+  let marginInterpretation: string
+  if (confirmedSalesKrw <= 0) {
+    marginInterpretation = '집계된 매출이 없습니다.'
+  } else if (netShippingPnlKrw > 0 && marginDiffPctPoints >= 0) {
+    marginInterpretation = `유상배송비 수지 흑자가 최종 이익률을 +${marginDiffPctPoints.toFixed(2)}%p 끌어올리고 있습니다 (상품 단독 마진도 함께 점검).`
+  } else if (netShippingPnlKrw < 0 && marginDiffPctPoints < 0) {
+    marginInterpretation = `무료배송·센터입고 물류비 적자(${(shippingErosionRate * 100).toFixed(1)}%)가 상품 단독 이익률을 ${Math.abs(marginDiffPctPoints).toFixed(2)}%p 잠식하고 있습니다.`
+  } else if (netShippingPnlKrw < 0 && marginDiffPctPoints >= 0) {
+    marginInterpretation = `배송비 수지는 적자(${(shippingErosionRate * 100).toFixed(1)}%)이나 매입부가세 공제·수수료 구조로 최종 이익률이 유지되고 있습니다.`
+  } else {
+    marginInterpretation = `유상배송비가 매출 분모에 포함되면서 최종 이익률이 상품 단독 대비 ${marginDiffPctPoints.toFixed(2)}%p 변동했습니다.`
+  }
+
+  return {
+    pureProductSalesKrw,
+    paidShippingKrw,
+    confirmedSalesKrw,
+    parcelCount,
+    actualShippingCostKrw,
+    boxCostKrw,
+    totalLogisticsCostKrw,
+    netShippingPnlKrw,
+    avgShippingCostPerParcelKrw,
+    avgNetShippingPerParcelKrw,
+    shippingErosionRate,
+    grossProfitRate,
+    profitRateExclShipping,
+    marginDiffPctPoints,
+    marginInterpretation,
+  }
+}
+
+export const FREE_SHIPPING_EROSION_ALERT_THRESHOLD = 0.1
+
+export function getChannelRowNetShippingPnl(row: SalesReportChannelRowInput): number {
+  return (row.paidShippingKrw || 0) - (row.actualShippingCostKrw || 0) - (row.boxCostKrw || 0)
+}
+
+export function classifyChannelShippingAlert(
+  row: SalesReportChannelRowInput,
+): SalesChannelShippingAlert {
+  const pureProductSalesKrw =
+    (row.generalSalesKrw || 0) + (row.alwaysEventSalesKrw || 0) + (row.eventSalesKrw || 0)
+  const paidShippingKrw = row.paidShippingKrw || 0
+  const actualShippingCostKrw = row.actualShippingCostKrw || 0
+  const boxCostKrw = row.boxCostKrw || 0
+  const totalLogisticsCostKrw = actualShippingCostKrw + boxCostKrw
+  const netShippingPnlKrw = paidShippingKrw - totalLogisticsCostKrw
+  const erosionRate =
+    netShippingPnlKrw < 0 && pureProductSalesKrw > 0
+      ? roundNum(safeDiv(-netShippingPnlKrw, pureProductSalesKrw), 6)
+      : 0
+
+  const ownerEntity = normalizeOwnerEntity(row)
+  const channelKey = `${ownerEntity}::${row.channelGroup}::${row.siteName}::${row.mallAccountId ?? ''}`
+  const isCenterInboundChannel =
+    row.channelGroup === 'SPECIAL' ||
+    row.siteName.includes('로켓') ||
+    row.siteName.includes('풀필먼트') ||
+    row.siteName.includes('슈팅배송')
+
+  if (netShippingPnlKrw >= 0 || (row.confirmedSalesKrw <= 0 && totalLogisticsCostKrw <= 0)) {
+    return {
+      channelKey,
+      siteName: row.siteName,
+      mallAccountId: row.mallAccountId,
+      channelGroup: row.channelGroup,
+      ownerEntity,
+      alertType: 'none',
+      pureProductSalesKrw,
+      paidShippingKrw,
+      actualShippingCostKrw,
+      boxCostKrw,
+      totalLogisticsCostKrw,
+      netShippingPnlKrw,
+      erosionRate: 0,
+      grossProfitRate: row.grossProfitRate,
+      profitRateExclShipping: row.profitRateExclShipping,
+      badgeLabel: '',
+      actionHint: null,
+    }
+  }
+
+  if (isCenterInboundChannel) {
+    return {
+      channelKey,
+      siteName: row.siteName,
+      mallAccountId: row.mallAccountId,
+      channelGroup: row.channelGroup,
+      ownerEntity,
+      alertType: 'center_inbound',
+      pureProductSalesKrw,
+      paidShippingKrw,
+      actualShippingCostKrw,
+      boxCostKrw,
+      totalLogisticsCostKrw,
+      netShippingPnlKrw,
+      erosionRate,
+      grossProfitRate: row.grossProfitRate,
+      profitRateExclShipping: row.profitRateExclShipping,
+      badgeLabel: '센터입고 물류비 부담',
+      actionHint: '센터 입고 회차별 합적·물류비 단가 및 박스 효율 점검 권장',
+    }
+  }
+
+  if (erosionRate >= FREE_SHIPPING_EROSION_ALERT_THRESHOLD) {
+    return {
+      channelKey,
+      siteName: row.siteName,
+      mallAccountId: row.mallAccountId,
+      channelGroup: row.channelGroup,
+      ownerEntity,
+      alertType: 'free_shipping_erosion',
+      pureProductSalesKrw,
+      paidShippingKrw,
+      actualShippingCostKrw,
+      boxCostKrw,
+      totalLogisticsCostKrw,
+      netShippingPnlKrw,
+      erosionRate,
+      grossProfitRate: row.grossProfitRate,
+      profitRateExclShipping: row.profitRateExclShipping,
+      badgeLabel: `무배 택배비 잠식 주의 (상품매출의 ${(erosionRate * 100).toFixed(1)}%)`,
+      actionHint: '객단가 상향 · 1+1/세트 묶음 구성 또는 무료배송 기준가 점검 권장',
+    }
+  }
+
+  return {
+    channelKey,
+    siteName: row.siteName,
+    mallAccountId: row.mallAccountId,
+    channelGroup: row.channelGroup,
+    ownerEntity,
+    alertType: 'shipping_deficit',
+    pureProductSalesKrw,
+    paidShippingKrw,
+    actualShippingCostKrw,
+    boxCostKrw,
+    totalLogisticsCostKrw,
+    netShippingPnlKrw,
+    erosionRate,
+    grossProfitRate: row.grossProfitRate,
+    profitRateExclShipping: row.profitRateExclShipping,
+    badgeLabel: `배송비 적자 (상품매출의 ${(erosionRate * 100).toFixed(1)}%)`,
+    actionHint: '유상배송비 조건 또는 묶음 출고 비중 점검 권장',
+  }
+}
+
+export function getChannelShippingAlerts(
+  channels: SalesReportChannelRowInput[],
+): SalesChannelShippingAlert[] {
+  return channels
+    .filter((c) => !c.excludedFromSubtotal && (c.confirmedSalesKrw > 0 || c.actualShippingCostKrw > 0))
+    .map(classifyChannelShippingAlert)
+    .filter((a) => a.alertType !== 'none')
+    .sort((a, b) => a.netShippingPnlKrw - b.netShippingPnlKrw)
 }

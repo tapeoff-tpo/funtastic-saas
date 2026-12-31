@@ -298,3 +298,27 @@ it('maps /analytics product-intelligence web, export, and bot APIs cleanly', () 
     expect(canAccessApi(ordersOnly, apiPath, 'GET')).toBe(false)
   }
 })
+
+it('maps /analytics/settlements page and bot/web settlement calendar APIs cleanly', () => {
+  const editable = { superAdmin: false, allowedMenus: ['/analytics/settlements'] }
+  const readOnly = {
+    superAdmin: false,
+    allowedMenus: ['/analytics/settlements'],
+    readOnlyMenus: ['/analytics/settlements'],
+  }
+  const ordersOnly = { superAdmin: false, allowedMenus: ['/orders'] }
+
+  expect(canAccessPage(editable, '/analytics/settlements')).toBe(true)
+  expect(canAccessPage(ordersOnly, '/analytics/settlements')).toBe(false)
+
+  for (const apiPath of ['/api/analytics/settlements', '/api/bot/analytics/settlement-calendar']) {
+    for (const method of ['GET', 'POST', 'PATCH', 'DELETE']) {
+      expect(canAccessApi(editable, apiPath, method)).toBe(true)
+      expect(canAccessApi(ordersOnly, apiPath, method)).toBe(false)
+    }
+    expect(canAccessApi(readOnly, apiPath, 'GET')).toBe(true)
+    expect(canAccessApi(readOnly, apiPath, 'POST')).toBe(false)
+    expect(canAccessApi(readOnly, apiPath, 'PATCH')).toBe(false)
+    expect(canAccessApi(readOnly, apiPath, 'DELETE')).toBe(false)
+  }
+})

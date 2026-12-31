@@ -173,6 +173,7 @@ const API_MENU_RULES: Array<[string, string[]]> = [
   ['/api/bot/quarantine', ['/purchasing/quarantine', '/purchasing/import-documents']],
   ['/api/purchasing/quarantine', ['/purchasing/quarantine', '/purchasing/import-documents']],
   ['/api/bot/costs', ['/costs']],
+  ['/api/bot/analytics/settlement-calendar', ['/analytics/settlements', '/analytics', '/analytics/sales-report']],
   ['/api/bot/analytics', ['/analytics', '/analytics/sales-report']],
   ['/api/bot/marketing', ['/marketing/calendar']],
   ['/api/marketing/calendar', ['/marketing/calendar']],

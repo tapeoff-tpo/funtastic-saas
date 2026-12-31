@@ -9,8 +9,10 @@ import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { listChinaOutboundShipmentHeaders } from '@/lib/purchasing/saas-china-outbound'
 import { listTradeShipments } from '@/lib/trade/trade-shipments'
 import { isUnipassConfigured } from '@/lib/trade/unipass'
+import { getQuarantineSummaryForBanner } from '@/lib/purchasing/quarantine'
 import { ImportDocumentsWorkspace } from './import-documents-workspace'
 import { TradeShipmentsPipelineBoard } from './trade-shipments-pipeline-board'
+import { QuarantineAlertMiniBanner } from './quarantine-alert-mini-banner'
 
 export const metadata: Metadata = { title: '무역서류 · 통관·배차 현황' }
 
@@ -39,7 +41,7 @@ export default async function ImportDocumentsPage({
       ? 'documents'
       : 'pipeline'
 
-  const [shipments, tradeData] = await Promise.all([
+  const [shipments, tradeData, quarantineSummary] = await Promise.all([
     listChinaOutboundShipmentHeaders(workspaceUserId, { confirmedOnly: true }),
     listTradeShipments(workspaceUserId, { limit: 100 }).catch((error) => {
       console.error('[ImportDocumentsPage] listTradeShipments error:', error instanceof Error ? error.message : 'unknown')
@@ -57,6 +59,10 @@ export default async function ImportDocumentsPage({
           upcomingEtaCount: 0,
         },
       }
+    }),
+    getQuarantineSummaryForBanner(workspaceUserId).catch((error) => {
+      console.error('[ImportDocumentsPage] getQuarantineSummaryForBanner error:', error instanceof Error ? error.message : 'unknown')
+      return null
     }),
   ])
   const selected = shipments.find((shipment) => shipment.id === selectedId)
@@ -94,8 +100,18 @@ export default async function ImportDocumentsPage({
           </Link>
         </nav>
       </div>
-      <HistoricalTradeLink page="import-documents" />
+      <div className="flex flex-wrap items-center gap-2">
+        <Link
+          href="/purchasing/quarantine"
+          className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 transition-colors hover:bg-indigo-100"
+        >
+          🛡️ 검역·인증 관리
+        </Link>
+        <HistoricalTradeLink page="import-documents" />
+      </div>
     </div>
+
+    <QuarantineAlertMiniBanner summary={quarantineSummary} />
 
     {activeView === 'pipeline' ? (
       <TradeShipmentsPipelineBoard

@@ -22,6 +22,7 @@ import { sql } from 'drizzle-orm'
 import type { PurchaseInspection } from '@/lib/purchasing/purchase-inspection'
 import type { InspectionPackingPiece } from '@/lib/purchasing/china-outbound-auto-packing'
 import type { ChinaInventoryPackingGroup } from '@/lib/purchasing/china-inventory-packing-group'
+import type { QuarantinePartCertification } from '@/lib/purchasing/quarantine-types'
 
 // ─── Phase 1: Marketplace Connections ───────────────────────────
 
@@ -3060,5 +3061,181 @@ export const costImportBatchItems = pgTable(
       'cost_import_batch_items_confirm_status_check',
       sql`${table.confirmStatus} IN ('pending', 'confirmed', 'held')`,
     ),
+  ],
+)
+
+// ─── Quarantine Certifications & Overseas Manufacturers (0083) ──
+
+export const quarantineManufacturers = pgTable(
+  'quarantine_manufacturers',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id').notNull(),
+    manufacturerCode: varchar('manufacturer_code', { length: 60 }).notNull(),
+    manufacturerNameEn: text('manufacturer_name_en').notNull().default(''),
+    country: varchar('country', { length: 80 }).notNull().default(''),
+    category: text('category').notNull().default(''),
+    firstRegisteredAt: date('first_registered_at'),
+    lastRenewedAt: date('last_renewed_at'),
+    latestCivilAppNo: varchar('latest_civil_app_no', { length: 80 }),
+    expiresAt: date('expires_at'),
+    daysRemaining: integer('days_remaining'),
+    status: text('status').notNull().default('유효'),
+    totalDeclarations: integer('total_declarations').notNull().default(0),
+    declarations2026: integer('declarations_2026').notNull().default(0),
+    linkedSkuCount: integer('linked_sku_count').notNull().default(0),
+    notes: text('notes'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('quarantine_manufacturers_user_code_uniq').on(table.userId, table.manufacturerCode),
+    index('quarantine_manufacturers_user_expires_idx').on(table.userId, table.expiresAt),
+  ],
+)
+
+export const quarantineCertifications = pgTable(
+  'quarantine_certifications',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id').notNull(),
+    receiptNo: varchar('receipt_no', { length: 80 }).notNull(),
+    approvalNo: varchar('approval_no', { length: 120 }),
+    inspectionType: varchar('inspection_type', { length: 40 }).notNull().default('정밀'),
+    manufacturerCode: varchar('manufacturer_code', { length: 60 }),
+    manufacturerNameEn: text('manufacturer_name_en'),
+    productNameEn: text('product_name_en'),
+    productNameKo: text('product_name_ko'),
+    materialColorGroup: text('material_color_group'),
+    hskCode: varchar('hsk_code', { length: 40 }),
+    netWeightKg: numeric('net_weight_kg', { precision: 12, scale: 3 }),
+    is100kgQualified: boolean('is_100kg_qualified').notNull().default(false),
+    receiptDate: date('receipt_date'),
+    approvedAt: date('approved_at'),
+    initialExpiresAt: date('initial_expires_at'),
+    randomInspectionRcno: varchar('random_inspection_rcno', { length: 80 }),
+    randomApprovedAt: date('random_approved_at'),
+    allRandomHits: jsonb('all_random_hits').$type<string[]>().notNull().default([]),
+    effectiveExpiresAt: date('effective_expires_at'),
+    daysRemaining: integer('days_remaining'),
+    status: text('status').notNull().default('유효'),
+    isExtendedByRandom: boolean('is_extended_by_random').notNull().default(false),
+    customsReuseCount: integer('customs_reuse_count').notNull().default(0),
+    lastUsedAt: date('last_used_at'),
+    linkedSkuCount: integer('linked_sku_count').notNull().default(0),
+    linkedSkus: jsonb('linked_skus').$type<string[]>().notNull().default([]),
+    notes: text('notes'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('quarantine_certifications_user_receipt_uniq').on(table.userId, table.receiptNo),
+    index('quarantine_certifications_user_expires_idx').on(table.userId, table.effectiveExpiresAt),
+    index('quarantine_certifications_user_mfr_idx').on(table.userId, table.manufacturerCode),
+    index('quarantine_certifications_user_random_idx').on(table.userId, table.isExtendedByRandom),
+  ],
+)
+
+export const quarantineSkuMappings = pgTable(
+  'quarantine_sku_mappings',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id').notNull(),
+    productId: uuid('product_id').references(() => products.id, { onDelete: 'set null' }),
+    sourceSheet: text('source_sheet').notNull().default('제품별 검역 정보'),
+    rowNo: integer('row_no').notNull(),
+    sku: varchar('sku', { length: 120 }).notNull(),
+    productName: text('product_name').notNull().default(''),
+    optionSpec: text('option_spec'),
+    quarantineType: text('quarantine_type').notNull().default('식품검역(기구·용기)'),
+    rawTargetFlag: text('raw_target_flag'),
+    materials: text('materials'),
+    colors: text('colors'),
+    manufacturerCode: varchar('manufacturer_code', { length: 60 }),
+    manufacturerNameEn: text('manufacturer_name_en'),
+    manufacturerExpiresAt: date('manufacturer_expires_at'),
+    manufacturerStatus: text('manufacturer_status'),
+    certReceiptNos: jsonb('cert_receipt_nos').$type<string[]>().notNull().default([]),
+    partCertifications: jsonb('part_certifications')
+      .$type<QuarantinePartCertification[]>()
+      .notNull()
+      .default([]),
+    earliestCertExpiresAt: date('earliest_cert_expires_at'),
+    hasRandomExtension: boolean('has_random_extension').notNull().default(false),
+    legacy100kgText: text('legacy_100kg_text'),
+    legacyExpiryText: text('legacy_expiry_text'),
+    customsPhotoAndSpecialNotes: text('customs_photo_and_special_notes'),
+    isDiscontinued: boolean('is_discontinued').notNull().default(false),
+    overallClearanceStatus: text('overall_clearance_status')
+      .notNull()
+      .default('실적번호미기재(확인필요)'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('quarantine_sku_mappings_user_sheet_row_uniq').on(
+      table.userId,
+      table.sourceSheet,
+      table.rowNo,
+    ),
+    index('quarantine_sku_mappings_user_sku_idx').on(table.userId, table.sku),
+    index('quarantine_sku_mappings_user_status_idx').on(table.userId, table.overallClearanceStatus),
+    index('quarantine_sku_mappings_user_mfr_idx').on(table.userId, table.manufacturerCode),
+  ],
+)
+
+export const quarantineProhibitedItems = pgTable(
+  'quarantine_prohibited_items',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id').notNull(),
+    lineNo: integer('line_no').notNull(),
+    sku: varchar('sku', { length: 120 }).notNull(),
+    productName: text('product_name').notNull().default(''),
+    optionSpec: text('option_spec'),
+    quarantineFlag: text('quarantine_flag'),
+    banReason: text('ban_reason'),
+    materials: text('materials'),
+    decision: text('decision'),
+    statusNote: text('status_note'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('quarantine_prohibited_items_user_line_uniq').on(table.userId, table.lineNo),
+    index('quarantine_prohibited_items_user_sku_idx').on(table.userId, table.sku),
+  ],
+)
+
+export const quarantineUnipassNonMfds = pgTable(
+  'quarantine_unipass_non_mfds',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id').notNull(),
+    reqRqstDt: date('req_rqst_dt'),
+    prcsDttm: text('prcs_dttm'),
+    orgCd: varchar('org_cd', { length: 40 }),
+    orgNm: text('org_nm'),
+    formNm: text('form_nm'),
+    reqRqstNo: varchar('req_rqst_no', { length: 120 }).notNull().default(''),
+    acapNo: varchar('acap_no', { length: 120 }).notNull().default(''),
+    apreNo: varchar('apre_no', { length: 120 }).notNull().default(''),
+    hsk: varchar('hsk', { length: 40 }),
+    prnm: text('prnm'),
+    blNo: varchar('bl_no', { length: 160 }),
+    status: text('status'),
+    factory: text('factory'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('quarantine_unipass_non_mfds_user_key_uniq').on(
+      table.userId,
+      table.reqRqstNo,
+      table.acapNo,
+      table.apreNo,
+    ),
+    index('quarantine_unipass_non_mfds_user_dt_idx').on(table.userId, table.reqRqstDt),
+    index('quarantine_unipass_non_mfds_user_org_idx').on(table.userId, table.orgNm),
   ],
 )

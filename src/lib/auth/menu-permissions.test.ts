@@ -243,3 +243,18 @@ it('enforces menu read-only independently across sections', () => {
   expect(canAccessApi(access, '/api/purchasing/inbound-board', 'PATCH')).toBe(false)
   expect(canAccessApi({ ...access, allowedMenus: null }, '/api/inventory/bulk-upload', 'POST')).toBe(false)
 })
+
+it('maps /purchasing/quarantine page and quarantine APIs cleanly', () => {
+  const quarantineAccess = { superAdmin: false, allowedMenus: ['/purchasing/quarantine'] }
+  const tradeAccess = { superAdmin: false, allowedMenus: ['/purchasing/import-documents'] }
+  const ordersOnly = { superAdmin: false, allowedMenus: ['/orders'] }
+
+  expect(canAccessPage(quarantineAccess, '/purchasing/quarantine')).toBe(true)
+  expect(canAccessPage(ordersOnly, '/purchasing/quarantine')).toBe(false)
+
+  expect(canAccessApi(quarantineAccess, '/api/bot/quarantine/sync', 'GET')).toBe(true)
+  expect(canAccessApi(quarantineAccess, '/api/purchasing/quarantine/certifications', 'POST')).toBe(true)
+  expect(canAccessApi(tradeAccess, '/api/bot/quarantine/sync', 'GET')).toBe(true)
+  expect(canAccessApi(ordersOnly, '/api/bot/quarantine/sync', 'GET')).toBe(false)
+  expect(canAccessApi(ordersOnly, '/api/purchasing/quarantine/certifications', 'POST')).toBe(false)
+})

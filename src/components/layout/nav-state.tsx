@@ -37,6 +37,7 @@ const ROUTE_LABELS: Record<string, string> = {
   '/purchasing/saas-china-inventory': '중국재고(SaaS)',
   '/purchasing/china-shipments': '중국출고',
   '/purchasing/import-documents': '무역서류',
+  '/purchasing/quarantine': '검역·인증 관리',
   '/purchasing/shipment-costs': '원가계산',
   '/purchasing/shipment-cost-analysis': '원가분석',
   '/purchasing/inbound-board': '게시판',

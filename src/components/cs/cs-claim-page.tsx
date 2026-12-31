@@ -1,6 +1,5 @@
 import Link from 'next/link'
 import { ArrowRight } from 'lucide-react'
-import { CsCollectPanel } from '@/components/cs/cs-collect-panel'
 import { redirect } from 'next/navigation'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
@@ -85,11 +84,6 @@ export async function CsClaimPage({
           ))}
         </div>
       </section>
-
-      <div className="flex flex-wrap gap-2">
-        <CsCollectPanel buttonLabel="API 클레임 수집" runningLabel="API 수집 중..." scope="claims" method="api" lookbackDays={7} compact />
-        <CsCollectPanel buttonLabel="RPA 클레임 수집" runningLabel="RPA 수집 중..." scope="claims" method="rpa" lookbackDays={7} compact />
-      </div>
 
       <ClaimsTable claims={claims} total={total} page={page} pageSize={50} />
     </div>

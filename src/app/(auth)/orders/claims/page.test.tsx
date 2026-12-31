@@ -34,9 +34,6 @@ vi.mock('@/lib/cs/manual-registration-config', () => ({
 vi.mock('@/lib/orders/claims-queries', () => ({
   getClaims: mocks.getClaims,
 }))
-vi.mock('@/components/cs/cs-collect-panel', () => ({
-  CsCollectPanel: ({ buttonLabel }: { buttonLabel: string }) => <div>{buttonLabel}</div>,
-}))
 vi.mock('@/components/cs/manual-registration', () => ({
   ManualRegistration: () => <div>manual-claim-panel</div>,
 }))

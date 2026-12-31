@@ -140,13 +140,13 @@ export interface CancelApprovalReadyItem {
   orderNumbers: string[]
   productSummary: string
   isPartialCancelCombined: boolean
-  sabangnetCancelStatus: 'pending' | 'completed' | 'failed' | 'not_applicable'
+  sabangnetCancelStatus: 'pending' | 'in_progress' | 'completed' | 'failed' | 'not_applicable'
   sabangnetCancelledAt: string | null
   sabangnetCancelError: string | null
-  mallCancelStatus: 'pending' | 'completed' | 'failed' | 'not_applicable'
+  mallCancelStatus: 'pending' | 'in_progress' | 'completed' | 'failed' | 'not_applicable'
   mallCancelApprovedAt: string | null
   mallCancelError: string | null
-  cjCancelStatus: 'pending' | 'completed' | 'failed' | 'not_applicable'
+  cjCancelStatus: 'pending' | 'in_progress' | 'completed' | 'failed' | 'not_applicable'
   cjCancelledAt: string | null
   cancelFollowupError: string | null
   cancelFollowupNote: string | null

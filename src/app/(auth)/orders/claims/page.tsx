@@ -3,7 +3,6 @@ import { getUserMenuAccess } from '@/lib/auth/menu-access'
 import { canEditMenu } from '@/lib/auth/menu-permissions'
 import { isManualCsRegistrationPaused } from '@/lib/cs/manual-registration-config'
 import { BotBatchIngestPanel } from '@/components/cs/bot-batch-ingest-panel'
-import { CsCollectPanel } from '@/components/cs/cs-collect-panel'
 import { ManualRegistration } from '@/components/cs/manual-registration'
 import { redirect } from 'next/navigation'
 import Link from 'next/link'
@@ -220,27 +219,6 @@ export default async function ClaimsPage({
           })}
         </div>
       </section>
-
-      {canEditClaims && (
-        <div className="flex flex-wrap items-center gap-2">
-          <CsCollectPanel
-            buttonLabel="API 클레임 수집"
-            runningLabel="API 수집 중..."
-            scope="claims"
-            method="api"
-            lookbackDays={7}
-            compact
-          />
-          <CsCollectPanel
-            buttonLabel="RPA 클레임 수집"
-            runningLabel="RPA 수집 중..."
-            scope="claims"
-            method="rpa"
-            lookbackDays={7}
-            compact
-          />
-        </div>
-      )}
 
       {showManualRegistration && <ManualRegistration source="claim" defaultType={claimType} />}
       {canEditClaims && (

@@ -55,7 +55,10 @@ export async function proxy(request: NextRequest) {
     || pathname === '/api/bot/inquiries'
     || pathname.startsWith('/api/bot/inquiries/')
     || pathname === '/api/bot/shipping/blocked-waybills'
+    || pathname === '/api/bot/shipping/office-recalls'
     || pathname.startsWith('/api/bot/shipping/')
+    || pathname === '/api/bot/claims/inspections'
+    || pathname.startsWith('/api/bot/claims/')
     || pathname === '/api/bot/trade/shipments'
     || pathname.startsWith('/api/bot/trade/')
     || pathname === '/api/bot/costs/batches'

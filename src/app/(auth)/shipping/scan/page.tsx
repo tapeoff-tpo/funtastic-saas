@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState, useCallback } from 'react'
+import Link from 'next/link'
 import {
   playErrorBuzzer,
   playSuccessChime,
@@ -113,19 +114,23 @@ function CancelFollowupBadge({
   const statusText =
     effective === 'completed'
       ? `완료${at ? ` (${formatKstTime(at)})` : ''}`
-      : effective === 'failed'
-        ? '실패'
-        : effective === 'not_applicable'
-          ? '해당없음'
-          : '대기'
+      : effective === 'in_progress'
+        ? '진행중'
+        : effective === 'failed'
+          ? '실패'
+          : effective === 'not_applicable'
+            ? '해당없음'
+            : '대기'
   const styleClass =
     effective === 'completed'
       ? 'border-emerald-300/60 bg-emerald-500/25 text-emerald-100'
-      : effective === 'failed'
-        ? 'border-red-300/70 bg-red-600/40 text-red-100'
-        : effective === 'not_applicable'
-          ? 'border-white/20 bg-white/10 text-white/60'
-          : 'border-amber-300/60 bg-amber-500/25 text-amber-100'
+      : effective === 'in_progress'
+        ? 'border-sky-300/60 bg-sky-500/25 text-sky-100'
+        : effective === 'failed'
+          ? 'border-red-300/70 bg-red-600/40 text-red-100'
+          : effective === 'not_applicable'
+            ? 'border-white/20 bg-white/10 text-white/60'
+            : 'border-amber-300/60 bg-amber-500/25 text-amber-100'
 
   return (
     <span
@@ -870,6 +875,13 @@ export default function ScanPage() {
               당일입고 {todayReprintMatchCount}건
             </span>
           </button>
+          <Link
+            href="/shipping/office-recall"
+            onClick={(e) => e.stopPropagation()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300/50 bg-amber-400/20 px-3.5 py-2.5 text-sm font-bold text-amber-100 transition-all hover:bg-amber-400/30"
+          >
+            <span>회수송장 스캔·폐기 전용 화면 열기 ↗</span>
+          </Link>
         </div>
 
         {mode === 'logistics' ? (

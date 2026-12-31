@@ -237,6 +237,37 @@ export function formatDDay(daysRemaining: number | null | undefined): string {
   return `D+${Math.abs(daysRemaining)}`
 }
 
+export const MANUFACTURER_RENEWAL_ALERT_DAYS = 30
+
+export function computeManufacturerExpiryStatus(
+  expiresAt: string | null | undefined,
+  fallbackStatus: string | null | undefined,
+  todayYmd?: string,
+): { daysRemaining: number | null; status: string } {
+  const daysRemaining = computeDaysRemaining(expiresAt, todayYmd)
+  if (daysRemaining === null) {
+    const cleanFallback = typeof fallbackStatus === 'string' && fallbackStatus.trim()
+      ? fallbackStatus.trim()
+      : '미지정'
+    return { daysRemaining: null, status: cleanFallback }
+  }
+  if (daysRemaining < 0) return { daysRemaining, status: '만료' }
+  if (daysRemaining <= MANUFACTURER_RENEWAL_ALERT_DAYS) {
+    return { daysRemaining, status: '갱신필요(30일내)' }
+  }
+  return { daysRemaining, status: '유효' }
+}
+
+export function isManufacturerRenewalDue(
+  status: string | null | undefined,
+  daysRemaining?: number | null,
+): boolean {
+  if (daysRemaining !== null && daysRemaining !== undefined && Number.isFinite(daysRemaining)) {
+    return daysRemaining >= 0 && daysRemaining <= MANUFACTURER_RENEWAL_ALERT_DAYS
+  }
+  return status === '갱신필요(30일내)' || status === '즉시갱신필수(30일내)'
+}
+
 export function computeExpiryStatus(
   expiresAt: string | null | undefined,
   fallbackStatus: string | null | undefined,
@@ -331,7 +362,8 @@ export function computeOverallClearanceStatus(input: {
 
   const hasExpiringSoonPart = input.partCertifications.some((part) => part.status === '만료임박(90일내)')
   if (
-    input.manufacturerStatus === '만료임박(90일내)'
+    input.manufacturerStatus === '갱신필요(30일내)'
+    || input.manufacturerStatus === '만료임박(90일내)'
     || hasExpiringSoonPart
     || (input.partCertifications.length === 0 && earliestDays !== null && earliestDays <= 90)
   ) {

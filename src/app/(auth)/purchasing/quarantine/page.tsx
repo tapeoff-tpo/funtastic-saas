@@ -1,4 +1,3 @@
-import Link from 'next/link'
 import type { Metadata } from 'next'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
@@ -73,22 +72,12 @@ export default async function PurchasingQuarantinePage() {
   })
 
   return (
-    <div className="min-w-0 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">검역·인증 관리</h1>
-          <p className="text-xs text-muted-foreground">
-            기구·용기 식품검역 · 해외제조업소(2년 주기) · 정밀/무작위 표본검사(+5년 자동 연장) · 촬영 특이사항 통합 관제
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Link
-            href="/purchasing/import-documents"
-            className="inline-flex items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-900 transition-colors hover:bg-sky-100"
-          >
-            🚢 통관·배차·무역서류
-          </Link>
-        </div>
+    <div className="min-w-0 overflow-x-hidden space-y-4">
+      <div className="min-w-0">
+        <h1 className="text-xl sm:text-2xl font-bold tracking-tight">검역·인증 관리</h1>
+        <p className="text-xs text-muted-foreground">
+          재질별 → 색상별 보유 인증·제품 조회 · 해외제조업소(30일내 갱신) · 정밀/무작위(+5년 연장)
+        </p>
       </div>
 
       <QuarantineDashboard initialData={initialData} canEdit={canEdit} />

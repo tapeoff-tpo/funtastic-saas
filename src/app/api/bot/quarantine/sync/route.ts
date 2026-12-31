@@ -93,7 +93,7 @@ export async function GET(req: NextRequest) {
 
     if (alertOnly) {
       manufacturers = manufacturers.filter(
-        (m) => m.status === '만료' || m.status === '만료임박(90일내)' || m.status === '갱신예정(180일내)',
+        (m) => m.status === '만료' || m.status === '갱신필요(30일내)',
       )
       certifications = certifications.filter(
         (c) => c.status === '만료' || c.status === '만료임박(90일내)' || c.status === '갱신예정(180일내)',

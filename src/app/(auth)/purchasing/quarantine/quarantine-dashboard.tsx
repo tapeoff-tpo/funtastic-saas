@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react'
 import {
   Building2,
   Camera,
+  Layers,
   Pencil,
   Plus,
   RefreshCw,
@@ -19,16 +20,20 @@ import { toast } from 'sonner'
 import {
   addYearsYmd,
   computeCertificationDates,
-  computeExpiryStatus,
+  computeManufacturerExpiryStatus,
   formatDDay,
   isAttentionRequiredClearanceStatus,
+  isManufacturerRenewalDue,
   type QuarantineCertificationView,
   type QuarantineManufacturerView,
   type QuarantineOverviewData,
   type QuarantineSkuMappingView,
 } from '@/lib/purchasing/quarantine-types'
+import { buildQuarantineMaterialTree } from '@/lib/purchasing/quarantine-material-tree'
+import { MaterialColorExplorer } from './material-color-explorer'
 
-type MainTab = 'sku' | 'certifications' | 'manufacturers' | 'prohibited_unipass'
+type MainTab = 'material_tree' | 'manufacturers' | 'all_records' | 'prohibited' | 'unipass'
+type AllRecordsSubTab = 'certifications' | 'sku'
 type SkuQuickFilter =
   | 'all'
   | 'attention'
@@ -43,8 +48,7 @@ type SkuQuickFilter =
   | 'kc'
   | 'discontinued'
 
-type MfrFilter = 'all' | 'alert' | 'valid' | 'shared'
-type Tab4SubTab = 'prohibited' | 'unipass'
+type MfrFilter = 'all' | 'renewal30d' | 'expired' | 'valid' | 'shared'
 
 interface QuarantineDashboardProps {
   initialData: QuarantineOverviewData
@@ -55,16 +59,18 @@ function getStatusBadgeClasses(status: string | null | undefined): string {
   switch (status) {
     case '통관가능(유효)':
     case '유효':
+    case '정상(유효)':
       return 'border-emerald-200 bg-emerald-50 text-emerald-800'
+    case '갱신필요(30일내)':
+    case '만료':
+    case '실적만료(신규정밀필요)':
+    case '제조업소만료(수입불가)':
+      return 'border-red-300 bg-red-50 text-red-800'
     case '만료임박(90일내)':
     case '만료임박(90일내갱신)':
       return 'border-orange-300 bg-orange-50 text-orange-900'
     case '갱신예정(180일내)':
       return 'border-amber-300 bg-amber-50 text-amber-900'
-    case '만료':
-    case '실적만료(신규정밀필요)':
-    case '제조업소만료(수입불가)':
-      return 'border-red-300 bg-red-50 text-red-800'
     case '실적번호미기재(확인필요)':
     case '확인필요':
       return 'border-amber-300 bg-yellow-50 text-amber-900'
@@ -81,46 +87,62 @@ function getStatusBadgeClasses(status: string | null | undefined): string {
   }
 }
 
-function getDDayBadgeClasses(daysRemaining: number | null | undefined): string {
+function getCertDDayBadgeClasses(daysRemaining: number | null | undefined): string {
   if (daysRemaining === null || daysRemaining === undefined) {
     return 'bg-slate-100 text-slate-600'
   }
   if (daysRemaining < 0) return 'bg-red-600 text-white'
-  if (daysRemaining <= 90) return 'bg-red-500 text-white'
+  if (daysRemaining <= 90) return 'bg-orange-500 text-white'
   if (daysRemaining <= 180) return 'bg-amber-500 text-white'
   return 'bg-emerald-600 text-white'
+}
+
+function getMfrDDayBadgeClasses(daysRemaining: number | null | undefined): string {
+  if (daysRemaining === null || daysRemaining === undefined) {
+    return 'bg-slate-100 text-slate-600'
+  }
+  if (daysRemaining < 0) return 'bg-red-600 text-white'
+  if (daysRemaining <= 30) return 'bg-red-500 text-white'
+  return 'bg-emerald-600 text-white'
+}
+
+function formatManufacturerStatusLabel(mfr: Pick<QuarantineManufacturerView, 'status' | 'daysRemaining'>): string {
+  if (mfr.status === '유효') return '정상(유효)'
+  if (isManufacturerRenewalDue(mfr.status, mfr.daysRemaining)) {
+    return `갱신 필요 (${formatDDay(mfr.daysRemaining)})`
+  }
+  return mfr.status
 }
 
 export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboardProps) {
   const [data, setData] = useState<QuarantineOverviewData>(initialData)
   const [refreshing, setRefreshing] = useState(false)
 
-  // Active tab & filters
-  const [activeTab, setActiveTab] = useState<MainTab>('sku')
+  // Main 5 tabs (default: ① 재질 · 색상별 인증제품)
+  const [activeTab, setActiveTab] = useState<MainTab>('material_tree')
 
-  // Tab 1 (SKU)
-  const [skuSearch, setSkuSearch] = useState('')
-  const [skuFilter, setSkuFilter] = useState<SkuQuickFilter>('all')
-  const [skuMfrCodeFilter, setSkuMfrCodeFilter] = useState<string>('')
-  const [skuVisibleLimit, setSkuVisibleLimit] = useState(60)
+  // Tab ② (Manufacturers)
+  const [mfrSearch, setMfrSearch] = useState('')
+  const [mfrFilter, setMfrFilter] = useState<MfrFilter>('all')
 
-  // Tab 2 (Certifications)
+  // Tab ③ (All Records: Certifications + SKU search)
+  const [allRecordsSub, setAllRecordsSub] = useState<AllRecordsSubTab>('certifications')
   const [certSearch, setCertSearch] = useState('')
   const [certStatusFilter, setCertStatusFilter] = useState<string>('all')
   const [certTypeFilter, setCertTypeFilter] = useState<string>('all')
   const [certRandomOnly, setCertRandomOnly] = useState(false)
 
-  // Tab 3 (Manufacturers)
-  const [mfrSearch, setMfrSearch] = useState('')
-  const [mfrFilter, setMfrFilter] = useState<MfrFilter>('all')
+  const [skuSearch, setSkuSearch] = useState('')
+  const [skuFilter, setSkuFilter] = useState<SkuQuickFilter>('all')
+  const [skuMfrCodeFilter, setSkuMfrCodeFilter] = useState<string>('')
+  const [skuVisibleLimit, setSkuVisibleLimit] = useState(60)
 
-  // Tab 4 (Prohibited & UNI-PASS)
-  const [tab4Sub, setTab4Sub] = useState<Tab4SubTab>('prohibited')
+  // Tab ④ (Prohibited) & Tab ⑤ (UNI-PASS)
   const [prohibitedSearch, setProhibitedSearch] = useState('')
   const [unipassSearch, setUnipassSearch] = useState('')
   const [unipassOrgFilter, setUnipassOrgFilter] = useState<string>('all')
 
-  // Modals
+  // Modals (preserved 100%)
   const [certModalOpen, setCertModalOpen] = useState(false)
   const [certForm, setCertForm] = useState<{
     id?: string
@@ -210,6 +232,39 @@ export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboar
 
   const { summary } = data
 
+  // Build 3-stage [Material -> Color -> Certs & SKUs] hierarchy
+  const materialTree = useMemo(
+    () =>
+      buildQuarantineMaterialTree({
+        manufacturers: data.manufacturers,
+        certifications: data.certifications,
+        skuMappings: data.skuMappings,
+      }),
+    [data.manufacturers, data.certifications, data.skuMappings],
+  )
+
+  // Strictly 30-day renewal manufacturers (0 <= daysRemaining <= 30)
+  const renewal30dManufacturers = useMemo(
+    () =>
+      data.manufacturers
+        .filter((m) => isManufacturerRenewalDue(m.status, m.daysRemaining))
+        .sort((a, b) => (a.daysRemaining ?? 999) - (b.daysRemaining ?? 999)),
+    [data.manufacturers],
+  )
+
+  const expiredManufacturersCount = useMemo(
+    () => data.manufacturers.filter((m) => m.status === '만료').length,
+    [data.manufacturers],
+  )
+  const validManufacturersCount = useMemo(
+    () => data.manufacturers.filter((m) => m.status === '유효').length,
+    [data.manufacturers],
+  )
+  const sharedManufacturersCount = useMemo(
+    () => data.manufacturers.filter((m) => m.status.includes('공유코드')).length,
+    [data.manufacturers],
+  )
+
   async function refreshAll() {
     setRefreshing(true)
     try {
@@ -234,35 +289,59 @@ export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboar
     }
   }
 
-  // Top alert banner derived previews
-  const randomExtendedPreviews = useMemo(
-    () =>
-      data.certifications
-        .filter((c) => c.isExtendedByRandom)
-        .sort((a, b) => (b.linkedSkuCount ?? 0) - (a.linkedSkuCount ?? 0))
-        .slice(0, 3),
-    [data.certifications],
-  )
-
-  const photoNoteExamples = useMemo(() => {
-    const samples: string[] = []
-    for (const s of data.skuMappings) {
-      if (!s.hasSpecialPhotoNote || s.isDiscontinued || !s.customsPhotoAndSpecialNotes) continue
-      const firstLine = s.customsPhotoAndSpecialNotes.split('\n')[0]?.trim()
-      if (firstLine && firstLine.length > 4 && !samples.includes(firstLine)) {
-        samples.push(firstLine.length > 36 ? `${firstLine.slice(0, 36)}…` : firstLine)
+  // Filtered lists for Tabs ② ③ ④ ⑤
+  const filteredManufacturers = useMemo(() => {
+    const q = mfrSearch.trim().toLowerCase()
+    return data.manufacturers.filter((m) => {
+      if (mfrFilter === 'renewal30d' && !isManufacturerRenewalDue(m.status, m.daysRemaining)) {
+        return false
       }
-      if (samples.length >= 3) break
-    }
-    return samples
-  }, [data.skuMappings])
+      if (mfrFilter === 'expired' && m.status !== '만료') return false
+      if (mfrFilter === 'valid' && m.status !== '유효') return false
+      if (mfrFilter === 'shared' && !m.status.includes('공유코드')) return false
+      if (!q) return true
+      const haystack = [
+        m.manufacturerCode,
+        m.manufacturerNameEn,
+        m.country,
+        m.category,
+        m.latestCivilAppNo,
+        m.notes,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+      return haystack.includes(q)
+    })
+  }, [data.manufacturers, mfrSearch, mfrFilter])
 
-  const has202200067353 = useMemo(
-    () => data.certifications.some((c) => c.receiptNo === '202200067353'),
-    [data.certifications],
-  )
+  const filteredCertifications = useMemo(() => {
+    const q = certSearch.trim().toLowerCase()
+    return data.certifications.filter((cert) => {
+      if (certRandomOnly && !cert.isExtendedByRandom) return false
+      if (certStatusFilter !== 'all' && cert.status !== certStatusFilter) return false
+      if (certTypeFilter !== 'all' && cert.inspectionType !== certTypeFilter) return false
+      if (!q) return true
+      const haystack = [
+        cert.receiptNo,
+        cert.approvalNo,
+        cert.manufacturerCode,
+        cert.manufacturerNameEn,
+        cert.materialColorGroup,
+        cert.productNameEn,
+        cert.productNameKo,
+        cert.hskCode,
+        cert.randomInspectionRcno,
+        cert.notes,
+        ...cert.linkedSkus,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+      return haystack.includes(q)
+    })
+  }, [data.certifications, certSearch, certStatusFilter, certTypeFilter, certRandomOnly])
 
-  // Filtered lists
   const filteredSkuMappings = useMemo(() => {
     const q = skuSearch.trim().toLowerCase()
     return data.skuMappings.filter((item) => {
@@ -304,60 +383,6 @@ export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboar
       return haystack.includes(q)
     })
   }, [data.skuMappings, skuSearch, skuFilter, skuMfrCodeFilter])
-
-  const filteredCertifications = useMemo(() => {
-    const q = certSearch.trim().toLowerCase()
-    return data.certifications.filter((cert) => {
-      if (certRandomOnly && !cert.isExtendedByRandom) return false
-      if (certStatusFilter !== 'all' && cert.status !== certStatusFilter) return false
-      if (certTypeFilter !== 'all' && cert.inspectionType !== certTypeFilter) return false
-      if (!q) return true
-      const haystack = [
-        cert.receiptNo,
-        cert.approvalNo,
-        cert.manufacturerCode,
-        cert.manufacturerNameEn,
-        cert.materialColorGroup,
-        cert.productNameEn,
-        cert.productNameKo,
-        cert.hskCode,
-        cert.randomInspectionRcno,
-        cert.notes,
-        ...cert.linkedSkus,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-      return haystack.includes(q)
-    })
-  }, [data.certifications, certSearch, certStatusFilter, certTypeFilter, certRandomOnly])
-
-  const filteredManufacturers = useMemo(() => {
-    const q = mfrSearch.trim().toLowerCase()
-    return data.manufacturers.filter((m) => {
-      if (
-        mfrFilter === 'alert'
-        && !(m.status === '만료' || m.status === '만료임박(90일내)' || m.status === '갱신예정(180일내)')
-      ) {
-        return false
-      }
-      if (mfrFilter === 'valid' && m.status !== '유효') return false
-      if (mfrFilter === 'shared' && !m.status.includes('공유코드')) return false
-      if (!q) return true
-      const haystack = [
-        m.manufacturerCode,
-        m.manufacturerNameEn,
-        m.country,
-        m.category,
-        m.latestCivilAppNo,
-        m.notes,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-      return haystack.includes(q)
-    })
-  }, [data.manufacturers, mfrSearch, mfrFilter])
 
   const filteredProhibited = useMemo(() => {
     const q = prohibitedSearch.trim().toLowerCase()
@@ -405,7 +430,12 @@ export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboar
   )
 
   const mfrPreview = useMemo(
-    () => computeExpiryStatus(mfrForm.expiresAt || null, mfrForm.status || '공유코드(통관정상)', summary.asOfDateKst),
+    () =>
+      computeManufacturerExpiryStatus(
+        mfrForm.expiresAt || null,
+        mfrForm.status || '공유코드(통관정상)',
+        summary.asOfDateKst,
+      ),
     [mfrForm.expiresAt, mfrForm.status, summary.asOfDateKst],
   )
 
@@ -664,905 +694,180 @@ export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboar
     }
   }
 
-  // One-click alert jump helpers
-  function jumpToUrgentManufacturers() {
+  function jumpToRenewal30dManufacturers() {
     setActiveTab('manufacturers')
-    setMfrFilter('alert')
+    setMfrFilter('renewal30d')
     setMfrSearch('')
   }
 
-  function jumpToAttentionSkus() {
-    setActiveTab('sku')
-    setSkuFilter('attention')
-    setSkuMfrCodeFilter('')
-    setSkuSearch('')
-  }
-
-  function jumpToPhotoNoteSkus() {
-    setActiveTab('sku')
-    setSkuFilter('photo_notes')
-    setSkuMfrCodeFilter('')
-    setSkuSearch('')
-  }
-
-  function jumpToRandomExtendedCerts() {
-    setActiveTab('certifications')
-    setCertRandomOnly(true)
-    setCertStatusFilter('all')
-    setCertTypeFilter('all')
-    setCertSearch('')
-  }
-
   function jumpToManufacturerSkus(code: string) {
-    setActiveTab('sku')
+    setActiveTab('all_records')
+    setAllRecordsSub('sku')
     setSkuFilter('all')
     setSkuMfrCodeFilter(code)
     setSkuSearch('')
   }
 
+  const firstRenewal30d = renewal30dManufacturers[0]
+
   return (
-    <div className="min-w-0 space-y-5">
-      {/* ─── TOP FIXED: 긴급 연장 · 특이건 알람 배너 센터 (신호등 체계 + 원클릭 점프) ─── */}
-      <section
-        aria-label="긴급 연장 · 특이건 알람 배너 센터"
-        className="rounded-xl border border-slate-200 bg-gradient-to-b from-slate-50/90 to-white p-4 shadow-xs"
-      >
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-red-100 text-red-700">
-              <ShieldAlert className="h-4 w-4" />
+    <div className="min-w-0 overflow-x-hidden space-y-4">
+      {/* ─── MAIN 5 TABS + SLIM 30-DAY RENEWAL CHIP (ONLY WHEN <= 30D EXISTS) ─── */}
+      <div className="flex flex-col gap-2 border-b border-slate-200 pb-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <div
+          role="tablist"
+          aria-label="검역·인증 관리 탭"
+          className="flex min-w-0 items-center gap-1.5 overflow-x-auto pb-1 lg:flex-wrap lg:overflow-visible lg:pb-0"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'material_tree'}
+            onClick={() => setActiveTab('material_tree')}
+            className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+              activeTab === 'material_tree'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5 shrink-0" />
+            재질 · 색상별 인증제품
+            <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px]">
+              {materialTree.stats.materialGroupCount}재질 · {materialTree.stats.uniqueSkuCount} SKU
             </span>
-            <h2 className="text-sm font-bold text-slate-900">
-              긴급 연장 · 특이건 알람 배너 센터
-            </h2>
-            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-              KST 기준일 {summary.asOfDateKst} · 클릭 시 해당 목록 즉시 이동
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'manufacturers'}
+            onClick={() => setActiveTab('manufacturers')}
+            className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+              activeTab === 'manufacturers'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <Building2 className="h-3.5 w-3.5 shrink-0" />
+            해외제조업소 기한관리
+            <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px]">
+              {summary.manufacturersTotal}
             </span>
-          </div>
+            {renewal30dManufacturers.length > 0 && (
+              <span className="rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                30일내 {renewal30dManufacturers.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'all_records'}
+            onClick={() => setActiveTab('all_records')}
+            className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+              activeTab === 'all_records'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+            전체 인증서 · SKU 통합검색
+            <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px]">
+              {summary.certificationsTotal} · {summary.skuMappingsTotal}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'prohibited'}
+            onClick={() => setActiveTab('prohibited')}
+            className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+              activeTab === 'prohibited'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <ShieldBan className="h-3.5 w-3.5 shrink-0" />
+            입고금지 · 단종 품목
+            <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px]">
+              {summary.prohibitedItemsTotal}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'unipass'}
+            onClick={() => setActiveTab('unipass')}
+            className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+              activeTab === 'unipass'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <Sprout className="h-3.5 w-3.5 shrink-0" />
+            식물검역 · KC · 전파 이력
+            <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px]">
+              {summary.nonMfdsUnipassTotal}
+            </span>
+          </button>
+        </div>
+
+        {/* Right: Quiet single-line 30-day renewal badge (ONLY when <= 30d exists) + Refresh */}
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {firstRenewal30d && (
+            <button
+              type="button"
+              data-testid="mfr-30d-slim-badge"
+              onClick={jumpToRenewal30dManufacturers}
+              className="inline-flex min-h-[36px] max-w-full items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-3 py-1 text-left text-[11px] font-semibold text-red-800 transition-colors hover:bg-red-100"
+            >
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-red-600" />
+              <span className="truncate">
+                해외제조업소 30일내 갱신 {renewal30dManufacturers.length}건:{' '}
+                <strong>
+                  {firstRenewal30d.manufacturerNameEn.split(' ').slice(0, 2).join(' ')}
+                </strong>{' '}
+                ({firstRenewal30d.expiresAt ?? '-'} · {formatDDay(firstRenewal30d.daysRemaining)})
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={refreshAll}
             disabled={refreshing}
-            className="inline-flex items-center gap-1.5 rounded-md border bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             새로고침
           </button>
         </div>
-
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
-          {/* Card 1: 🚨 긴급 — 해외제조업소 연장 필수 */}
-          <button
-            type="button"
-            onClick={jumpToUrgentManufacturers}
-            className="group flex flex-col justify-between rounded-xl border-2 border-red-200 bg-red-50/70 p-3.5 text-left transition-all hover:border-red-400 hover:bg-red-50 hover:shadow-sm"
-          >
-            <div className="space-y-2">
-              <div className="flex items-start justify-between gap-2">
-                <span className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-bold text-white">
-                  🚨 긴급 — 해외제조업소 연장 필수
-                </span>
-                <span className="text-xl font-extrabold text-red-700">
-                  {summary.manufacturersExpiringSoonCount + summary.manufacturersExpiredCount}
-                  <span className="ml-0.5 text-xs font-semibold text-red-600">개</span>
-                </span>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5 text-[11px]">
-                <span className="rounded bg-red-100 px-1.5 py-0.5 font-semibold text-red-800">
-                  90일내 만료임박 {summary.manufacturersExpiringSoonCount}
-                </span>
-                <span className="rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-900">
-                  180일내 갱신예정 {summary.manufacturersRenewalWindowCount}
-                </span>
-                <span className="rounded bg-rose-100 px-1.5 py-0.5 font-semibold text-rose-800">
-                  기만료 {summary.manufacturersExpiredCount}
-                </span>
-              </div>
-
-              {summary.urgentManufacturers.length > 0 ? (
-                <div className="space-y-1.5 pt-1 text-[11px] leading-snug text-red-950">
-                  {summary.urgentManufacturers.slice(0, 2).map((m) => (
-                    <div
-                      key={m.manufacturerCode}
-                      className="rounded-md border border-red-200/80 bg-white/85 px-2 py-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-1 font-bold">
-                        <span className="truncate">
-                          {m.manufacturerCode} · {m.manufacturerNameEn.split(' ').slice(0, 2).join(' ')}
-                        </span>
-                        <span
-                          className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${getDDayBadgeClasses(
-                            m.daysRemaining,
-                          )}`}
-                        >
-                          {formatDDay(m.daysRemaining)}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 text-[10px] text-slate-600">
-                        만료 {m.expiresAt ?? '-'} ·{' '}
-                        {m.status === '만료임박(90일내)'
-                          ? '즉시 식약처 유효기간 연장 신청 필수!'
-                          : m.status === '갱신예정(180일내)'
-                            ? '180일 전 갱신기간 진입'
-                            : '만료 (재발주 전 갱신 필요)'}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-xs text-slate-600">만료임박·갱신대상 해외제조업소 없음</p>
-              )}
-            </div>
-
-            <div className="mt-2.5 flex items-center justify-between text-[11px] font-semibold text-red-700 group-hover:underline">
-              <span>연장·갱신 대상 업소 바로 보기</span>
-              <span>→</span>
-            </div>
-          </button>
-
-          {/* Card 2: ⚠️ 주의 — 실적 만료임박(90일 내) · 신규 정밀 필요 SKU */}
-          <button
-            type="button"
-            onClick={jumpToAttentionSkus}
-            className="group flex flex-col justify-between rounded-xl border-2 border-orange-200 bg-orange-50/70 p-3.5 text-left transition-all hover:border-orange-400 hover:bg-orange-50 hover:shadow-sm"
-          >
-            <div className="space-y-2">
-              <div className="flex items-start justify-between gap-2">
-                <span className="inline-flex items-center gap-1 rounded-full bg-orange-600 px-2 py-0.5 text-[11px] font-bold text-white">
-                  ⚠️ 주의 — 실적 만료임박 · 재검필요 SKU
-                </span>
-                <span className="text-xl font-extrabold text-orange-800">
-                  {summary.skuAttentionRequiredCount}
-                  <span className="ml-0.5 text-xs font-semibold text-orange-700">건</span>
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-1 text-[11px]">
-                <span className="rounded bg-orange-100 px-1.5 py-0.5 font-semibold text-orange-900">
-                  90일내 만료임박 {summary.skuExpiringSoonCount}
-                </span>
-                <span className="rounded bg-red-100 px-1.5 py-0.5 font-semibold text-red-800">
-                  실적만료(재검) {summary.skuCertExpiredCount}
-                </span>
-                <span className="rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-900">
-                  번호미기재 {summary.skuMissingCertCount}
-                </span>
-                <span className="rounded bg-rose-100 px-1.5 py-0.5 font-semibold text-rose-800">
-                  업소만료 {summary.skuManufacturerExpiredCount}
-                </span>
-              </div>
-
-              <div className="rounded-md border border-orange-200/80 bg-white/85 px-2 py-1.5 text-[11px] text-orange-950">
-                <p className="font-semibold">
-                  수입식품 인증 만료임박 {summary.certificationsExpiringSoonCount}건 · 기만료{' '}
-                  {summary.certificationsExpiredCount}건
-                </p>
-                {has202200067353 ? (
-                  <p className="mt-0.5 text-[10px] text-slate-600">
-                    ※ 202200067353 반투명흰색·회색PP 인정범위 및 90일내 갱신 SKU 출항 전 확인
-                  </p>
-                ) : (
-                  <p className="mt-0.5 text-[10px] text-slate-600">
-                    출항 전 신규 정밀검사·실적번호 보완이 필요한 품목 모음
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div className="mt-2.5 flex items-center justify-between text-[11px] font-semibold text-orange-800 group-hover:underline">
-              <span>주의·수입불가 SKU 필터로 이동</span>
-              <span>→</span>
-            </div>
-          </button>
-
-          {/* Card 3: 📸 통관·검역 촬영 특이사항 주의 SKU 모아보기 */}
-          <button
-            type="button"
-            onClick={jumpToPhotoNoteSkus}
-            className="group flex flex-col justify-between rounded-xl border-2 border-amber-200 bg-amber-50/70 p-3.5 text-left transition-all hover:border-amber-400 hover:bg-amber-50 hover:shadow-sm"
-          >
-            <div className="space-y-2">
-              <div className="flex items-start justify-between gap-2">
-                <span className="inline-flex items-center gap-1 rounded-full bg-amber-600 px-2 py-0.5 text-[11px] font-bold text-white">
-                  📸 촬영 · 통관 특이사항 주의 SKU
-                </span>
-                <span className="text-xl font-extrabold text-amber-900">
-                  {summary.skuSpecialPhotoNoteCount}
-                  <span className="ml-0.5 text-xs font-semibold text-amber-700">건</span>
-                </span>
-              </div>
-
-              <div className="space-y-1 text-[11px] text-amber-950">
-                {photoNoteExamples.length > 0 ? (
-                  photoNoteExamples.map((line, idx) => (
-                    <div
-                      key={idx}
-                      className="truncate rounded-md border border-amber-200/80 bg-white/85 px-2 py-1 text-[10px] font-medium text-amber-950"
-                    >
-                      • {line}
-                    </div>
-                  ))
-                ) : (
-                  <p className="text-xs text-slate-600">등록된 촬영·통관 특이사항 없음</p>
-                )}
-              </div>
-            </div>
-
-            <div className="mt-2.5 flex items-center justify-between text-[11px] font-semibold text-amber-900 group-hover:underline">
-              <span>특이사항·촬영주의 SKU 모아보기</span>
-              <span>→</span>
-            </div>
-          </button>
-
-          {/* Card 4: ✨ 무작위 표본검사 적합 → +5년 자동 연장 완료 */}
-          <button
-            type="button"
-            onClick={jumpToRandomExtendedCerts}
-            className="group flex flex-col justify-between rounded-xl border-2 border-indigo-200 bg-indigo-50/70 p-3.5 text-left transition-all hover:border-indigo-400 hover:bg-indigo-50 hover:shadow-sm"
-          >
-            <div className="space-y-2">
-              <div className="flex items-start justify-between gap-2">
-                <span className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-2 py-0.5 text-[11px] font-bold text-white">
-                  ✨ 무작위 +5년 자동 연장 완료
-                </span>
-                <span className="text-xl font-extrabold text-indigo-800">
-                  {summary.randomExtendedCertCount}
-                  <span className="ml-0.5 text-xs font-semibold text-indigo-600">건</span>
-                </span>
-              </div>
-
-              <p className="text-[11px] font-medium text-indigo-900">
-                적용 혜택 SKU <span className="font-bold">{summary.skuRandomExtendedCount}행</span> · 무작위 표본 적합일 기준 자동 +5년 연장
-              </p>
-
-              {randomExtendedPreviews.length > 0 ? (
-                <div className="space-y-1 text-[10px]">
-                  {randomExtendedPreviews.map((c) => (
-                    <div
-                      key={c.receiptNo}
-                      className="flex items-center justify-between gap-1 rounded-md border border-indigo-200/80 bg-white/85 px-2 py-1 text-indigo-950"
-                    >
-                      <span className="truncate font-semibold">{c.receiptNo}</span>
-                      <span className="shrink-0 font-mono text-[10px] text-indigo-700">
-                        {c.initialExpiresAt?.slice(0, 7) ?? '-'} →{' '}
-                        <strong className="text-indigo-900">{c.effectiveExpiresAt?.slice(0, 7) ?? '-'}</strong>
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-xs text-slate-600">무작위 연장 실적 없음</p>
-              )}
-            </div>
-
-            <div className="mt-2.5 flex items-center justify-between text-[11px] font-semibold text-indigo-800 group-hover:underline">
-              <span>+5년 연장 인증서만 모아보기</span>
-              <span>→</span>
-            </div>
-          </button>
-        </div>
-      </section>
-
-      {/* ─── MAIN 4 TABS ─── */}
-      <div
-        role="tablist"
-        aria-label="검역·인증 관리 탭"
-        className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'sku'}
-          onClick={() => setActiveTab('sku')}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
-            activeTab === 'sku'
-              ? 'bg-slate-900 text-white shadow-xs'
-              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-          }`}
-        >
-          <ShieldCheck className="h-3.5 w-3.5" />
-          상품(SKU)별 보유 인증·통관 가이드
-          <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px]">
-            {summary.skuMappingsTotal}행 · {summary.uniqueSkuCount} SKU
-          </span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'certifications'}
-          onClick={() => setActiveTab('certifications')}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
-            activeTab === 'certifications'
-              ? 'bg-slate-900 text-white shadow-xs'
-              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-          }`}
-        >
-          <Sparkles className="h-3.5 w-3.5" />
-          수입식품 인증기한 (정밀 · 무작위 +5년)
-          <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px]">
-            {summary.certificationsTotal}건
-          </span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'manufacturers'}
-          onClick={() => setActiveTab('manufacturers')}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
-            activeTab === 'manufacturers'
-              ? 'bg-slate-900 text-white shadow-xs'
-              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-          }`}
-        >
-          <Building2 className="h-3.5 w-3.5" />
-          해외제조업소 유효기한 (2년 주기)
-          <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px]">
-            {summary.manufacturersTotal}개소
-          </span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'prohibited_unipass'}
-          onClick={() => setActiveTab('prohibited_unipass')}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
-            activeTab === 'prohibited_unipass'
-              ? 'bg-slate-900 text-white shadow-xs'
-              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-          }`}
-        >
-          <Sprout className="h-3.5 w-3.5" />
-          식물검역·KC 요건이력 &amp; 입고금지 품목
-          <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px]">
-            {summary.prohibitedItemsTotal + summary.nonMfdsUnipassTotal}건
-          </span>
-        </button>
       </div>
 
       {/* ════════════════════════════════════════════════════════════════
-          TAB 1: 상품(SKU)별 보유 인증·통관 가이드 (3초 판독 카드형 UI)
+          TAB ① (DEFAULT): 재질 · 색상별 인증제품 (3단계 계층 드릴다운)
          ════════════════════════════════════════════════════════════════ */}
-      {activeTab === 'sku' && (
-        <div className="space-y-3">
-          {/* Search + Add bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="relative min-w-[260px] flex-1 max-w-xl">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="search"
-                value={skuSearch}
-                onChange={(e) => {
-                  setSkuSearch(e.target.value)
-                  setSkuVisibleLimit(60)
-                }}
-                placeholder="SKU, 품명, 재질, 해외제조업소(CN...), 실적번호, 촬영주의사항 통합검색..."
-                className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-xs focus:border-slate-500 focus:outline-none"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {skuMfrCodeFilter && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-800">
-                  제조사 필터: {skuMfrCodeFilter}
-                  <button
-                    type="button"
-                    onClick={() => setSkuMfrCodeFilter('')}
-                    aria-label="제조사 필터 해제"
-                    className="rounded-full p-0.5 hover:bg-indigo-200"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </span>
-              )}
-              {canEdit && (
-                <button
-                  type="button"
-                  onClick={openNewSkuModal}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  신규 SKU 매핑 추가
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Primary Traffic-Light Quick Filter Chips */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                ['all', `전체 (${summary.skuMappingsTotal})`, 'slate'],
-                ['attention', `🚨 연장·재검 필요 (${summary.skuAttentionRequiredCount})`, 'red'],
-                ['photo_notes', `📸 촬영·통관 특이사항 (${summary.skuSpecialPhotoNoteCount})`, 'amber'],
-                ['valid', `✅ 통관가능 (${summary.skuValidCount})`, 'emerald'],
-                ['random_extended', `✨ 무작위 +5년 연장 (${summary.skuRandomExtendedCount})`, 'indigo'],
-                ['plant', `🌿 식물검역 (${summary.skuPlantCount})`, 'teal'],
-                ['kc', `⚡ KC인증 (${summary.skuKcCount})`, 'sky'],
-                ['discontinued', `⛔ 단종 (${summary.skuDiscontinuedCount})`, 'slate'],
-              ] as Array<[SkuQuickFilter, string, string]>
-            ).map(([key, label, tone]) => {
-              const active = skuFilter === key
-              const activeClass =
-                tone === 'red'
-                  ? 'border-red-600 bg-red-600 text-white'
-                  : tone === 'amber'
-                    ? 'border-amber-600 bg-amber-600 text-white'
-                    : tone === 'emerald'
-                      ? 'border-emerald-600 bg-emerald-600 text-white'
-                      : tone === 'indigo'
-                        ? 'border-indigo-600 bg-indigo-600 text-white'
-                        : tone === 'teal'
-                          ? 'border-teal-600 bg-teal-600 text-white'
-                          : tone === 'sky'
-                            ? 'border-sky-600 bg-sky-600 text-white'
-                            : 'border-slate-900 bg-slate-900 text-white'
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    setSkuFilter(key)
-                    setSkuVisibleLimit(60)
-                  }}
-                  className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
-                    active ? activeClass : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  {label}
-                </button>
-              )
-            })}
-          </div>
-
-          {/* Detailed breakdown sub-chips for attention statuses */}
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
-            <span className="font-medium text-slate-500">세부 상태:</span>
-            {(
-              [
-                ['expiring_soon', `만료임박(90일내) ${summary.skuExpiringSoonCount}`],
-                ['cert_expired', `실적만료(신규정밀) ${summary.skuCertExpiredCount}`],
-                ['missing_cert', `실적번호미기재 ${summary.skuMissingCertCount}`],
-                ['mfr_expired', `제조업소만료 ${summary.skuManufacturerExpiredCount}`],
-              ] as Array<[SkuQuickFilter, string]>
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setSkuFilter((curr) => (curr === key ? 'all' : key))}
-                className={`rounded-md border px-2 py-0.5 font-medium transition-colors ${
-                  skuFilter === key
-                    ? 'border-orange-500 bg-orange-100 text-orange-950'
-                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-            <span className="ml-auto text-xs text-slate-500">
-              검색 결과 <strong className="text-slate-900">{filteredSkuMappings.length}</strong>행
-            </span>
-          </div>
-
-          {/* Scannable SKU Cards */}
-          {filteredSkuMappings.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-10 text-center text-sm text-slate-500">
-              조건에 해당하는 SKU 검역 매핑이 없습니다.
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {filteredSkuMappings.slice(0, skuVisibleLimit).map((item) => {
-                const isDanger =
-                  item.overallClearanceStatus === '실적만료(신규정밀필요)'
-                  || item.overallClearanceStatus === '제조업소만료(수입불가)'
-                const isWarn =
-                  item.overallClearanceStatus === '만료임박(90일내갱신)'
-                  || item.overallClearanceStatus === '실적번호미기재(확인필요)'
-
-                return (
-                  <article
-                    key={item.id}
-                    className={`rounded-xl border bg-white p-3.5 shadow-2xs transition-shadow hover:shadow-sm ${
-                      isDanger
-                        ? 'border-l-4 border-red-200 border-l-red-500'
-                        : isWarn
-                          ? 'border-l-4 border-orange-200 border-l-orange-500'
-                          : item.hasRandomExtension
-                            ? 'border-l-4 border-indigo-200 border-l-indigo-500'
-                            : 'border-slate-200'
-                    }`}
-                  >
-                    {/* Header line: Status badge + SKU + Product Name + Manufacturer + Edit */}
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${getStatusBadgeClasses(
-                            item.overallClearanceStatus,
-                          )}`}
-                        >
-                          {item.overallClearanceStatus}
-                        </span>
-                        <span className="font-mono text-xs font-bold text-slate-900">{item.sku}</span>
-                        <span className="text-sm font-bold text-slate-900">{item.productName}</span>
-                        {item.optionSpec && (
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">
-                            {item.optionSpec}
-                          </span>
-                        )}
-                        {item.hasRandomExtension && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-bold text-indigo-800">
-                            <Sparkles className="h-3 w-3" />
-                            무작위 +5년 연장
-                          </span>
-                        )}
-                        <span className="text-[11px] text-slate-400">
-                          {item.quarantineType} · 행 #{item.rowNo}
-                        </span>
-                      </div>
-
-                      {canEdit && (
-                        <button
-                          type="button"
-                          onClick={() => openEditSkuModal(item)}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
-                        >
-                          <Pencil className="h-3 w-3" />
-                          편집
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Metadata line: Materials / Colors / Manufacturer */}
-                    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
-                      {(item.materials || item.colors) && (
-                        <span>
-                          <strong className="text-slate-700">재질·색상:</strong>{' '}
-                          {[item.materials, item.colors].filter(Boolean).join(' / ')}
-                        </span>
-                      )}
-
-                      {item.manufacturerCode ? (
-                        <span className="inline-flex flex-wrap items-center gap-1.5">
-                          <strong className="text-slate-700">해외제조업소:</strong>
-                          <span className="font-mono font-semibold text-slate-900">
-                            {item.manufacturerCode}
-                          </span>
-                          {item.manufacturerNameEn && (
-                            <span className="max-w-[260px] truncate text-slate-500">
-                              {item.manufacturerNameEn}
-                            </span>
-                          )}
-                          <span
-                            className={`rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${getStatusBadgeClasses(
-                              item.manufacturerStatus,
-                            )}`}
-                          >
-                            {item.manufacturerStatus ?? '미지정'}
-                            {item.manufacturerExpiresAt
-                              ? ` (${item.manufacturerExpiresAt} · ${formatDDay(item.manufacturerDaysRemaining)})`
-                              : ''}
-                          </span>
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">해외제조업소 미지정</span>
-                      )}
-                    </div>
-
-                    {/* 1:N Part Certifications Colored Tag Badges */}
-                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                      {item.partCertifications.length > 0 ? (
-                        item.partCertifications.map((part, idx) => (
-                          <div
-                            key={`${part.receiptNo}-${idx}`}
-                            className={`inline-flex flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] ${getStatusBadgeClasses(
-                              part.status,
-                            )}`}
-                          >
-                            <span className="font-mono font-bold">{part.receiptNo}</span>
-                            {part.materialColor && (
-                              <span className="max-w-[240px] truncate opacity-90">
-                                {part.materialColor}
-                              </span>
-                            )}
-                            <span className="font-semibold">
-                              만기 {part.expiresAt ?? '미상'}
-                            </span>
-                            {(part.isExtendedByRandom || part.randomRcno) && (
-                              <span className="rounded bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                                ✨ 무작위+5년 {part.randomRcno ? `(${part.randomRcno})` : ''}
-                              </span>
-                            )}
-                            {part.is100kg && (
-                              <span className="rounded bg-teal-700 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                                100kg실적
-                              </span>
-                            )}
-                          </div>
-                        ))
-                      ) : item.certReceiptNos.length > 0 ? (
-                        item.certReceiptNos.map((rc) => (
-                          <span
-                            key={rc}
-                            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-700"
-                          >
-                            실적번호: {rc}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="text-[11px] text-slate-400">
-                          연결된 수입식품 실적번호 없음
-                          {item.legacyExpiryText ? ` (기존메모: ${item.legacyExpiryText.replace(/\n/g, ' / ')})` : ''}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Prominent Callout Box: 촬영 필수 · 통관 주의사항 */}
-                    {item.hasSpecialPhotoNote && item.customsPhotoAndSpecialNotes && (
-                      <div className="mt-2.5 rounded-lg border-2 border-amber-300 bg-amber-50/90 px-3 py-2 text-xs text-amber-950">
-                        <div className="mb-1 flex items-center gap-1.5 font-bold text-amber-900">
-                          <Camera className="h-3.5 w-3.5 shrink-0" />
-                          촬영 필수 · 통관 주의사항
-                        </div>
-                        <p className="whitespace-pre-line font-medium leading-relaxed">
-                          {item.customsPhotoAndSpecialNotes}
-                        </p>
-                      </div>
-                    )}
-                  </article>
-                )
-              })}
-
-              {filteredSkuMappings.length > skuVisibleLimit && (
-                <div className="flex justify-center pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setSkuVisibleLimit((n) => n + 100)}
-                    className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    더 보기 ({skuVisibleLimit} / {filteredSkuMappings.length}행 표시 중)
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+      {activeTab === 'material_tree' && (
+        <MaterialColorExplorer
+          tree={materialTree}
+          certifications={data.certifications}
+          canEdit={canEdit}
+          onEditCert={openEditCertModal}
+          onEditSku={openEditSkuModal}
+        />
       )}
 
       {/* ════════════════════════════════════════════════════════════════
-          TAB 2: 수입식품 인증기한 (정밀 · 무작위 +5년)
-         ════════════════════════════════════════════════════════════════ */}
-      {activeTab === 'certifications' && (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 flex-1">
-              <div className="relative min-w-[240px] flex-1 max-w-md">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="search"
-                  value={certSearch}
-                  onChange={(e) => setCertSearch(e.target.value)}
-                  placeholder="접수번호, 재질·색상, 제조사, 품명, HSK, 연결 SKU 검색..."
-                  className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-xs focus:border-slate-500 focus:outline-none"
-                />
-              </div>
-
-              <select
-                aria-label="인증 상태 필터"
-                value={certStatusFilter}
-                onChange={(e) => setCertStatusFilter(e.target.value)}
-                className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
-              >
-                <option value="all">상태 전체</option>
-                <option value="유효">유효</option>
-                <option value="갱신예정(180일내)">갱신예정(180일내)</option>
-                <option value="만료임박(90일내)">만료임박(90일내)</option>
-                <option value="만료">만료</option>
-              </select>
-
-              <select
-                aria-label="검사 종류 필터"
-                value={certTypeFilter}
-                onChange={(e) => setCertTypeFilter(e.target.value)}
-                className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
-              >
-                <option value="all">검사종류 전체</option>
-                <option value="정밀">정밀</option>
-                <option value="무작위표본">무작위표본</option>
-                <option value="서류">서류</option>
-                <option value="현장">현장</option>
-              </select>
-
-              <button
-                type="button"
-                onClick={() => setCertRandomOnly((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-                  certRandomOnly
-                    ? 'border-indigo-600 bg-indigo-600 text-white'
-                    : 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
-                }`}
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                무작위 +5년 연장만 ({summary.randomExtendedCertCount})
-              </button>
-            </div>
-
-            {canEdit && (
-              <button
-                type="button"
-                onClick={openNewCertModal}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                신규 정밀/무작위 인증 등록
-              </button>
-            )}
-          </div>
-
-          <p className="text-xs text-slate-500">
-            총 <strong className="text-slate-900">{filteredCertifications.length}</strong>건 표시 중
-          </p>
-
-          {filteredCertifications.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-10 text-center text-sm text-slate-500">
-              조건에 해당하는 수입식품 인증서가 없습니다.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
-              {filteredCertifications.map((cert) => (
-                <article
-                  key={cert.id}
-                  className={`rounded-xl border bg-white p-4 shadow-2xs ${
-                    cert.isExtendedByRandom
-                      ? 'border-indigo-200 bg-gradient-to-br from-indigo-50/30 to-white'
-                      : cert.status === '만료'
-                        ? 'border-red-200'
-                        : cert.status === '만료임박(90일내)'
-                          ? 'border-orange-200'
-                          : 'border-slate-200'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={`rounded-full border px-2 py-0.5 text-[11px] font-bold ${getStatusBadgeClasses(
-                          cert.status,
-                        )}`}
-                      >
-                        {cert.status}
-                      </span>
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[11px] font-bold ${getDDayBadgeClasses(
-                          cert.daysRemaining,
-                        )}`}
-                      >
-                        {formatDDay(cert.daysRemaining)}
-                      </span>
-                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700">
-                        {cert.inspectionType}
-                      </span>
-                      <span className="font-mono text-sm font-bold text-slate-900">{cert.receiptNo}</span>
-                      {cert.is100kgQualified && (
-                        <span className="rounded-full bg-teal-600 px-2 py-0.5 text-[10px] font-bold text-white">
-                          100kg 실적 인정
-                        </span>
-                      )}
-                      {cert.isExtendedByRandom && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-bold text-white">
-                          <Sparkles className="h-3 w-3" />
-                          무작위 +5년 연장
-                        </span>
-                      )}
-                    </div>
-
-                    {canEdit && (
-                      <button
-                        type="button"
-                        onClick={() => openEditCertModal(cert)}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                      >
-                        <Pencil className="h-3 w-3" />
-                        수정 / 무작위 +5년 갱신
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Material / Product / Manufacturer */}
-                  <div className="mt-2 space-y-1 text-xs">
-                    <p className="font-semibold text-slate-900">
-                      {cert.materialColorGroup || cert.productNameKo || cert.productNameEn || '재질·품명 미기재'}
-                    </p>
-                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-600">
-                      {cert.manufacturerCode && (
-                        <span>
-                          제조사: <strong className="font-mono text-slate-800">{cert.manufacturerCode}</strong>{' '}
-                          {cert.manufacturerNameEn}
-                        </span>
-                      )}
-                      {cert.hskCode && <span>HSK: {cert.hskCode}</span>}
-                      <span>통관 재사용: {cert.customsReuseCount}회</span>
-                      {cert.lastUsedAt && <span>최근사용: {cert.lastUsedAt}</span>}
-                    </div>
-                  </div>
-
-                  {/* Comparison box: 최초 정밀(+5년) vs 무작위 연장(+5년) */}
-                  <div className="mt-3 grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 text-[11px] sm:grid-cols-2">
-                    <div>
-                      <p className="font-semibold text-slate-500">최초 정밀 판정 → 최초 만료(+5년)</p>
-                      <p className="mt-0.5 font-mono font-bold text-slate-800">
-                        {cert.approvedAt ?? '-'} → {cert.initialExpiresAt ?? '-'}
-                      </p>
-                    </div>
-                    <div
-                      className={
-                        cert.isExtendedByRandom
-                          ? 'rounded-md border border-indigo-200 bg-indigo-50/80 px-2 py-1'
-                          : ''
-                      }
-                    >
-                      <p
-                        className={`font-semibold ${
-                          cert.isExtendedByRandom ? 'text-indigo-800' : 'text-slate-500'
-                        }`}
-                      >
-                        {cert.isExtendedByRandom
-                          ? '✨ 무작위 적합 → 최종 연장만기(+5년)'
-                          : '최종 유효만료일'}
-                      </p>
-                      <p
-                        className={`mt-0.5 font-mono font-bold ${
-                          cert.isExtendedByRandom ? 'text-indigo-900' : 'text-slate-900'
-                        }`}
-                      >
-                        {cert.randomApprovedAt
-                          ? `${cert.randomApprovedAt} (${cert.randomInspectionRcno ?? '-'}) → ${cert.effectiveExpiresAt ?? '-'}`
-                          : cert.effectiveExpiresAt ?? '-'}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Linked SKUs */}
-                  {cert.linkedSkus.length > 0 && (
-                    <div className="mt-2.5 flex flex-wrap items-center gap-1 text-[10px]">
-                      <span className="font-semibold text-slate-500">
-                        연결 SKU ({cert.linkedSkuCount}):
-                      </span>
-                      {cert.linkedSkus.slice(0, 8).map((sku) => (
-                        <span
-                          key={sku}
-                          className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-700"
-                        >
-                          {sku}
-                        </span>
-                      ))}
-                      {cert.linkedSkus.length > 8 && (
-                        <span className="text-slate-400">외 {cert.linkedSkus.length - 8}개</span>
-                      )}
-                    </div>
-                  )}
-
-                  {cert.notes && (
-                    <p className="mt-2 rounded-md bg-slate-100/80 px-2.5 py-1.5 text-[11px] text-slate-700">
-                      {cert.notes}
-                    </p>
-                  )}
-                </article>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ════════════════════════════════════════════════════════════════
-          TAB 3: 해외제조업소 유효기한 (2년 주기)
+          TAB ②: 해외제조업소 기한관리 (30일 이내 갱신 기준 통일)
          ════════════════════════════════════════════════════════════════ */}
       {activeTab === 'manufacturers' && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 flex-1">
-              <div className="relative min-w-[240px] flex-1 max-w-md">
+              <div className="relative min-w-0 w-full sm:min-w-[240px] flex-1 max-w-md">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
                   type="search"
@@ -1576,16 +881,10 @@ export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboar
               {(
                 [
                   ['all', `전체 (${summary.manufacturersTotal})`],
-                  [
-                    'alert',
-                    `🚨 연장·갱신 대상 (${
-                      summary.manufacturersExpiringSoonCount
-                      + summary.manufacturersRenewalWindowCount
-                      + summary.manufacturersExpiredCount
-                    })`,
-                  ],
-                  ['valid', '✅ 유효'],
-                  ['shared', '🔗 공유코드'],
+                  ['renewal30d', `30일내 갱신필요 (${renewal30dManufacturers.length})`],
+                  ['expired', `만료 (${expiredManufacturersCount})`],
+                  ['valid', `정상(유효) (${validManufacturersCount})`],
+                  ['shared', `공유코드 (${sharedManufacturersCount})`],
                 ] as Array<[MfrFilter, string]>
               ).map(([key, label]) => (
                 <button
@@ -1594,7 +893,9 @@ export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboar
                   onClick={() => setMfrFilter(key)}
                   className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
                     mfrFilter === key
-                      ? 'border-slate-900 bg-slate-900 text-white'
+                      ? key === 'renewal30d'
+                        ? 'border-red-600 bg-red-600 text-white'
+                        : 'border-slate-900 bg-slate-900 text-white'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                   }`}
                 >
@@ -1615,6 +916,10 @@ export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboar
             )}
           </div>
 
+          <p className="text-[11px] text-slate-500">
+            ※ 해외제조업소 갱신 기준: 만료 <strong>30일 이내</strong>만 갱신 필요로 표시하며, 31일 이상 남은 업소는 모두 정상(유효)으로 관리합니다 (KST 기준일 {summary.asOfDateKst}).
+          </p>
+
           {filteredManufacturers.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-10 text-center text-sm text-slate-500">
               조건에 해당하는 해외제조업소가 없습니다.
@@ -1622,16 +927,17 @@ export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboar
           ) : (
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
               {filteredManufacturers.map((mfr) => {
-                const isUrgent = mfr.status === '만료임박(90일내)' || mfr.status === '만료'
-                const isRenewal = mfr.status === '갱신예정(180일내)'
+                const isRenewalDue = isManufacturerRenewalDue(mfr.status, mfr.daysRemaining)
+                const isExpired = mfr.status === '만료'
+                const statusLabel = formatManufacturerStatusLabel(mfr)
                 return (
                   <article
                     key={mfr.id}
                     className={`rounded-xl border bg-white p-4 shadow-2xs ${
-                      isUrgent
-                        ? 'border-2 border-red-300 bg-red-50/20'
-                        : isRenewal
-                          ? 'border-2 border-amber-300 bg-amber-50/20'
+                      isRenewalDue
+                        ? 'border-2 border-red-300 bg-red-50/25'
+                        : isExpired && mfr.linkedSkuCount > 0
+                          ? 'border-red-200 bg-red-50/10'
                           : 'border-slate-200'
                     }`}
                   >
@@ -1642,10 +948,10 @@ export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboar
                             mfr.status,
                           )}`}
                         >
-                          {mfr.status}
+                          {statusLabel}
                         </span>
                         <span
-                          className={`rounded px-2 py-0.5 text-xs font-extrabold ${getDDayBadgeClasses(
+                          className={`rounded px-2 py-0.5 text-xs font-extrabold ${getMfrDDayBadgeClasses(
                             mfr.daysRemaining,
                           )}`}
                         >
@@ -1707,14 +1013,15 @@ export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboar
 
                     {mfr.latestCivilAppNo && (
                       <p className="mt-1.5 text-[11px] text-slate-500">
-                        최근 식약처 민원접수번호: <span className="font-mono font-medium text-slate-700">{mfr.latestCivilAppNo}</span>
+                        최근 식약처 민원접수번호:{' '}
+                        <span className="font-mono font-medium text-slate-700">{mfr.latestCivilAppNo}</span>
                       </p>
                     )}
 
                     {mfr.notes && (
                       <div
                         className={`mt-2 rounded-lg border px-2.5 py-2 text-xs leading-relaxed ${
-                          isUrgent
+                          isRenewalDue
                             ? 'border-red-200 bg-red-50 text-red-950 font-medium'
                             : 'border-slate-200 bg-slate-50 text-slate-700'
                         }`}
@@ -1731,161 +1038,694 @@ export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboar
       )}
 
       {/* ════════════════════════════════════════════════════════════════
-          TAB 4: 식물검역·KC 요건이력 & 입고금지 품목
+          TAB ③: 전체 인증서 · SKU 통합검색 (기존 +5년 등록/수정 및 SKU 편집 100% 보존)
          ════════════════════════════════════════════════════════════════ */}
-      {activeTab === 'prohibited_unipass' && (
+      {activeTab === 'all_records' && (
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setTab4Sub('prohibited')}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold ${
-                tab4Sub === 'prohibited'
-                  ? 'border-red-600 bg-red-600 text-white'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <ShieldBan className="h-3.5 w-3.5" />
-              입고금지 · 단종 보존 목록 ({summary.prohibitedItemsTotal}건)
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab4Sub('unipass')}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold ${
-                tab4Sub === 'unipass'
-                  ? 'border-teal-700 bg-teal-700 text-white'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <Sprout className="h-3.5 w-3.5" />
-              유니패스 식물검역 · KC · 전파 요건승인 이력 ({summary.nonMfdsUnipassTotal}건)
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setAllRecordsSub('certifications')}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                  allRecordsSub === 'certifications'
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                수입식품 인증서 (정밀 · 무작위 +5년) ({summary.certificationsTotal}건)
+              </button>
+              <button
+                type="button"
+                onClick={() => setAllRecordsSub('sku')}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                  allRecordsSub === 'sku'
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                전체 SKU 매핑 ({summary.skuMappingsTotal}행 · {summary.uniqueSkuCount} SKU)
+              </button>
+            </div>
           </div>
 
-          {tab4Sub === 'prohibited' ? (
+          {allRecordsSub === 'certifications' ? (
             <div className="space-y-3">
-              <div className="relative max-w-md">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="search"
-                  value={prohibitedSearch}
-                  onChange={(e) => setProhibitedSearch(e.target.value)}
-                  placeholder="입고금지 SKU, 품명, 금지사유, 재질, 판정 검색..."
-                  className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-xs focus:border-slate-500 focus:outline-none"
-                />
-              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 flex-1">
+                  <div className="relative min-w-0 w-full sm:min-w-[240px] flex-1 max-w-md">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="search"
+                      value={certSearch}
+                      onChange={(e) => setCertSearch(e.target.value)}
+                      placeholder="접수번호, 재질·색상, 제조사, 품명, HSK, 연결 SKU 검색..."
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-xs focus:border-slate-500 focus:outline-none"
+                    />
+                  </div>
 
-              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
-                {filteredProhibited.map((item) => (
-                  <article
-                    key={item.id}
-                    className="rounded-xl border border-red-200 bg-white p-3.5 shadow-2xs"
+                  <select
+                    aria-label="인증 상태 필터"
+                    value={certStatusFilter}
+                    onChange={(e) => setCertStatusFilter(e.target.value)}
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <span className="font-mono text-xs font-bold text-slate-900">{item.sku}</span>
-                        <h3 className="text-sm font-bold text-slate-900">{item.productName}</h3>
-                        {item.optionSpec && <p className="text-xs text-slate-500">{item.optionSpec}</p>}
-                      </div>
-                      <span className="shrink-0 rounded-full border border-red-300 bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-800">
-                        {item.decision || item.statusNote || '입고금지'}
-                      </span>
-                    </div>
+                    <option value="all">상태 전체</option>
+                    <option value="유효">유효</option>
+                    <option value="갱신예정(180일내)">갱신예정(180일내)</option>
+                    <option value="만료임박(90일내)">만료임박(90일내)</option>
+                    <option value="만료">만료</option>
+                  </select>
 
-                    {item.banReason && (
-                      <div className="mt-2 rounded-md border border-rose-200 bg-rose-50/70 px-2.5 py-1.5 text-xs font-medium text-rose-900">
-                        <span className="font-bold">금지·특이사유:</span> {item.banReason}
-                      </div>
-                    )}
+                  <select
+                    aria-label="검사 종류 필터"
+                    value={certTypeFilter}
+                    onChange={(e) => setCertTypeFilter(e.target.value)}
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                  >
+                    <option value="all">검사종류 전체</option>
+                    <option value="정밀">정밀</option>
+                    <option value="무작위표본">무작위표본</option>
+                    <option value="서류">서류</option>
+                    <option value="현장">현장</option>
+                  </select>
 
-                    <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600">
-                      {item.materials && <span>재질: {item.materials}</span>}
-                      {item.quarantineFlag && <span>구분: {item.quarantineFlag}</span>}
-                      {item.statusNote && <span>상태: {item.statusNote}</span>}
-                    </div>
-                  </article>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => setCertRandomOnly((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                      certRandomOnly
+                        ? 'border-indigo-600 bg-indigo-600 text-white'
+                        : 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                    }`}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    무작위 +5년 연장만 ({summary.randomExtendedCertCount})
+                  </button>
+                </div>
+
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={openNewCertModal}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    신규 정밀/무작위 인증 등록
+                  </button>
+                )}
               </div>
+
+              <p className="text-xs text-slate-500">
+                총 <strong className="text-slate-900">{filteredCertifications.length}</strong>건 표시 중
+              </p>
+
+              {filteredCertifications.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-10 text-center text-sm text-slate-500">
+                  조건에 해당하는 수입식품 인증서가 없습니다.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+                  {filteredCertifications.map((cert) => (
+                    <article
+                      key={cert.id}
+                      className={`rounded-xl border bg-white p-4 shadow-2xs ${
+                        cert.isExtendedByRandom
+                          ? 'border-indigo-200 bg-gradient-to-br from-indigo-50/30 to-white'
+                          : cert.status === '만료'
+                            ? 'border-red-200'
+                            : cert.status === '만료임박(90일내)'
+                              ? 'border-orange-200'
+                              : 'border-slate-200'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`rounded-full border px-2 py-0.5 text-[11px] font-bold ${getStatusBadgeClasses(
+                              cert.status,
+                            )}`}
+                          >
+                            {cert.status}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[11px] font-bold ${getCertDDayBadgeClasses(
+                              cert.daysRemaining,
+                            )}`}
+                          >
+                            {formatDDay(cert.daysRemaining)}
+                          </span>
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700">
+                            {cert.inspectionType}
+                          </span>
+                          <span className="font-mono text-sm font-bold text-slate-900">{cert.receiptNo}</span>
+                          {cert.is100kgQualified && (
+                            <span className="rounded-full bg-teal-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                              100kg 실적 인정
+                            </span>
+                          )}
+                          {cert.isExtendedByRandom && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                              <Sparkles className="h-3 w-3" />
+                              무작위 +5년 연장
+                            </span>
+                          )}
+                        </div>
+
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => openEditCertModal(cert)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            수정 / 무작위 +5년 갱신
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="mt-2 space-y-1 text-xs">
+                        <p className="font-semibold text-slate-900">
+                          {cert.materialColorGroup || cert.productNameKo || cert.productNameEn || '재질·품명 미기재'}
+                        </p>
+                        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-600">
+                          {cert.manufacturerCode && (
+                            <span>
+                              제조사: <strong className="font-mono text-slate-800">{cert.manufacturerCode}</strong>{' '}
+                              {cert.manufacturerNameEn}
+                            </span>
+                          )}
+                          {cert.hskCode && <span>HSK: {cert.hskCode}</span>}
+                          <span>통관 재사용: {cert.customsReuseCount}회</span>
+                          {cert.lastUsedAt && <span>최근사용: {cert.lastUsedAt}</span>}
+                        </div>
+                      </div>
+
+                      <div className="mt-3 grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 text-[11px] sm:grid-cols-2">
+                        <div>
+                          <p className="font-semibold text-slate-500">최초 정밀 판정 → 최초 만료(+5년)</p>
+                          <p className="mt-0.5 font-mono font-bold text-slate-800">
+                            {cert.approvedAt ?? '-'} → {cert.initialExpiresAt ?? '-'}
+                          </p>
+                        </div>
+                        <div
+                          className={
+                            cert.isExtendedByRandom
+                              ? 'rounded-md border border-indigo-200 bg-indigo-50/80 px-2 py-1'
+                              : ''
+                          }
+                        >
+                          <p
+                            className={`font-semibold ${
+                              cert.isExtendedByRandom ? 'text-indigo-800' : 'text-slate-500'
+                            }`}
+                          >
+                            {cert.isExtendedByRandom
+                              ? '✨ 무작위 적합 → 최종 연장만기(+5년)'
+                              : '최종 유효만료일'}
+                          </p>
+                          <p
+                            className={`mt-0.5 font-mono font-bold ${
+                              cert.isExtendedByRandom ? 'text-indigo-900' : 'text-slate-900'
+                            }`}
+                          >
+                            {cert.randomApprovedAt
+                              ? `${cert.randomApprovedAt} (${cert.randomInspectionRcno ?? '-'}) → ${cert.effectiveExpiresAt ?? '-'}`
+                              : cert.effectiveExpiresAt ?? '-'}
+                          </p>
+                        </div>
+                      </div>
+
+                      {cert.linkedSkus.length > 0 && (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1 text-[10px]">
+                          <span className="font-semibold text-slate-500">
+                            연결 SKU ({cert.linkedSkuCount}):
+                          </span>
+                          {cert.linkedSkus.slice(0, 8).map((sku) => (
+                            <span
+                              key={sku}
+                              className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-700"
+                            >
+                              {sku}
+                            </span>
+                          ))}
+                          {cert.linkedSkus.length > 8 && (
+                            <span className="text-slate-400">외 {cert.linkedSkus.length - 8}개</span>
+                          )}
+                        </div>
+                      )}
+
+                      {cert.notes && (
+                        <p className="mt-2 rounded-md bg-slate-100/80 px-2.5 py-1.5 text-[11px] text-slate-700">
+                          {cert.notes}
+                        </p>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative min-w-[240px] flex-1 max-w-md">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="relative min-w-0 w-full sm:min-w-[260px] flex-1 max-w-xl">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   <input
                     type="search"
-                    value={unipassSearch}
-                    onChange={(e) => setUnipassSearch(e.target.value)}
-                    placeholder="품명, 승인번호, 신청번호, B/L번호, HSK, 기관명 검색..."
+                    value={skuSearch}
+                    onChange={(e) => {
+                      setSkuSearch(e.target.value)
+                      setSkuVisibleLimit(60)
+                    }}
+                    placeholder="SKU, 품명, 재질, 해외제조업소(CN...), 실적번호, 촬영주의사항 통합검색..."
                     className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-xs focus:border-slate-500 focus:outline-none"
                   />
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setUnipassOrgFilter('all')}
-                    className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
-                      unipassOrgFilter === 'all'
-                        ? 'border-teal-700 bg-teal-700 text-white'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    전체 ({summary.nonMfdsUnipassTotal})
-                  </button>
-                  {unipassOrgs.map(([org, cnt]) => (
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {skuMfrCodeFilter && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-800">
+                      제조사 필터: {skuMfrCodeFilter}
+                      <button
+                        type="button"
+                        onClick={() => setSkuMfrCodeFilter('')}
+                        aria-label="제조사 필터 해제"
+                        className="rounded-full p-0.5 hover:bg-indigo-200"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  )}
+                  {canEdit && (
                     <button
-                      key={org}
                       type="button"
-                      onClick={() => setUnipassOrgFilter(org)}
-                      className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
-                        unipassOrgFilter === org
-                          ? 'border-teal-700 bg-teal-700 text-white'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
+                      onClick={openNewSkuModal}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
                     >
-                      {org} ({cnt})
+                      <Plus className="h-3.5 w-3.5" />
+                      신규 SKU 매핑 추가
                     </button>
-                  ))}
+                  )}
                 </div>
               </div>
 
-              <div className="space-y-2">
-                {filteredUnipass.slice(0, 100).map((u) => (
-                  <article
-                    key={u.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-800">
-                          {u.orgNm || '요건기관'}
-                        </span>
-                        <span className="font-bold text-slate-900">{u.prnm || '품명 미기재'}</span>
-                        {u.status && (
-                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
-                            {u.status}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-600">
-                        <span>신청일: {u.reqRqstDt ?? '-'}</span>
-                        <span>승인번호: <strong className="font-mono text-slate-800">{u.apreNo || '-'}</strong></span>
-                        <span>접수번호: <span className="font-mono">{u.acapNo || '-'}</span></span>
-                        {u.blNo && <span>B/L: <span className="font-mono">{u.blNo}</span></span>}
-                        {u.hsk && <span>HSK: {u.hsk}</span>}
-                      </div>
-                      {u.formNm && <p className="text-[10px] text-slate-400">{u.formNm}</p>}
-                    </div>
-                  </article>
-                ))}
-                {filteredUnipass.length > 100 && (
-                  <p className="text-center text-xs text-slate-500">
-                    상위 100건 표시 중 (총 {filteredUnipass.length}건 · 검색어로 좁혀 조회하세요)
-                  </p>
-                )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    ['all', `전체 (${summary.skuMappingsTotal})`, 'slate'],
+                    ['valid', `통관가능 (${summary.skuValidCount})`, 'emerald'],
+                    ['attention', `연장·재검 필요 (${summary.skuAttentionRequiredCount})`, 'red'],
+                    ['photo_notes', `촬영·통관 특이사항 (${summary.skuSpecialPhotoNoteCount})`, 'amber'],
+                    ['random_extended', `무작위 +5년 연장 (${summary.skuRandomExtendedCount})`, 'indigo'],
+                    ['plant', `식물검역 (${summary.skuPlantCount})`, 'teal'],
+                    ['kc', `KC인증 (${summary.skuKcCount})`, 'sky'],
+                    ['discontinued', `단종 (${summary.skuDiscontinuedCount})`, 'slate'],
+                  ] as Array<[SkuQuickFilter, string, string]>
+                ).map(([key, label, tone]) => {
+                  const active = skuFilter === key
+                  const activeClass =
+                    tone === 'red'
+                      ? 'border-red-600 bg-red-600 text-white'
+                      : tone === 'amber'
+                        ? 'border-amber-600 bg-amber-600 text-white'
+                        : tone === 'emerald'
+                          ? 'border-emerald-600 bg-emerald-600 text-white'
+                          : tone === 'indigo'
+                            ? 'border-indigo-600 bg-indigo-600 text-white'
+                            : tone === 'teal'
+                              ? 'border-teal-600 bg-teal-600 text-white'
+                              : tone === 'sky'
+                                ? 'border-sky-600 bg-sky-600 text-white'
+                                : 'border-slate-900 bg-slate-900 text-white'
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => {
+                        setSkuFilter(key)
+                        setSkuVisibleLimit(60)
+                      }}
+                      className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                        active ? activeClass : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  )
+                })}
               </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+                <span className="font-medium text-slate-500">세부 상태:</span>
+                {(
+                  [
+                    ['expiring_soon', `만료임박(90일내) ${summary.skuExpiringSoonCount}`],
+                    ['cert_expired', `실적만료(신규정밀) ${summary.skuCertExpiredCount}`],
+                    ['missing_cert', `실적번호미기재 ${summary.skuMissingCertCount}`],
+                    ['mfr_expired', `제조업소만료 ${summary.skuManufacturerExpiredCount}`],
+                  ] as Array<[SkuQuickFilter, string]>
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setSkuFilter((curr) => (curr === key ? 'all' : key))}
+                    className={`rounded-md border px-2 py-0.5 font-medium transition-colors ${
+                      skuFilter === key
+                        ? 'border-orange-500 bg-orange-100 text-orange-950'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <span className="ml-auto text-xs text-slate-500">
+                  검색 결과 <strong className="text-slate-900">{filteredSkuMappings.length}</strong>행
+                </span>
+              </div>
+
+              {filteredSkuMappings.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-10 text-center text-sm text-slate-500">
+                  조건에 해당하는 SKU 검역 매핑이 없습니다.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {filteredSkuMappings.slice(0, skuVisibleLimit).map((item) => {
+                    const isDanger =
+                      item.overallClearanceStatus === '실적만료(신규정밀필요)'
+                      || item.overallClearanceStatus === '제조업소만료(수입불가)'
+                    const isWarn =
+                      item.overallClearanceStatus === '만료임박(90일내갱신)'
+                      || item.overallClearanceStatus === '실적번호미기재(확인필요)'
+
+                    return (
+                      <article
+                        key={item.id}
+                        className={`rounded-xl border bg-white p-3.5 shadow-2xs transition-shadow hover:shadow-sm ${
+                          isDanger
+                            ? 'border-l-4 border-red-200 border-l-red-500'
+                            : isWarn
+                              ? 'border-l-4 border-orange-200 border-l-orange-500'
+                              : item.hasRandomExtension
+                                ? 'border-l-4 border-indigo-200 border-l-indigo-500'
+                                : 'border-slate-200'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${getStatusBadgeClasses(
+                                item.overallClearanceStatus,
+                              )}`}
+                            >
+                              {item.overallClearanceStatus}
+                            </span>
+                            <span className="font-mono text-xs font-bold text-slate-900">{item.sku}</span>
+                            <span className="text-sm font-bold text-slate-900">{item.productName}</span>
+                            {item.optionSpec && (
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">
+                                {item.optionSpec}
+                              </span>
+                            )}
+                            {item.hasRandomExtension && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-bold text-indigo-800">
+                                <Sparkles className="h-3 w-3" />
+                                무작위 +5년 연장
+                              </span>
+                            )}
+                            <span className="text-[11px] text-slate-400">
+                              {item.quarantineType} · 행 #{item.rowNo}
+                            </span>
+                          </div>
+
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => openEditSkuModal(item)}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              편집
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
+                          {(item.materials || item.colors) && (
+                            <span>
+                              <strong className="text-slate-700">재질·색상:</strong>{' '}
+                              {[item.materials, item.colors].filter(Boolean).join(' / ')}
+                            </span>
+                          )}
+
+                          {item.manufacturerCode ? (
+                            <span className="inline-flex flex-wrap items-center gap-1.5">
+                              <strong className="text-slate-700">해외제조업소:</strong>
+                              <span className="font-mono font-semibold text-slate-900">
+                                {item.manufacturerCode}
+                              </span>
+                              {item.manufacturerNameEn && (
+                                <span className="max-w-[260px] truncate text-slate-500">
+                                  {item.manufacturerNameEn}
+                                </span>
+                              )}
+                              <span
+                                className={`rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${getStatusBadgeClasses(
+                                  item.manufacturerStatus,
+                                )}`}
+                              >
+                                {item.manufacturerStatus === '유효'
+                                  ? '정상(유효)'
+                                  : isManufacturerRenewalDue(item.manufacturerStatus, item.manufacturerDaysRemaining)
+                                    ? `갱신 필요 (${formatDDay(item.manufacturerDaysRemaining)})`
+                                    : (item.manufacturerStatus ?? '미지정')}
+                                {item.manufacturerExpiresAt && item.manufacturerStatus === '유효'
+                                  ? ` (${item.manufacturerExpiresAt})`
+                                  : ''}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">해외제조업소 미지정</span>
+                          )}
+                        </div>
+
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                          {item.partCertifications.length > 0 ? (
+                            item.partCertifications.map((part, idx) => (
+                              <div
+                                key={`${part.receiptNo}-${idx}`}
+                                className={`inline-flex flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] ${getStatusBadgeClasses(
+                                  part.status,
+                                )}`}
+                              >
+                                <span className="font-mono font-bold">{part.receiptNo}</span>
+                                {part.materialColor && (
+                                  <span className="max-w-[240px] truncate opacity-90">
+                                    {part.materialColor}
+                                  </span>
+                                )}
+                                <span className="font-semibold">만기 {part.expiresAt ?? '미상'}</span>
+                                {(part.isExtendedByRandom || part.randomRcno) && (
+                                  <span className="rounded bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                    ✨ 무작위+5년 {part.randomRcno ? `(${part.randomRcno})` : ''}
+                                  </span>
+                                )}
+                                {part.is100kg && (
+                                  <span className="rounded bg-teal-700 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                    100kg실적
+                                  </span>
+                                )}
+                              </div>
+                            ))
+                          ) : item.certReceiptNos.length > 0 ? (
+                            item.certReceiptNos.map((rc) => (
+                              <span
+                                key={rc}
+                                className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-700"
+                              >
+                                실적번호: {rc}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="text-[11px] text-slate-400">
+                              연결된 수입식품 실적번호 없음
+                              {item.legacyExpiryText ? ` (기존메모: ${item.legacyExpiryText.replace(/\n/g, ' / ')})` : ''}
+                            </span>
+                          )}
+                        </div>
+
+                        {item.hasSpecialPhotoNote && item.customsPhotoAndSpecialNotes && (
+                          <div className="mt-2.5 rounded-lg border-2 border-amber-300 bg-amber-50/90 px-3 py-2 text-xs text-amber-950">
+                            <div className="mb-1 flex items-center gap-1.5 font-bold text-amber-900">
+                              <Camera className="h-3.5 w-3.5 shrink-0" />
+                              촬영 필수 · 통관 주의사항
+                            </div>
+                            <p className="whitespace-pre-line font-medium leading-relaxed">
+                              {item.customsPhotoAndSpecialNotes}
+                            </p>
+                          </div>
+                        )}
+                      </article>
+                    )
+                  })}
+
+                  {filteredSkuMappings.length > skuVisibleLimit && (
+                    <div className="flex justify-center pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setSkuVisibleLimit((n) => n + 100)}
+                        className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        더 보기 ({skuVisibleLimit} / {filteredSkuMappings.length}행 표시 중)
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* ════════════════════════════════════════════════════════════════
+          TAB ④: 입고금지 · 단종 품목 (81)
+         ════════════════════════════════════════════════════════════════ */}
+      {activeTab === 'prohibited' && (
+        <div className="space-y-3">
+          <div className="relative max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={prohibitedSearch}
+              onChange={(e) => setProhibitedSearch(e.target.value)}
+              placeholder="입고금지 SKU, 품명, 금지사유, 재질, 판정 검색..."
+              className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-xs focus:border-slate-500 focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
+            {filteredProhibited.map((item) => (
+              <article
+                key={item.id}
+                className="rounded-xl border border-red-200 bg-white p-3.5 shadow-2xs"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <span className="font-mono text-xs font-bold text-slate-900">{item.sku}</span>
+                    <h3 className="text-sm font-bold text-slate-900">{item.productName}</h3>
+                    {item.optionSpec && <p className="text-xs text-slate-500">{item.optionSpec}</p>}
+                  </div>
+                  <span className="shrink-0 rounded-full border border-red-300 bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-800">
+                    {item.decision || item.statusNote || '입고금지'}
+                  </span>
+                </div>
+
+                {item.banReason && (
+                  <div className="mt-2 rounded-md border border-rose-200 bg-rose-50/70 px-2.5 py-1.5 text-xs font-medium text-rose-900">
+                    <span className="font-bold">금지·특이사유:</span> {item.banReason}
+                  </div>
+                )}
+
+                <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                  {item.materials && <span>재질: {item.materials}</span>}
+                  {item.quarantineFlag && <span>구분: {item.quarantineFlag}</span>}
+                  {item.statusNote && <span>상태: {item.statusNote}</span>}
+                </div>
+              </article>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* ════════════════════════════════════════════════════════════════
+          TAB ⑤: 식물검역 · KC · 전파 이력 (202)
+         ════════════════════════════════════════════════════════════════ */}
+      {activeTab === 'unipass' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-0 w-full sm:min-w-[240px] flex-1 max-w-md">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={unipassSearch}
+                onChange={(e) => setUnipassSearch(e.target.value)}
+                placeholder="품명, 승인번호, 신청번호, B/L번호, HSK, 기관명 검색..."
+                className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-xs focus:border-slate-500 focus:outline-none"
+              />
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setUnipassOrgFilter('all')}
+                className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                  unipassOrgFilter === 'all'
+                    ? 'border-teal-700 bg-teal-700 text-white'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                전체 ({summary.nonMfdsUnipassTotal})
+              </button>
+              {unipassOrgs.map(([org, cnt]) => (
+                <button
+                  key={org}
+                  type="button"
+                  onClick={() => setUnipassOrgFilter(org)}
+                  className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                    unipassOrgFilter === org
+                      ? 'border-teal-700 bg-teal-700 text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {org} ({cnt})
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            {filteredUnipass.slice(0, 100).map((u) => (
+              <article
+                key={u.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-800">
+                      {u.orgNm || '요건기관'}
+                    </span>
+                    <span className="font-bold text-slate-900">{u.prnm || '품명 미기재'}</span>
+                    {u.status && (
+                      <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                        {u.status}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-600">
+                    <span>신청일: {u.reqRqstDt ?? '-'}</span>
+                    <span>
+                      승인번호: <strong className="font-mono text-slate-800">{u.apreNo || '-'}</strong>
+                    </span>
+                    <span>
+                      접수번호: <span className="font-mono">{u.acapNo || '-'}</span>
+                    </span>
+                    {u.blNo && (
+                      <span>
+                        B/L: <span className="font-mono">{u.blNo}</span>
+                      </span>
+                    )}
+                    {u.hsk && <span>HSK: {u.hsk}</span>}
+                  </div>
+                  {u.formNm && <p className="text-[10px] text-slate-400">{u.formNm}</p>}
+                </div>
+              </article>
+            ))}
+            {filteredUnipass.length > 100 && (
+              <p className="text-center text-xs text-slate-500">
+                상위 100건 표시 중 (총 {filteredUnipass.length}건 · 검색어로 좁혀 조회하세요)
+              </p>
+            )}
+          </div>
         </div>
       )}
 
@@ -1982,7 +1822,6 @@ export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboar
                 </label>
               </div>
 
-              {/* Random Inspection +5y Extension section */}
               <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 p-3 space-y-2.5">
                 <p className="flex items-center gap-1.5 font-bold text-indigo-900">
                   <Sparkles className="h-3.5 w-3.5" />
@@ -2009,7 +1848,6 @@ export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboar
                   </label>
                 </div>
 
-                {/* Live +5 Year Preview Box */}
                 <div
                   data-testid="cert-5y-preview"
                   className="rounded-md border border-indigo-200 bg-white px-3 py-2 text-[11px]"
@@ -2067,7 +1905,7 @@ export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboar
       )}
 
       {/* ════════════════════════════════════════════════════════════════
-          MODAL 2: 해외제조업소 등록 & 갱신일 수정
+          MODAL 2: 해외제조업소 등록 & 갱신일 수정 (30일 기준 미리보기)
          ════════════════════════════════════════════════════════════════ */}
       {mfrModalOpen && (
         <div
@@ -2178,7 +2016,14 @@ export function QuarantineDashboard({ initialData, canEdit }: QuarantineDashboar
 
                 <div className="flex items-end">
                   <div className="w-full rounded-md border bg-slate-50 px-2.5 py-2 text-[11px]">
-                    예상 상태: <strong>{mfrPreview.status}</strong> ({formatDDay(mfrPreview.daysRemaining)})
+                    예상 상태:{' '}
+                    <strong>
+                      {formatManufacturerStatusLabel({
+                        status: mfrPreview.status,
+                        daysRemaining: mfrPreview.daysRemaining,
+                      })}
+                    </strong>{' '}
+                    ({formatDDay(mfrPreview.daysRemaining)})
                   </div>
                 </div>
               </div>

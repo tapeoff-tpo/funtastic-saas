@@ -12,6 +12,7 @@ import {
   computeCertificationDates,
   computeDaysRemaining,
   computeExpiryStatus,
+  computeManufacturerExpiryStatus,
   computeOverallClearanceStatus,
   getKstTodayYmd,
   hasSpecialCustomsPhotoNote,
@@ -294,7 +295,7 @@ export function parseQuarantineSyncPayload(
       }
       const expiresAt = normalizeDateYmd(rec.expiresAt)
       const fallbackStatus = toCleanString(rec.status) || (expiresAt ? '유효' : '공유코드(통관정상)')
-      const computed = computeExpiryStatus(expiresAt, fallbackStatus, today)
+      const computed = computeManufacturerExpiryStatus(expiresAt, fallbackStatus, today)
       byCode.set(code, {
         manufacturerCode: code,
         manufacturerNameEn: toCleanString(rec.manufacturerNameEn),
@@ -562,9 +563,9 @@ function buildLiveViewsAndSummary(input: {
 }): QuarantineOverviewData {
   const today = normalizeDateYmd(input.todayYmd) ?? getKstTodayYmd()
 
-  // 1) Live manufacturers (dynamic KST D-Day + status)
+  // 1) Live manufacturers (dynamic KST D-Day + strict 30-day renewal threshold)
   const manufacturers: QuarantineManufacturerView[] = input.mfrRows.map((row) => {
-    const { daysRemaining, status } = computeExpiryStatus(row.expiresAt, row.status, today)
+    const { daysRemaining, status } = computeManufacturerExpiryStatus(row.expiresAt, row.status, today)
     return {
       id: row.id,
       manufacturerCode: row.manufacturerCode,
@@ -634,7 +635,7 @@ function buildLiveViewsAndSummary(input: {
     const manufacturerExpiresAt = liveMfr ? liveMfr.expiresAt : row.manufacturerExpiresAt
     const mfrComputed = liveMfr
       ? { daysRemaining: liveMfr.daysRemaining, status: liveMfr.status }
-      : computeExpiryStatus(manufacturerExpiresAt, row.manufacturerStatus ?? '미지정', today)
+      : computeManufacturerExpiryStatus(manufacturerExpiresAt, row.manufacturerStatus ?? '미지정', today)
 
     const certReceiptNos = Array.isArray(row.certReceiptNos) ? row.certReceiptNos : []
     const storedParts = Array.isArray(row.partCertifications) ? row.partCertifications : []
@@ -784,20 +785,19 @@ function buildLiveViewsAndSummary(input: {
     updatedAt: row.updatedAt.toISOString(),
   }))
 
-  // Summary metrics
+  // Summary metrics (manufacturer renewal threshold is strictly <= 30 days)
   const manufacturersExpiredCount = manufacturers.filter((m) => m.status === '만료').length
-  const manufacturersExpiringSoonCount = manufacturers.filter((m) => m.status === '만료임박(90일내)').length
-  const manufacturersRenewalWindowCount = manufacturers.filter((m) => m.status === '갱신예정(180일내)').length
+  const manufacturersExpiringSoonCount = manufacturers.filter((m) => m.status === '갱신필요(30일내)').length
+  const manufacturersRenewalWindowCount = 0
 
   const urgentManufacturers: QuarantineUrgentManufacturerHighlight[] = manufacturers
-    .filter((m) => m.status === '만료임박(90일내)' || m.status === '갱신예정(180일내)' || m.status === '만료')
+    .filter((m) => m.status === '갱신필요(30일내)' || m.status === '만료')
     .sort((a, b) => {
-      // Prioritize 90-day expiring soon first, then 180-day renewal window, then expired with linked SKUs
+      // Prioritize 30-day renewal-needed manufacturers first, then expired with linked SKUs
       const rank = (m: QuarantineManufacturerView) => {
-        if (m.status === '만료임박(90일내)') return 0
-        if (m.status === '갱신예정(180일내)') return 1
-        if (m.status === '만료' && m.linkedSkuCount > 0) return 2
-        return 3
+        if (m.status === '갱신필요(30일내)') return 0
+        if (m.status === '만료' && m.linkedSkuCount > 0) return 1
+        return 2
       }
       const diff = rank(a) - rank(b)
       if (diff !== 0) return diff
@@ -1509,7 +1509,7 @@ export async function saveQuarantineManufacturer(
   const fallbackStatus =
     (input.status !== undefined ? toNullableString(input.status) : existing?.status)
     ?? (expiresAt ? '유효' : '공유코드(통관정상)')
-  const computed = computeExpiryStatus(expiresAt, fallbackStatus, today)
+  const computed = computeManufacturerExpiryStatus(expiresAt, fallbackStatus, today)
   const now = new Date()
 
   const values = {
@@ -1722,7 +1722,7 @@ export async function saveQuarantineSkuMapping(
   })
 
   const mfrComputed = mfrRow
-    ? computeExpiryStatus(mfrRow.expiresAt, mfrRow.status, today)
+    ? computeManufacturerExpiryStatus(mfrRow.expiresAt, mfrRow.status, today)
     : { daysRemaining: null, status: manufacturerCode ? '미등록업소' : '미지정' }
 
   const partExpiries = partCertifications

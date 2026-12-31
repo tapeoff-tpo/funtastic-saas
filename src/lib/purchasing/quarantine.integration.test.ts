@@ -280,7 +280,7 @@ describe('0083 quarantine certifications migration, master sync, +5y auto-extens
       asOfDateKst: AS_OF_DATE,
       manufacturersTotal: 11,
       manufacturersExpiringSoonCount: 1,
-      manufacturersRenewalWindowCount: 1,
+      manufacturersRenewalWindowCount: 0,
       manufacturersExpiredCount: 2,
       certificationsTotal: 93,
       randomExtendedCertCount: 7,
@@ -297,11 +297,25 @@ describe('0083 quarantine certifications migration, master sync, +5y auto-extens
     )
     expect(hubei).toMatchObject({
       manufacturerCode: 'CN000013686',
-      expiresAt: '2027-03-05',
-      daysRemaining: 64,
-      status: '만료임박(90일내)',
+      expiresAt: '2027-01-19',
+      daysRemaining: 19,
+      status: '갱신필요(30일내)',
+    })
+    const ruian = getAll.manufacturers.find(
+      (m: { manufacturerCode: string }) => m.manufacturerCode === 'CN000021299',
+    )
+    expect(ruian).toMatchObject({
+      manufacturerCode: 'CN000021299',
+      expiresAt: '2027-05-18',
+      daysRemaining: 138,
+      status: '유효',
     })
     expect(getAll.summary.urgentManufacturers[0].manufacturerCode).toBe('CN000013686')
+    expect(
+      getAll.summary.urgentManufacturers.some(
+        (m: { manufacturerCode: string }) => m.manufacturerCode === 'CN000021299',
+      ),
+    ).toBe(false)
 
     // Verify product_id was linked for 110344-0001
     const linkedSkuRes = await botQuarantineGet(
@@ -316,7 +330,7 @@ describe('0083 quarantine certifications migration, master sync, +5y auto-extens
     expect(linkedSkuJson.skuMappings[0].productId).toBeTruthy()
     expect(linkedSkuJson.skuMappings[0].hasRandomExtension).toBe(true)
 
-    // Verify alertOnly=true returns only alert items
+    // Verify alertOnly=true returns only <=30d renewal + expired manufacturers (3 total, NOT D-138 RUIAN)
     const alertRes = await botQuarantineGet(
       new NextRequest(`https://app.example/api/bot/quarantine/sync?section=manufacturers&alertOnly=true&asOf=${AS_OF_DATE}`, {
         headers: botHeaders(),
@@ -324,8 +338,9 @@ describe('0083 quarantine certifications migration, master sync, +5y auto-extens
     )
     expect(alertRes.status).toBe(200)
     const alertJson = await alertRes.json()
-    expect(alertJson.manufacturers.length).toBe(4) // 1 expiring soon + 1 renewal window + 2 expired
+    expect(alertJson.manufacturers.length).toBe(3) // 1 within 30d + 2 expired
     expect(alertJson.manufacturers.some((m: { manufacturerCode: string }) => m.manufacturerCode === 'CN000013686')).toBe(true)
+    expect(alertJson.manufacturers.some((m: { manufacturerCode: string }) => m.manufacturerCode === 'CN000021299')).toBe(false)
   })
 
   it('auto-extends effectiveExpiresAt by +5 years (2031-12-31) on randomApprovedAt=2026-12-31 and cascades to linked SKUs', async () => {

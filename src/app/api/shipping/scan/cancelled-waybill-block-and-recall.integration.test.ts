@@ -220,7 +220,7 @@ beforeAll(async () => {
       cancel_approval_ready boolean NOT NULL DEFAULT false,
       discarded_waybill_kind varchar(40),
       block_reason_code varchar(40),
-      source_type varchar(40) NOT NULL DEFAULT 'order_shipment',
+      source_type varchar(40) NOT NULL DEFAULT 'saas_order',
       external_marketplace_id varchar(50),
       external_marketplace_order_id varchar(200),
       external_order_id uuid REFERENCES orders(id) ON DELETE SET NULL,
@@ -253,6 +253,12 @@ beforeAll(async () => {
   await pg.exec(
     fs.readFileSync(
       path.join(process.cwd(), 'src/lib/db/migrations/0079_waybill_cancel_followup_status.sql'),
+      'utf8',
+    ),
+  )
+  await pg.exec(
+    fs.readFileSync(
+      path.join(process.cwd(), 'src/lib/db/migrations/0085_office_recall_hub.sql'),
       'utf8',
     ),
   )

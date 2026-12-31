@@ -29,6 +29,8 @@ export type WaybillBlockErrorCode =
   | 'PARTIAL_CANCEL_BLOCKED'
   | 'DISCARDED_WAYBILL_BLOCKED'
   | 'UNSHIPPED_HOLD_BLOCKED'
+  | 'EXCHANGE_RETURN_BLOCKED'
+  | 'SPECIAL_REVIEW_BLOCKED'
 
 export type OrderBlockCategory =
   | 'cancelled'
@@ -38,7 +40,7 @@ export type OrderBlockCategory =
   | 'soldout_unshipped'
   | 'normal'
 
-export type WaybillRecallStatus = 'pending' | 'recalled_and_discarded'
+export type WaybillRecallStatus = 'pending' | 'recalled_and_discarded' | 'undone'
 
 export type WaybillRecallType =
   | 'full_cancel'
@@ -52,8 +54,11 @@ export type WaybillSourceType =
   | 'external_preprint'
   | 'manual_office'
   | 'sabangnet_unshipped'
+  | 'unmatched_unknown'
+  | 'office_scan'
+  | 'warehouse_return_scan'
 
-export type CancelFollowupStatus = 'pending' | 'completed' | 'failed' | 'not_applicable'
+export type CancelFollowupStatus = 'pending' | 'in_progress' | 'completed' | 'failed' | 'not_applicable'
 
 export interface WaybillCancelFollowupInfo {
   sabangnetCancelStatus: CancelFollowupStatus
@@ -853,6 +858,7 @@ export type CancelledWaybillRecallRow = typeof cancelledWaybillRecalls.$inferSel
 
 const VALID_CANCEL_FOLLOWUP_STATUSES = new Set<CancelFollowupStatus>([
   'pending',
+  'in_progress',
   'completed',
   'failed',
   'not_applicable',
@@ -1059,11 +1065,13 @@ export async function findRegisteredBlockedWaybill(
     )
     .limit(1)
 
-  if (!row) return null
+  if (!row || row.recallStatus === 'undone') return null
   if (
     isExternalBlockedWaybillRow(row)
     || row.recallStatus === 'recalled_and_discarded'
     || row.discardedWaybillKind === 'discarded_unshipped_waybill'
+    || row.discardedWaybillKind === 'exchange_return_waybill'
+    || row.discardedWaybillKind === 'special_review_waybill'
   ) {
     return row
   }
@@ -1195,7 +1203,7 @@ export async function listCancelledWaybillRecalls(
   )
 
   const pendingRecallTrackings = recallRows
-    .filter((r) => r.recallStatus !== 'recalled_and_discarded')
+    .filter((r) => r.recallStatus === 'pending')
     .map((r) => r.normalizedTrackingNumber)
 
   const candidateConditions = [
@@ -1345,7 +1353,7 @@ export async function listCancelledWaybillRecalls(
   // even when they have no `shipments` or `orders` row in SaaS (e.g. Ownerclan / Sabangnet pre-prints).
   const pendingTrackingsSet = new Set(pending.map((item) => item.normalizedTrackingNumber))
   for (const row of recallRows) {
-    if (row.recallStatus === 'recalled_and_discarded') continue
+    if (row.recallStatus === 'recalled_and_discarded' || row.recallStatus === 'undone') continue
     if (!isExternalBlockedWaybillRow(row)) continue
     if (pendingTrackingsSet.has(row.normalizedTrackingNumber)) continue
 
@@ -2715,6 +2723,12 @@ export async function upsertExternalBlockedWaybills(params: {
         recalledBy: reopenRecalled ? null : (existing?.recalledBy ?? null),
         recalledByLabel: reopenRecalled ? null : (existing?.recalledByLabel ?? null),
         sourceType: explicitSourceType,
+        officeCategory: 'cancel',
+        officeSubReason: 'pre_registered_cancel',
+        classificationReason: reason,
+        classificationSource: 'auto',
+        sabangnetOrderId: existing?.sabangnetOrderId ?? null,
+        matchedInboundDate: existing?.matchedInboundDate ?? null,
         externalMarketplaceId: normalizedMarketplace,
         externalMarketplaceOrderId: marketplaceOrderId,
         externalOrderId: linkedOrderId,
@@ -2736,6 +2750,36 @@ export async function upsertExternalBlockedWaybills(params: {
         mallCancelError: existing?.mallCancelError ?? null,
         cjCancelStatus: existing?.cjCancelStatus ?? 'pending',
         cjCancelledAt: existing?.cjCancelledAt ?? null,
+        exchangeReturnStatus: existing?.exchangeReturnStatus ?? 'not_applicable',
+        exchangeReturnUpdatedAt: existing?.exchangeReturnUpdatedAt ?? null,
+        specialReviewStatus: existing?.specialReviewStatus ?? 'not_applicable',
+        specialReviewNote: existing?.specialReviewNote ?? null,
+        specialReviewUpdatedAt: existing?.specialReviewUpdatedAt ?? null,
+        linkedClaimId: existing?.linkedClaimId ?? null,
+        linkedInquiryId: existing?.linkedInquiryId ?? null,
+        exchangeReturnClaimType: existing?.exchangeReturnClaimType ?? null,
+        customerClaimReason: existing?.customerClaimReason ?? null,
+        customerClaimsSellerFault: existing?.customerClaimsSellerFault ?? false,
+        warehouseInspectionStatus: existing?.warehouseInspectionStatus ?? 'not_applicable',
+        warehouseInspectedAt: existing?.warehouseInspectedAt ?? null,
+        warehouseInspectedBy: existing?.warehouseInspectedBy ?? null,
+        warehouseInspectedByLabel: existing?.warehouseInspectedByLabel ?? null,
+        warehouseIssueTags: existing?.warehouseIssueTags ?? [],
+        warehouseMemo: existing?.warehouseMemo ?? null,
+        warehouseMediaUrls: existing?.warehouseMediaUrls ?? [],
+        restockEligible: existing?.restockEligible ?? null,
+        siteProcessStatus: existing?.siteProcessStatus ?? 'not_applicable',
+        siteProcessedAt: existing?.siteProcessedAt ?? null,
+        siteProcessNote: existing?.siteProcessNote ?? null,
+        sabangnetClaimStatus: existing?.sabangnetClaimStatus ?? 'not_applicable',
+        sabangnetClaimProcessedAt: existing?.sabangnetClaimProcessedAt ?? null,
+        restockStatus: existing?.restockStatus ?? 'not_applicable',
+        undoneAt: existing?.undoneAt ?? null,
+        undoneBy: existing?.undoneBy ?? null,
+        undoneByLabel: existing?.undoneByLabel ?? null,
+        undoneReason: existing?.undoneReason ?? null,
+        webhookNotifiedAt: existing?.webhookNotifiedAt ?? null,
+        webhookLastEvent: existing?.webhookLastEvent ?? null,
         cancelFollowupError: existing?.cancelFollowupError ?? null,
         cancelFollowupNote: existing?.cancelFollowupNote ?? null,
         cancelFollowupUpdatedBy: existing?.cancelFollowupUpdatedBy ?? null,
@@ -2885,8 +2929,8 @@ export async function listExternalBlockedWaybills(
     conditions.push(inArray(cancelledWaybillRecalls.recallCategory, ['cancel', 'partial_cancel']))
     conditions.push(
       or(
-        inArray(cancelledWaybillRecalls.sabangnetCancelStatus, ['pending', 'failed']),
-        inArray(cancelledWaybillRecalls.mallCancelStatus, ['pending', 'failed']),
+        inArray(cancelledWaybillRecalls.sabangnetCancelStatus, ['pending', 'in_progress', 'failed']),
+        inArray(cancelledWaybillRecalls.mallCancelStatus, ['pending', 'in_progress', 'failed']),
       )!,
     )
   } else {
@@ -3080,7 +3124,7 @@ function parseFollowupChannelUpdate(
         provided: false,
         atProvided: parsedAt.provided,
         errorProvided,
-        invalidError: `${keys.statusKeys[0]}는 pending, completed, failed, not_applicable 중 하나여야 합니다.`,
+        invalidError: `${keys.statusKeys[0]}는 pending, in_progress, completed, failed, not_applicable 중 하나여야 합니다.`,
       }
     }
     status = normalized as CancelFollowupStatus
@@ -3367,7 +3411,7 @@ export async function recordWaybillCancelResults(params: {
             if (!sabangnetUpdate.errorProvided) {
               nextSabangnetErr = null
             }
-          } else if (sabangnetUpdate.status === 'pending' || sabangnetUpdate.status === 'failed') {
+          } else if (sabangnetUpdate.status === 'pending' || sabangnetUpdate.status === 'in_progress' || sabangnetUpdate.status === 'failed') {
             if (sabangnetUpdate.atProvided) {
               nextSabangnetAt = sabangnetUpdate.at ?? null
             } else {
@@ -3406,7 +3450,7 @@ export async function recordWaybillCancelResults(params: {
             if (!mallUpdate.errorProvided) {
               nextMallErr = null
             }
-          } else if (mallUpdate.status === 'pending' || mallUpdate.status === 'failed') {
+          } else if (mallUpdate.status === 'pending' || mallUpdate.status === 'in_progress' || mallUpdate.status === 'failed') {
             if (mallUpdate.atProvided) {
               nextMallAt = mallUpdate.at ?? null
             } else {

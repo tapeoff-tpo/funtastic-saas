@@ -226,6 +226,7 @@ beforeAll(async () => {
     '0078_expand_waybill_recall_checks.sql',
     '0079_waybill_cancel_followup_status.sql',
     '0079_waybill_cancel_followup_status.sql',
+    '0085_office_recall_hub.sql',
   ]) {
     await pg.exec(fs.readFileSync(path.join(migrationsDir, filename), 'utf8'))
   }

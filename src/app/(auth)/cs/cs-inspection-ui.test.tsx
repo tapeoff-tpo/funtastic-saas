@@ -26,8 +26,8 @@ vi.mock('@/lib/auth/menu-access', () => ({
 vi.mock('@/lib/cs/queries', () => ({
   getCsTickets: mocks.getCsTickets,
 }))
-vi.mock('@/components/cs/cs-collect-panel', () => ({
-  CsCollectPanel: ({ buttonLabel }: { buttonLabel: string }) => <div>{buttonLabel}</div>,
+vi.mock('@/components/shipping/warehouse-return-inspection-panel', () => ({
+  WarehouseReturnInspectionBar: () => <div data-testid="warehouse-inspection-bar-mock" />,
 }))
 
 import CsPage from './page'

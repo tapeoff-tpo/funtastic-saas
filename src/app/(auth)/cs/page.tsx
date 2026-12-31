@@ -2,10 +2,10 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { ClipboardList, MessageSquareText, Smartphone } from 'lucide-react'
-import { CsCollectPanel } from '@/components/cs/cs-collect-panel'
+import { WarehouseReturnInspectionBar } from '@/components/shipping/warehouse-return-inspection-panel'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
-import { canEditMenu, canUseMenu } from '@/lib/auth/menu-permissions'
+import { canUseMenu } from '@/lib/auth/menu-permissions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getCsTickets, type CsFilters, type CsSortMode, type CsTicket } from '@/lib/cs/queries'
 import { CsWorkbench, type SerializableCsTicket } from './cs-workbench'
@@ -58,36 +58,12 @@ export default async function CsPage({
   }
 
   const result = await getCsTickets(workspaceUserId, filters)
-  const canEditClaims =
-    canEditMenu(access, '/cs') || canEditMenu(access, '/orders/claims')
   const canOpenClaimsList = Boolean(access && canUseMenu(access, '/orders/claims'))
   const canOpenInquiries = Boolean(access && canUseMenu(access, '/cs/inquiries'))
 
   return (
     <div className="space-y-1.5">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {canEditClaims && (
-            <>
-              <CsCollectPanel
-                buttonLabel="API 클레임 수집"
-                runningLabel="API 수집 중..."
-                scope="claims"
-                method="api"
-                lookbackDays={7}
-                compact
-              />
-              <CsCollectPanel
-                buttonLabel="RPA 클레임 수집"
-                runningLabel="RPA 수집 중..."
-                scope="claims"
-                method="rpa"
-                lookbackDays={7}
-                compact
-              />
-            </>
-          )}
-        </div>
+      <div className="flex flex-wrap items-center justify-end gap-2 px-1">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           {canOpenClaimsList && (
             <Link
@@ -116,6 +92,8 @@ export default async function CsPage({
           )}
         </div>
       </div>
+
+      <WarehouseReturnInspectionBar />
 
       <CsWorkbench
         tickets={result.tickets.map(serializeTicket)}

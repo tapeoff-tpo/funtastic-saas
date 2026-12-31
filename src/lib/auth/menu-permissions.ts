@@ -7,6 +7,7 @@ export const MENU_PERMISSION_GROUPS = [
     ['/orders', '전체 주문'], ['/orders/collect', '주문 수집'], ['/orders/import', '주문 가져오기'],
     ['/orders/claims', '클레임 관리'], ['/cs', '상품검수/CS'], ['/cs/inquiries', '문의'],
     ['/shipping', '출고 작업'], ['/shipping/held', '미발송 관리'], ['/shipping/scan', '바코드 스캔/출고'],
+    ['/shipping/office-recall', '회수송장 스캔·폐기'],
     ['/shipping/invoice', '송장 업로드 현황'], ['/shipping/combined', '합포장 관리'],
     ['/shipping/split', '분할배송'], ['/shipping/templates', '택배 양식 관리'], ['/shipping/print', '배송 라벨 인쇄'],
   ] },
@@ -121,6 +122,9 @@ export function canAccessPage(access: MenuAccess, href: string): boolean {
   if (matches(path, '/analytics/sales-report')) {
     return canUseMenu(access, '/analytics/sales-report') || canUseMenu(access, '/analytics')
   }
+  if (matches(path, '/shipping/office-recall')) {
+    return canUseMenu(access, '/shipping/office-recall') || canUseMenu(access, '/shipping/scan')
+  }
   if (path === PRODUCT_OPERATIONS_PATH) return PRODUCT_OPERATIONS_TABS.some((tab) => tab.menus.some((menu) => canUseMenu(access, menu)))
   if (['/', '/access-denied', '/settings', '/settings/account', '/settings/menu', '/change-password', '/manifest.webmanifest', '/favicon.ico', '/window.svg', '/vercel.svg', '/next.svg', '/globe.svg', '/file.svg'].includes(path)) return true
   if (matches(path, '/downloads')) {
@@ -157,10 +161,13 @@ const API_MENU_RULES: Array<[string, string[]]> = [
   ['/api/bot/health', ['/dashboard']],
   ['/api/bot/ingest', ['/orders/import', '/orders/claims', '/cs/inquiries', '/cs']],
   ['/api/bot/inquiries', ['/cs/inquiries']],
-  ['/api/bot/shipping/blocked-waybills', ['/shipping/scan', '/orders', '/shipping/held']],
-  ['/api/bot/shipping/unshipped-waybills', ['/shipping/scan', '/orders', '/shipping/held']],
-  ['/api/bot/shipping/inbound-schedules', ['/shipping/scan', '/orders', '/purchasing/inbound-board']],
-  ['/api/bot/shipping/reprint-queue', ['/shipping/scan', '/orders', '/shipping/held']],
+  ['/api/bot/shipping/office-recalls', ['/shipping/office-recall', '/shipping/scan', '/orders', '/shipping/held', '/cs', '/orders/claims']],
+  ['/api/bot/claims/inspections', ['/cs', '/orders/claims', '/shipping/office-recall', '/shipping/scan']],
+  ['/api/shipping/office-recalls', ['/shipping/office-recall', '/shipping/scan', '/orders', '/shipping/held', '/cs', '/orders/claims']],
+  ['/api/bot/shipping/blocked-waybills', ['/shipping/office-recall', '/shipping/scan', '/orders', '/shipping/held']],
+  ['/api/bot/shipping/unshipped-waybills', ['/shipping/office-recall', '/shipping/scan', '/orders', '/shipping/held']],
+  ['/api/bot/shipping/inbound-schedules', ['/shipping/office-recall', '/shipping/scan', '/orders', '/purchasing/inbound-board']],
+  ['/api/bot/shipping/reprint-queue', ['/shipping/office-recall', '/shipping/scan', '/orders', '/shipping/held']],
   ['/api/bot/trade', ['/purchasing/import-documents', '/purchasing/china-shipments', '/purchasing/inbound-board']],
   ['/api/bot/quarantine', ['/purchasing/quarantine', '/purchasing/import-documents']],
   ['/api/purchasing/quarantine', ['/purchasing/quarantine', '/purchasing/import-documents']],

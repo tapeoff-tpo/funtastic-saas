@@ -35,6 +35,7 @@ import {
   WalletCards,
   GripVertical,
   ShieldCheck,
+  RotateCcw,
   type LucideIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -100,6 +101,7 @@ const orderRelatedGroups: NavGroup[] = [
     title: '출고작업',
     items: [
       { href: '/shipping/scan', label: '바코드 스캔/출고', icon: Truck },
+      { href: '/shipping/office-recall', label: '회수송장 스캔·폐기', icon: RotateCcw },
       { href: '/shipping/invoice', label: '송장 업로드 현황', icon: Upload },
     ],
   },

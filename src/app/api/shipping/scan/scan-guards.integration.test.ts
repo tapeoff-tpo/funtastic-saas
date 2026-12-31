@@ -159,6 +159,12 @@ beforeAll(async () => {
       'utf8',
     ),
   )
+  await client.exec(
+    fs.readFileSync(
+      path.join(process.cwd(), 'src/lib/db/migrations/0085_office_recall_hub.sql'),
+      'utf8',
+    ),
+  )
   mocks.db = drizzle(client)
 })
 

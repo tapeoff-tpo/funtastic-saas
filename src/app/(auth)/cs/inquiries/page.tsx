@@ -4,7 +4,6 @@ import type { NextRequest } from 'next/server'
 import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { BotBatchIngestPanel } from '@/components/cs/bot-batch-ingest-panel'
-import { CsCollectPanel } from '@/components/cs/cs-collect-panel'
 import { ManualRegistration } from '@/components/cs/manual-registration'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
@@ -77,32 +76,18 @@ export default async function CsInquiriesPage({
 
   return (
     <div className="space-y-1.5">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <CsCollectPanel
-          buttonLabel="API 문의 수집"
-          runningLabel="API 수집 중..."
-          scope="inquiries"
-          method="api"
-          lookbackDays={7}
-          compact
-        />
-        <CsCollectPanel
-          buttonLabel="RPA 문의 수집"
-          runningLabel="RPA 수집 중..."
-          scope="inquiries"
-          method="rpa"
-          lookbackDays={7}
-          compact
-        />
-        {showManualRegistration && <ManualRegistration source="inquiry" compact />}
-        {canEditInquiries && (
-          <BotBatchIngestPanel
-            defaultEntityType="inquiry"
-            title="문의 JSON / CSV 일괄 안전 등록"
-            compact
-          />
-        )}
-      </div>
+      {(showManualRegistration || canEditInquiries) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {showManualRegistration && <ManualRegistration source="inquiry" compact />}
+          {canEditInquiries && (
+            <BotBatchIngestPanel
+              defaultEntityType="inquiry"
+              title="문의 JSON / CSV 일괄 안전 등록"
+              compact
+            />
+          )}
+        </div>
+      )}
       <CsWorkbench
         tickets={result.tickets.map(serializeTicket)}
         stats={result.stats}

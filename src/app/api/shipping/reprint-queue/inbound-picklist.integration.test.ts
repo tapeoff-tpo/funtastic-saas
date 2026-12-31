@@ -205,6 +205,7 @@ beforeAll(async () => {
     '0081_cost_import_batches.sql',
     '0084_inbound_picklist_box_meta.sql',
     '0084_inbound_picklist_box_meta.sql',
+    '0085_office_recall_hub.sql',
   ]) {
     await pg.exec(fs.readFileSync(path.join(migrationsDir, filename), 'utf8'))
   }

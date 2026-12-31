@@ -31,9 +31,6 @@ vi.mock('@/lib/cs/inquiry-workbench-queries', () => ({
 vi.mock('@/app/api/cs/inquiries/[id]/route', () => ({
   GET: mocks.getInquiryDetail,
 }))
-vi.mock('@/components/cs/cs-collect-panel', () => ({
-  CsCollectPanel: ({ buttonLabel }: { buttonLabel: string }) => <div>{buttonLabel}</div>,
-}))
 vi.mock('@/components/cs/manual-registration', () => ({
   ManualRegistration: () => <div>manual-registration-panel</div>,
 }))
@@ -187,8 +184,8 @@ describe('/cs/inquiries page top cleanup & preserved panels', () => {
     expect(fullText).not.toContain('비활성')
     expect(fullText).not.toContain('Phase 1')
 
-    expect(screen.getByText('API 문의 수집')).toBeInTheDocument()
-    expect(screen.getByText('RPA 문의 수집')).toBeInTheDocument()
+    expect(screen.queryByText('API 문의 수집')).not.toBeInTheDocument()
+    expect(screen.queryByText('RPA 문의 수집')).not.toBeInTheDocument()
     expect(screen.getByText('manual-registration-panel')).toBeInTheDocument()
     expect(screen.getByText('문의 JSON / CSV 일괄 안전 등록')).toBeInTheDocument()
     expect(screen.getByTestId('cs-workbench')).toHaveTextContent('문의:unanswered:inq-1')

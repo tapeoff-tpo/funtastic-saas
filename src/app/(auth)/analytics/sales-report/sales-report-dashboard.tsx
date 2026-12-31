@@ -24,6 +24,7 @@ import {
   Upload,
   X,
 } from 'lucide-react'
+import { AnalyticsHubNav } from '@/components/analytics/analytics-hub-nav'
 import {
   classifyChannelShippingAlert,
   computeEntityBreakdown,
@@ -61,6 +62,8 @@ type SkuGradeFilter = 'all' | 'top_sa' | 'bc' | 'alert'
 type SkuSortKey = 'sales' | 'profit' | 'profitRateAsc' | 'quantity'
 
 const krwFmt = new Intl.NumberFormat('ko-KR')
+const CHANNEL_TABLE_COL_COUNT = 12
+const SKU_TABLE_COL_COUNT = 9
 
 function formatWon(value: number): string {
   if (!Number.isFinite(value)) return '0원'
@@ -803,6 +806,7 @@ export function SalesReportDashboard({
 
   return (
     <div className="space-y-6 pb-10">
+      <AnalyticsHubNav active="sales-report" />
       {/* 1. Top Header & Period Mode + Business Entity Filter Control Bar */}
       <header className="rounded-xl border bg-card p-4 shadow-xs sm:p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -922,10 +926,10 @@ export function SalesReportDashboard({
             </button>
 
             <Link
-              href="/analytics/channels"
+              href="/analytics"
               className="inline-flex h-9 items-center rounded-md border px-3 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
             >
-              기존 채널분석
+              상품 · 재고 판매분석
             </Link>
           </div>
         </div>
@@ -1790,26 +1794,58 @@ export function SalesReportDashboard({
         {/* Tab Body */}
         {activeTab !== 'skus' ? (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1440px] text-xs">
-              <thead className="bg-muted/50 text-muted-foreground">
+            <table className="w-full min-w-[1620px] table-fixed border-collapse text-xs">
+              <colgroup>
+                <col className="w-[260px]" />
+                <col className="w-[120px]" />
+                <col className="w-[110px]" />
+                <col className="w-[125px]" />
+                <col className="w-[145px]" />
+                <col className="w-[115px]" />
+                <col className="w-[150px]" />
+                <col className="w-[115px]" />
+                <col className="w-[110px]" />
+                <col className="w-[90px]" />
+                <col className="w-[120px]" />
+                <col className="w-[120px]" />
+              </colgroup>
+              <thead className="bg-slate-100 text-slate-600 dark:bg-slate-900 dark:text-slate-300">
                 <tr className="border-b">
-                  <th className="sticky left-0 z-10 bg-muted/90 px-3 py-2.5 text-left font-semibold">
+                  <th className="sticky left-0 z-20 border-r bg-slate-100 px-3 py-2.5 text-left align-middle font-semibold whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)] dark:bg-slate-900">
                     사업자 · 유형 / 사이트명
                   </th>
-                  <th className="px-2.5 py-2.5 text-right font-semibold">순수 상품매출</th>
-                  <th className="px-2.5 py-2.5 text-right font-semibold">받은 배송비(+)</th>
-                  <th className="px-2.5 py-2.5 text-right font-semibold">총 확정매출</th>
-                  <th className="px-2.5 py-2.5 text-right font-semibold">수수료 · 예상정산금</th>
-                  <th className="px-2.5 py-2.5 text-right font-semibold">제품원가</th>
-                  <th className="px-2.5 py-2.5 text-right font-semibold">
-                    택배건수 · 실지출 물류비(-)
+                  <th className="px-2.5 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                    순수 상품매출
                   </th>
-                  <th className="px-2.5 py-2.5 text-right font-semibold">배송비 순손익</th>
-                  <th className="px-2.5 py-2.5 text-right font-semibold">상품단독 이익률</th>
-                  <th className="px-2.5 py-2.5 text-right font-semibold">총이익률</th>
-                  <th className="px-2.5 py-2.5 text-right font-semibold">매출총이익금</th>
-                  <th className="px-2.5 py-2.5 text-right font-semibold">
-                    {isAnnual ? '활동 개월수' : '3개월 평균 · 전월 대비'}
+                  <th className="px-2.5 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                    받은 배송비(+)
+                  </th>
+                  <th className="px-2.5 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                    총 확정매출
+                  </th>
+                  <th className="px-2.5 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                    수수료 · 예상정산금
+                  </th>
+                  <th className="px-2.5 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                    제품원가
+                  </th>
+                  <th className="px-2.5 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                    실지출 물류비(-)
+                  </th>
+                  <th className="px-2.5 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                    배송비 순손익
+                  </th>
+                  <th className="px-2.5 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                    상품단독 이익률
+                  </th>
+                  <th className="px-2.5 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                    총이익률
+                  </th>
+                  <th className="px-2.5 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                    매출총이익금
+                  </th>
+                  <th className="px-2.5 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                    {isAnnual ? '활동 개월수' : '3개월평균 · 전월비'}
                   </th>
                 </tr>
               </thead>
@@ -1835,7 +1871,10 @@ export function SalesReportDashboard({
                 {onlyShippingDeficit &&
                   visibleGroups.every((g) => sortedChannelsByGroup[g].length === 0) && (
                     <tr>
-                      <td colSpan={12} className="px-4 py-10 text-center text-muted-foreground">
+                      <td
+                        colSpan={CHANNEL_TABLE_COL_COUNT}
+                        className="px-4 py-10 text-center text-muted-foreground"
+                      >
                         선택된 조건에서 배송비 적자·무배 잠식 채널이 없습니다.
                       </td>
                     </tr>
@@ -1843,35 +1882,35 @@ export function SalesReportDashboard({
 
                 {/* Grand Total Row */}
                 {activeTab === 'all' && !onlyShippingDeficit && (
-                  <tr className="border-t-2 border-primary/40 bg-primary/5 font-bold">
-                    <td className="sticky left-0 z-10 bg-indigo-50/95 px-3 py-3 text-left text-sm text-indigo-950">
+                  <tr className="border-t-2 border-indigo-300 bg-indigo-50/70 font-bold dark:bg-indigo-950/30">
+                    <td className="sticky left-0 z-10 border-r bg-indigo-50 px-3 py-3 text-left align-middle text-sm text-indigo-950 whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)] dark:bg-indigo-950 dark:text-indigo-100">
                       전체 합계 ({ENTITY_META[activeEntity].shortLabel})
                     </td>
-                    <td className="px-2.5 py-3 text-right tabular-nums">
+                    <td className="px-2.5 py-3 text-right align-middle tabular-nums whitespace-nowrap">
                       {formatWon(
                         viewGrandTotal.generalSalesKrw +
                           viewGrandTotal.alwaysEventSalesKrw +
                           viewGrandTotal.eventSalesKrw,
                       )}
                     </td>
-                    <td className="px-2.5 py-3 text-right text-emerald-700 tabular-nums">
+                    <td className="px-2.5 py-3 text-right align-middle text-emerald-700 tabular-nums whitespace-nowrap">
                       +{formatWon(viewGrandTotal.paidShippingKrw)}
                     </td>
-                    <td className="px-2.5 py-3 text-right text-sm text-indigo-950 tabular-nums">
+                    <td className="px-2.5 py-3 text-right align-middle text-sm text-indigo-950 tabular-nums whitespace-nowrap dark:text-indigo-100">
                       {formatWon(viewGrandTotal.confirmedSalesKrw)}
                     </td>
-                    <td className="px-2.5 py-3 text-right tabular-nums">
-                      <div className="text-blue-800">
+                    <td className="px-2.5 py-3 text-right align-middle tabular-nums whitespace-nowrap">
+                      <div className="text-blue-800 dark:text-blue-300">
                         {formatWon(viewGrandTotal.expectedSettlementKrw)}
                       </div>
                       <div className="text-[10px] font-normal text-muted-foreground">
                         수수료 {formatWon(viewGrandTotal.platformFeeKrw)}
                       </div>
                     </td>
-                    <td className="px-2.5 py-3 text-right tabular-nums">
+                    <td className="px-2.5 py-3 text-right align-middle tabular-nums whitespace-nowrap">
                       {formatWon(viewGrandTotal.productCostKrw)}
                     </td>
-                    <td className="px-2.5 py-3 text-right tabular-nums">
+                    <td className="px-2.5 py-3 text-right align-middle tabular-nums whitespace-nowrap">
                       <div>
                         {formatWon(
                           viewGrandTotal.actualShippingCostKrw + viewGrandTotal.boxCostKrw,
@@ -1883,7 +1922,7 @@ export function SalesReportDashboard({
                       </div>
                     </td>
                     <td
-                      className={`px-2.5 py-3 text-right tabular-nums ${
+                      className={`px-2.5 py-3 text-right align-middle tabular-nums whitespace-nowrap ${
                         viewShippingPnl.netShippingPnlKrw >= 0
                           ? 'text-emerald-700'
                           : 'text-rose-600'
@@ -1891,7 +1930,7 @@ export function SalesReportDashboard({
                     >
                       {formatSignedWon(viewShippingPnl.netShippingPnlKrw)}
                     </td>
-                    <td className="px-2.5 py-3 text-right tabular-nums">
+                    <td className="px-2.5 py-3 text-right align-middle tabular-nums whitespace-nowrap">
                       <div className="font-bold">
                         {formatPct(viewGrandTotal.profitRateExclShipping, 2)}
                       </div>
@@ -1899,17 +1938,17 @@ export function SalesReportDashboard({
                         {formatWon(viewGrandTotal.profitExclShippingKrw)}
                       </div>
                     </td>
-                    <td className="px-2.5 py-3 text-right tabular-nums">
+                    <td className="px-2.5 py-3 text-right align-middle tabular-nums whitespace-nowrap">
                       <span
                         className={`inline-flex rounded border px-1.5 py-0.5 text-xs font-bold ${marginBadgeClass(viewGrandTotal.grossProfitRate)}`}
                       >
                         {formatPct(viewGrandTotal.grossProfitRate, 2)}
                       </span>
                     </td>
-                    <td className="px-2.5 py-3 text-right text-sm text-emerald-700 tabular-nums">
+                    <td className="px-2.5 py-3 text-right align-middle text-sm text-emerald-700 tabular-nums whitespace-nowrap">
                       {formatWon(viewGrandTotal.grossProfitKrw)}
                     </td>
-                    <td className="px-2.5 py-3 text-right tabular-nums">
+                    <td className="px-2.5 py-3 text-right align-middle tabular-nums whitespace-nowrap">
                       {isAnnual ? `${includedMonthsCount}개월` : prevMoMDelta.text}
                     </td>
                   </tr>
@@ -1976,20 +2015,47 @@ export function SalesReportDashboard({
             </div>
 
             <div className="overflow-x-auto rounded-lg border">
-              <table className="w-full min-w-[1180px] text-xs">
-                <thead className="border-b bg-muted/50 text-muted-foreground">
+              <table className="w-full min-w-[1260px] table-fixed border-collapse text-xs">
+                <colgroup>
+                  <col className="w-[64px]" />
+                  <col className="w-[320px]" />
+                  <col className="w-[115px]" />
+                  <col className="w-[130px]" />
+                  <col className="w-[175px]" />
+                  <col className="w-[115px]" />
+                  <col className="w-[140px]" />
+                  <col className="w-[115px]" />
+                  <col className="w-[86px]" />
+                </colgroup>
+                <thead className="border-b bg-slate-100 text-slate-600 dark:bg-slate-900 dark:text-slate-300">
                   <tr>
-                    <th className="px-3 py-2.5 text-center font-semibold">등급</th>
-                    <th className="px-3 py-2.5 text-left font-semibold">SKU / 상품명 · 옵션</th>
-                    <th className="px-3 py-2.5 text-right font-semibold">판매수량(주문)</th>
-                    <th className="px-3 py-2.5 text-right font-semibold">매출액 (기여도)</th>
-                    <th className="px-3 py-2.5 text-right font-semibold">
-                      적용원가 vs 12월 최신수입원가
+                    <th className="px-3 py-2.5 text-center align-middle font-semibold whitespace-nowrap">
+                      등급
                     </th>
-                    <th className="px-3 py-2.5 text-right font-semibold">총 제품원가</th>
-                    <th className="px-3 py-2.5 text-right font-semibold">수수료 · 배송/박스비</th>
-                    <th className="px-3 py-2.5 text-right font-semibold">순이익금</th>
-                    <th className="px-3 py-2.5 text-right font-semibold">이익률</th>
+                    <th className="sticky left-0 z-20 border-r bg-slate-100 px-3 py-2.5 text-left align-middle font-semibold whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)] dark:bg-slate-900">
+                      SKU / 상품명 · 옵션
+                    </th>
+                    <th className="px-3 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                      판매수량(주문)
+                    </th>
+                    <th className="px-3 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                      매출액 (기여도)
+                    </th>
+                    <th className="px-3 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                      적용원가 · 최신수입원가
+                    </th>
+                    <th className="px-3 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                      총 제품원가
+                    </th>
+                    <th className="px-3 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                      수수료 · 배송/박스비
+                    </th>
+                    <th className="px-3 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                      순이익금
+                    </th>
+                    <th className="px-3 py-2.5 text-right align-middle font-semibold whitespace-nowrap">
+                      이익률
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1998,7 +2064,10 @@ export function SalesReportDashboard({
                   ))}
                   {filteredSkus.length === 0 && (
                     <tr>
-                      <td colSpan={9} className="px-4 py-10 text-center text-muted-foreground">
+                      <td
+                        colSpan={SKU_TABLE_COL_COUNT}
+                        className="px-4 py-10 text-center text-muted-foreground"
+                      >
                         조건에 일치하는 품목이 없습니다.
                       </td>
                     </tr>
@@ -2172,12 +2241,12 @@ function ChannelGroupBlock({
 
   return (
     <>
-      <tr className="border-t bg-muted/35">
-        <td colSpan={12} className="px-3 py-2">
+      <tr className="border-t bg-slate-100/85 dark:bg-slate-900/70">
+        <td colSpan={CHANNEL_TABLE_COL_COUNT} className="px-3 py-2">
           <button
             type="button"
             onClick={onToggle}
-            className="flex items-center gap-2 text-xs font-bold text-foreground"
+            className="sticky left-3 inline-flex items-center gap-2 text-xs font-bold text-foreground whitespace-nowrap"
           >
             {collapsed ? <ChevronRight className="size-4" /> : <ChevronDown className="size-4" />}
             <span className={`size-2.5 rounded-full ${GROUP_COLORS[group].dot}`} />
@@ -2202,10 +2271,10 @@ function ChannelGroupBlock({
               key={`${entityKey}-${row.channelGroup}-${row.rowOrder}-${row.siteName}-${row.mallAccountId ?? ''}`}
               className={`border-t hover:bg-muted/20 ${row.excludedFromSubtotal ? 'opacity-70' : ''}`}
             >
-              <td className="sticky left-0 z-10 bg-card px-3 py-2.5">
-                <div className="flex flex-wrap items-center gap-1.5">
+              <td className="sticky left-0 z-10 border-r bg-card px-3 py-2.5 text-left align-middle shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
+                <div className="flex flex-wrap items-center gap-1">
                   <span
-                    className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                    className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap ${
                       entityKey === 'belload'
                         ? 'border-teal-200 bg-teal-50 text-teal-700'
                         : 'border-indigo-200 bg-indigo-50 text-indigo-700'
@@ -2213,35 +2282,37 @@ function ChannelGroupBlock({
                   >
                     {entityKey === 'belload' ? '벨로드' : '테이포프'}
                   </span>
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground whitespace-nowrap">
                     {row.salesTypeLabel}
                   </span>
-                  <span className="font-semibold text-foreground">{row.siteName}</span>
+                  <span className="truncate font-semibold text-foreground" title={row.siteName}>
+                    {row.siteName}
+                  </span>
                   {row.excludedFromSubtotal && (
-                    <span className="rounded border border-amber-200 bg-amber-50 px-1 py-0.2 text-[10px] text-amber-700">
+                    <span className="shrink-0 rounded border border-amber-200 bg-amber-50 px-1 py-0.2 text-[10px] text-amber-700 whitespace-nowrap">
                       소계제외
                     </span>
                   )}
                   {alert.alertType === 'center_inbound' && (
-                    <span className="inline-flex items-center gap-0.5 rounded border border-blue-200 bg-blue-50 px-1.5 py-0.2 text-[10px] font-semibold text-blue-700">
+                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-blue-200 bg-blue-50 px-1.5 py-0.2 text-[10px] font-semibold text-blue-700 whitespace-nowrap">
                       <Package className="size-2.5" />
                       센터물류
                     </span>
                   )}
                   {alert.alertType === 'free_shipping_erosion' && (
-                    <span className="inline-flex items-center gap-0.5 rounded border border-rose-200 bg-rose-50 px-1.5 py-0.2 text-[10px] font-semibold text-rose-700">
+                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-rose-200 bg-rose-50 px-1.5 py-0.2 text-[10px] font-semibold text-rose-700 whitespace-nowrap">
                       <AlertTriangle className="size-2.5" />
                       무배잠식 {(alert.erosionRate * 100).toFixed(1)}%
                     </span>
                   )}
                 </div>
                 {row.mallAccountId && (
-                  <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">
+                  <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
                     {row.mallAccountId}
                   </div>
                 )}
               </td>
-              <td className="px-2.5 py-2.5 text-right tabular-nums">
+              <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
                 <div>{formatWon(salesNoShip)}</div>
                 {(row.alwaysEventSalesKrw > 0 || row.eventSalesKrw > 0) && (
                   <div className="text-[10px] text-muted-foreground">
@@ -2249,17 +2320,17 @@ function ChannelGroupBlock({
                   </div>
                 )}
               </td>
-              <td className="px-2.5 py-2.5 text-right tabular-nums">
+              <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
                 {row.paidShippingKrw > 0 ? (
                   <span className="text-emerald-700">+{formatWon(row.paidShippingKrw)}</span>
                 ) : (
                   <span className="text-muted-foreground">0원</span>
                 )}
               </td>
-              <td className="px-2.5 py-2.5 text-right font-semibold tabular-nums">
+              <td className="px-2.5 py-2.5 text-right align-middle font-semibold tabular-nums whitespace-nowrap">
                 {formatWon(row.confirmedSalesKrw)}
               </td>
-              <td className="px-2.5 py-2.5 text-right tabular-nums">
+              <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
                 <div className="font-medium text-blue-700">
                   {formatWon(row.expectedSettlementKrw)}
                 </div>
@@ -2268,16 +2339,16 @@ function ChannelGroupBlock({
                   {row.feeRate != null ? formatPct(row.feeRate, 1) : '-'})
                 </div>
               </td>
-              <td className="px-2.5 py-2.5 text-right tabular-nums">
+              <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
                 {formatWon(row.productCostKrw)}
               </td>
-              <td className="px-2.5 py-2.5 text-right tabular-nums">
+              <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
                 <div>{formatWon(row.actualShippingCostKrw + row.boxCostKrw)}</div>
                 <div className="text-[10px] text-muted-foreground">
                   {krwFmt.format(row.parcelCount)}건 · 박스 {formatWon(row.boxCostKrw)}
                 </div>
               </td>
-              <td className="px-2.5 py-2.5 text-right tabular-nums">
+              <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
                 <div
                   className={`font-bold ${
                     netShip > 0
@@ -2295,7 +2366,7 @@ function ChannelGroupBlock({
                   </div>
                 )}
               </td>
-              <td className="px-2.5 py-2.5 text-right tabular-nums">
+              <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
                 <div className="font-semibold text-foreground">
                   {formatPct(row.profitRateExclShipping, 1)}
                 </div>
@@ -2303,7 +2374,7 @@ function ChannelGroupBlock({
                   {formatWon(row.profitExclShippingKrw)}
                 </div>
               </td>
-              <td className="px-2.5 py-2.5 text-right tabular-nums">
+              <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
                 <span
                   className={`inline-flex rounded border px-1.5 py-0.5 text-[11px] font-semibold ${marginBadgeClass(row.grossProfitRate)}`}
                 >
@@ -2311,13 +2382,13 @@ function ChannelGroupBlock({
                 </span>
               </td>
               <td
-                className={`px-2.5 py-2.5 text-right font-semibold tabular-nums ${
+                className={`px-2.5 py-2.5 text-right align-middle font-semibold tabular-nums whitespace-nowrap ${
                   row.grossProfitKrw < 0 ? 'text-rose-600' : 'text-emerald-700'
                 }`}
               >
                 {formatWon(row.grossProfitKrw)}
               </td>
-              <td className="px-2.5 py-2.5 text-right tabular-nums">
+              <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
                 {isAnnual ? (
                   <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground">
                     {row.activeMonths ?? 0}개월
@@ -2349,60 +2420,62 @@ function ChannelGroupBlock({
         })}
 
       {/* Group Sub Total Row */}
-      <tr className="border-t bg-muted/50 font-semibold">
-        <td className="sticky left-0 z-10 bg-muted/90 px-3 py-2.5 text-left">
+      <tr className="border-t bg-slate-50 font-semibold dark:bg-slate-900/50">
+        <td className="sticky left-0 z-10 border-r bg-slate-50 px-3 py-2.5 text-left align-middle whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] dark:bg-slate-900">
           {GROUP_COLORS[group].label} Sub Total
         </td>
-        <td className="px-2.5 py-2.5 text-right tabular-nums">
+        <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
           {formatWon(
             subtotal.generalSalesKrw + subtotal.alwaysEventSalesKrw + subtotal.eventSalesKrw,
           )}
         </td>
-        <td className="px-2.5 py-2.5 text-right text-emerald-700 tabular-nums">
+        <td className="px-2.5 py-2.5 text-right align-middle text-emerald-700 tabular-nums whitespace-nowrap">
           +{formatWon(subtotal.paidShippingKrw)}
         </td>
-        <td className="px-2.5 py-2.5 text-right tabular-nums">
+        <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
           {formatWon(subtotal.confirmedSalesKrw)}
         </td>
-        <td className="px-2.5 py-2.5 text-right tabular-nums">
-          <div className="text-blue-800">{formatWon(subtotal.expectedSettlementKrw)}</div>
+        <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
+          <div className="text-blue-800 dark:text-blue-300">
+            {formatWon(subtotal.expectedSettlementKrw)}
+          </div>
           <div className="text-[10px] font-normal text-muted-foreground">
             수수료 {formatWon(subtotal.platformFeeKrw)}
           </div>
         </td>
-        <td className="px-2.5 py-2.5 text-right tabular-nums">
+        <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
           {formatWon(subtotal.productCostKrw)}
         </td>
-        <td className="px-2.5 py-2.5 text-right tabular-nums">
+        <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
           <div>{formatWon(subtotal.actualShippingCostKrw + subtotal.boxCostKrw)}</div>
           <div className="text-[10px] font-normal text-muted-foreground">
             {krwFmt.format(subtotal.parcelCount)}건
           </div>
         </td>
         <td
-          className={`px-2.5 py-2.5 text-right tabular-nums ${
+          className={`px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap ${
             subNetShip >= 0 ? 'text-emerald-700' : 'text-rose-600'
           }`}
         >
           {formatSignedWon(subNetShip)}
         </td>
-        <td className="px-2.5 py-2.5 text-right tabular-nums">
+        <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
           <div>{formatPct(subtotal.profitRateExclShipping, 2)}</div>
           <div className="text-[10px] font-normal text-muted-foreground">
             {formatWon(subtotal.profitExclShippingKrw)}
           </div>
         </td>
-        <td className="px-2.5 py-2.5 text-right tabular-nums">
+        <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
           <span
             className={`inline-flex rounded border px-1.5 py-0.5 text-[11px] font-bold ${marginBadgeClass(subtotal.grossProfitRate)}`}
           >
             {formatPct(subtotal.grossProfitRate, 2)}
           </span>
         </td>
-        <td className="px-2.5 py-2.5 text-right text-emerald-700 tabular-nums">
+        <td className="px-2.5 py-2.5 text-right align-middle text-emerald-700 tabular-nums whitespace-nowrap">
           {formatWon(subtotal.grossProfitKrw)}
         </td>
-        <td className="px-2.5 py-2.5 text-right text-muted-foreground tabular-nums">
+        <td className="px-2.5 py-2.5 text-right align-middle text-muted-foreground tabular-nums whitespace-nowrap">
           비중 {formatPct(subtotal.salesShare)}
         </td>
       </tr>
@@ -2418,14 +2491,14 @@ function SkuTableRow({ item }: { item: SalesReportSkuRowInput }) {
 
   return (
     <tr className="border-b last:border-0 hover:bg-muted/20">
-      <td className="px-3 py-2.5 text-center">
+      <td className="px-3 py-2.5 text-center align-middle whitespace-nowrap">
         <span
           className={`inline-flex size-6 items-center justify-center rounded-md border text-xs font-bold ${gradeBadgeClass(item.contributionGrade)}`}
         >
           {item.contributionGrade}
         </span>
       </td>
-      <td className="max-w-[320px] px-3 py-2.5">
+      <td className="sticky left-0 z-10 border-r bg-card px-3 py-2.5 text-left align-middle shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
         <div className="flex items-center gap-1.5">
           <span className="truncate font-medium text-foreground" title={item.productName}>
             {item.productName}
@@ -2435,21 +2508,21 @@ function SkuTableRow({ item }: { item: SalesReportSkuRowInput }) {
           )}
         </div>
         <div className="mt-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
-          <span className="font-mono">{item.sku}</span>
+          <span className="shrink-0 font-mono">{item.sku}</span>
           {item.optionName && <span className="truncate">· {item.optionName}</span>}
         </div>
       </td>
-      <td className="px-3 py-2.5 text-right tabular-nums">
+      <td className="px-3 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
         <div className="font-semibold">{krwFmt.format(item.quantity)}개</div>
         <div className="text-[10px] text-muted-foreground">{krwFmt.format(item.orderCount)}건</div>
       </td>
-      <td className="px-3 py-2.5 text-right tabular-nums">
+      <td className="px-3 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
         <div className="font-semibold">{formatWon(item.salesKrw)}</div>
         <div className="text-[10px] text-muted-foreground">
           기여 {(item.contributionShare * 100).toFixed(2)}%
         </div>
       </td>
-      <td className="px-3 py-2.5 text-right tabular-nums">
+      <td className="px-3 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
         <div>{item.unitCostKrw != null ? formatWon(item.unitCostKrw) : '-'}</div>
         {item.latestImportUnitCostKrw != null && (
           <div className="mt-0.5 text-[10px]">
@@ -2467,21 +2540,23 @@ function SkuTableRow({ item }: { item: SalesReportSkuRowInput }) {
           </div>
         )}
       </td>
-      <td className="px-3 py-2.5 text-right tabular-nums">{formatWon(item.productCostKrw)}</td>
-      <td className="px-3 py-2.5 text-right tabular-nums">
+      <td className="px-3 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
+        {formatWon(item.productCostKrw)}
+      </td>
+      <td className="px-3 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
         <div>{formatWon(item.platformFeeKrw + item.shippingAndBoxCostKrw)}</div>
         <div className="text-[10px] text-muted-foreground">
           수수료 {formatWon(item.platformFeeKrw)}
         </div>
       </td>
       <td
-        className={`px-3 py-2.5 text-right font-semibold tabular-nums ${
+        className={`px-3 py-2.5 text-right align-middle font-semibold tabular-nums whitespace-nowrap ${
           item.netProfitKrw < 0 ? 'text-rose-600' : 'text-emerald-700'
         }`}
       >
         {formatWon(item.netProfitKrw)}
       </td>
-      <td className="px-3 py-2.5 text-right tabular-nums">
+      <td className="px-3 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
         <span
           className={`inline-flex rounded border px-1.5 py-0.5 text-[11px] font-semibold ${marginBadgeClass(item.profitRate)}`}
         >

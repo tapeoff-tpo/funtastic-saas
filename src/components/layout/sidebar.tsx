@@ -36,6 +36,7 @@ import {
   GripVertical,
   ShieldCheck,
   RotateCcw,
+  TrendingUp,
   type LucideIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -141,6 +142,12 @@ const operationsWorkItems = [
 
 export const navSections: NavSection[] = [
   {
+    id: 'order-related',
+    title: '주문관련',
+    groups: orderRelatedGroups,
+    items: orderRelatedGroups.flatMap((group) => group.items),
+  },
+  {
     id: 'product-preparation',
     title: '소싱·상품 준비',
     items: [
@@ -189,24 +196,15 @@ export const navSections: NavSection[] = [
     id: 'analytics',
     title: '매출분석',
     items: [
-      { href: '/analytics/sales-report', label: '월별 매출보고', icon: BarChart3 },
+      { href: '/analytics/sales-report', label: '매출 · 손익 보고', icon: BarChart3 },
+      { href: '/analytics', label: '상품 · 재고 판매분석', icon: TrendingUp },
       { href: '/marketing/calendar', label: '마케팅 캘린더', icon: CalendarDays },
-      { href: '/analytics/overview', label: '대시보드', icon: BarChart3 },
-      { href: '/analytics/channels', label: '매출분석', icon: BarChart3 },
       { href: '/analytics/data-uploads', label: '자료 업로드', icon: FileSpreadsheet },
       { href: '/settings/market-settings', label: '설정', icon: Store },
       { href: '/analytics/settlements', label: '정산 캘린더', icon: CalendarDays },
       { href: '/analytics/rocket-outbound', label: '로켓배송/대량 매출', icon: FileSpreadsheet },
       { href: '/analytics/short-meeting', label: '숏미팅', icon: ClipboardList },
     ],
-  },
-  {
-    id: 'order-related',
-    title: '주문관련',
-    collapsible: true,
-    defaultCollapsed: true,
-    groups: orderRelatedGroups,
-    items: orderRelatedGroups.flatMap((group) => group.items),
   },
   {
     id: operationsWorkId,

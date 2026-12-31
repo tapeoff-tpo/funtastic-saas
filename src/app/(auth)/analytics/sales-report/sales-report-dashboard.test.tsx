@@ -625,4 +625,66 @@ describe('SalesReportDashboard UI', () => {
       expect(screen.getByTestId('kpi-total-sales')).toHaveTextContent('27.66억')
     })
   })
+
+  it('maintains exact 1:1 colSpan and right-aligned tabular numeric columns across monthly, annual, entity, and SKU tables', async () => {
+    const assertTableColumnsMatch = (container: HTMLElement, expectedCols: number) => {
+      const tables = container.querySelectorAll('table')
+      expect(tables.length).toBeGreaterThan(0)
+      for (const table of Array.from(tables)) {
+        const headerRow = table.querySelector('thead tr')
+        expect(headerRow).not.toBeNull()
+        const headerCells = Array.from(headerRow!.querySelectorAll('th'))
+        const headerColCount = headerCells.reduce((sum, th) => sum + (th.colSpan || 1), 0)
+        expect(headerColCount).toBe(expectedCols)
+
+        // All header cells prevent jagged wrapping
+        for (const th of headerCells) {
+          expect(th.className).toContain('whitespace-nowrap')
+        }
+
+        // Every body/footer row's sum(colSpan) strictly equals thead column count
+        const bodyRows = table.querySelectorAll('tbody tr, tfoot tr')
+        expect(bodyRows.length).toBeGreaterThan(0)
+        for (const tr of Array.from(bodyRows)) {
+          const cells = Array.from(tr.querySelectorAll('td, th'))
+          const rowColCount = cells.reduce(
+            (sum, cell) => sum + ((cell as HTMLTableCellElement).colSpan || 1),
+            0,
+          )
+          expect(rowColCount).toBe(headerColCount)
+        }
+      }
+    }
+
+    // 1) Single-month channel table (12 cols)
+    const { container } = render(<SalesReportDashboard initialData={makeFixture()} />)
+    assertTableColumnsMatch(container, 12)
+
+    // 2) Belload entity filter (still 12 cols)
+    fireEvent.click(screen.getByRole('tab', { name: /벨로드 \(개인\)/ }))
+    assertTableColumnsMatch(container, 12)
+
+    // 3) SKU contribution tab (9 cols)
+    fireEvent.click(screen.getByRole('tab', { name: /품목별 기여도·마진 등급/ }))
+    assertTableColumnsMatch(container, 9)
+
+    // 4) Switch back to all channels & 2026 annual mode (still 12 cols)
+    fireEvent.click(screen.getByRole('tab', { name: /전체 채널/ }))
+    const annualDetail = makeFixture()
+    annualDetail.periodMode = 'annual'
+    annualDetail.reportYear = '2026'
+    annualDetail.includedMonths = ['2026-01', '2026-12']
+    annualDetail.channels = annualDetail.channels.map((c) => ({ ...c, activeMonths: 12 }))
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, mode: 'annual', year: '2026', detail: annualDetail }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: /2026 연간\(1~12월\) 누계 보기/ }))
+    await waitFor(() => {
+      expect(screen.getByText('활동 개월수')).toBeInTheDocument()
+    })
+    assertTableColumnsMatch(container, 12)
+  })
 })

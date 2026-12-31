@@ -282,3 +282,19 @@ it('maps /marketing/calendar page and bot/web marketing calendar APIs cleanly', 
     expect(canAccessApi(readOnly, apiPath, 'DELETE')).toBe(false)
   }
 })
+
+it('maps /analytics product-intelligence web, export, and bot APIs cleanly', () => {
+  const analyticsAccess = { superAdmin: false, allowedMenus: ['/analytics'] }
+  const reportAccess = { superAdmin: false, allowedMenus: ['/analytics/sales-report'] }
+  const ordersOnly = { superAdmin: false, allowedMenus: ['/orders'] }
+
+  for (const apiPath of [
+    '/api/analytics/product-intelligence',
+    '/api/analytics/product-intelligence/export',
+    '/api/bot/analytics/product-intelligence',
+  ]) {
+    expect(canAccessApi(analyticsAccess, apiPath, 'GET')).toBe(true)
+    expect(canAccessApi(reportAccess, apiPath, 'GET')).toBe(true)
+    expect(canAccessApi(ordersOnly, apiPath, 'GET')).toBe(false)
+  }
+})

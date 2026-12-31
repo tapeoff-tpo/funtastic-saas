@@ -20,20 +20,20 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.user.mockResolvedValue({ id: 'staff', mustChangePassword: false })
   mocks.authorization.mockResolvedValue({ deactivatedAt: null, access: { superAdmin: false, allowedMenus: ['/inventory'] } })
-  mocks.menuOrder.mockResolvedValue({ version: 4, sections: ['inventory'], items: { inventory: ['/inventory'] } })
+  mocks.menuOrder.mockResolvedValue({ version: 5, sections: ['inventory'], items: { inventory: ['/inventory'] } })
   mocks.storageHealth.mockResolvedValue({ status: 'ok', usedMb: 312, tablespaceUsedMb: 336, limitMb: 1024 })
 })
 describe('single-query authenticated layout guard', () => {
   it('passes current permissions, SSR sidebar menu order, and cached storage health without client waterfall', async () => {
     const view = await AuthLayout({ children: 'content' })
     expect(view.props.menuAccess).toEqual({ superAdmin: false, allowedMenus: ['/inventory'] })
-    expect(view.props.initialMenuOrder).toEqual({ version: 4, sections: ['inventory'], items: { inventory: ['/inventory'] } })
+    expect(view.props.initialMenuOrder).toEqual({ version: 5, sections: ['inventory'], items: { inventory: ['/inventory'] } })
     expect(view.props.dbStorageHealth).toMatchObject({ status: 'ok' })
     expect(mocks.authorization).toHaveBeenCalledExactlyOnceWith('staff', { id: 'staff', mustChangePassword: false })
     expect(mocks.menuOrder).toHaveBeenCalledExactlyOnceWith('staff')
   })
   it('skips getSidebarMenuOrder DB query when sidebarMenuOrder is already preloaded by session validation', async () => {
-    const preloadedOrder = { version: 4, sections: ['dashboard'], items: { dashboard: ['/dashboard'] } }
+    const preloadedOrder = { version: 5, sections: ['dashboard'], items: { dashboard: ['/dashboard'] } }
     mocks.user.mockResolvedValue({ id: 'staff', mustChangePassword: false, sidebarMenuOrder: preloadedOrder })
     const view = await AuthLayout({ children: 'content' })
     expect(view.props.initialMenuOrder).toEqual(preloadedOrder)

@@ -28,7 +28,7 @@ describe('Sidebar navigation prefetch', () => {
 
   it('does not prefetch a route when the link stays hovered or focused', () => {
     render(<Sidebar />)
-    const link = screen.getByRole('link', { name: '대시보드' })
+    const link = screen.getByRole('link', { name: '매출 · 손익 보고' })
     fireEvent.mouseEnter(link)
     fireEvent.focus(link)
     act(() => vi.advanceTimersByTime(15_000))
@@ -37,24 +37,33 @@ describe('Sidebar navigation prefetch', () => {
 
   it('does not load routes when the pointer briefly crosses them', () => {
     render(<Sidebar />)
-    const link = screen.getByRole('link', { name: '대시보드' })
+    const link = screen.getByRole('link', { name: '매출 · 손익 보고' })
     fireEvent.mouseEnter(link); fireEvent.mouseLeave(link)
     act(() => vi.advanceTimersByTime(200))
     expect(prefetch).not.toHaveBeenCalled()
   })
 })
 
-it('follows the sourcing-to-sales workflow without duplicate menu destinations', async () => {
+it('places order-related always expanded at the top and consolidates analytics without duplicate destinations', async () => {
   const { navSections } = await import('./sidebar')
+  expect(navSections[0]?.id).toBe('order-related')
+  expect(navSections[0]?.collapsible).toBeFalsy()
+  expect(navSections[0]?.defaultCollapsed).toBeFalsy()
+
   const routes = navSections.flatMap(section => section.items.map(item => item.href))
-  const flow = ['/operations/sourcing', '/purchasing/orders', '/purchasing/china-inventory', '/inventory', '/costs', '/analytics/price-table', '/operations/detail-pages', '/operations/marketplace-registration', '/operations/coupang-registration', '/analytics/channels']
+  expect(routes).not.toContain('/analytics/overview')
+  expect(routes).not.toContain('/analytics/channels')
+  expect(routes).toContain('/analytics/sales-report')
+  expect(routes).toContain('/analytics')
+
+  const flow = ['/operations/sourcing', '/purchasing/orders', '/purchasing/china-inventory', '/inventory', '/costs', '/analytics/price-table', '/operations/detail-pages', '/operations/marketplace-registration', '/operations/coupang-registration', '/analytics/sales-report', '/analytics']
   for (let i = 1; i < flow.length; i++) expect(routes.indexOf(flow[i])).toBeGreaterThan(routes.indexOf(flow[i - 1]))
   expect(new Set(routes).size).toBe(routes.length)
 })
 
 it('puts both operational links in the new group even with an older saved order', async () => {
   loadOrder.mockResolvedValueOnce({
-    version: 4,
+    version: 5,
     sections: ['inventory-flow', 'operations'],
     items: {
       'inventory-flow': ['/outbound-reflection'],
@@ -64,7 +73,7 @@ it('puts both operational links in the new group even with an older saved order'
   render(<Sidebar />)
 
   const operations = await screen.findByRole('button', { name: '운영 순서 변경' })
-  const settings = screen.getByText('설정', { selector: 'p' })
+  const settings = screen.getAllByText('설정', { selector: 'p' }).at(-1)!
   expect(operations.parentElement?.parentElement).toContainElement(screen.getByRole('link', { name: '게시판' }))
   expect(operations.parentElement?.parentElement).toContainElement(screen.getByRole('link', { name: '출고반영' }))
   expect(settings.parentElement?.parentElement).toContainElement(screen.getByRole('link', { name: 'AI 계정공유' }))
@@ -100,14 +109,15 @@ it('moves a category with the grip arrow keys and restores its order if saving f
 
   expect(moved.compareDocumentPosition(before) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(saveOrder).toHaveBeenCalledOnce()
-  expect(saveOrder.mock.calls[0][0].sections.slice(0, 2)).toEqual(['purchasing', 'product-preparation'])
+  expect(saveOrder.mock.calls[0][0].sections.slice(0, 3)).toEqual(['order-related', 'purchasing', 'product-preparation'])
   await waitFor(() => expect(before.compareDocumentPosition(moved) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy())
 })
 
 it('reorders items inside a nested menu group without moving them to another group', async () => {
   saveOrder.mockReset().mockResolvedValue(undefined)
   render(<Sidebar />)
-  fireEvent.click(screen.getByRole('button', { name: '주문관련' }))
+  // order-related is always expanded at the top (no collapse toggle button needed)
+  expect(screen.queryByRole('button', { name: '주문관련' })).not.toBeInTheDocument()
   const grip = await screen.findByRole('button', { name: '주문 수집 순서 변경' })
   const first = screen.getByRole('link', { name: '전체 주문' })
   const otherGroup = screen.getByRole('link', { name: '상품검수/CS' })
@@ -151,7 +161,7 @@ it('moves China stock into purchasing by dropping it on the category title and r
 it('uses SSR initialMenuOrder without calling /api/settings/menu-order on mount and still reacts to client menu-order updates', async () => {
   loadOrder.mockClear()
   const ssrOrder: SidebarMenuOrder = {
-    version: 4,
+    version: 5,
     sections: ['purchasing', 'product-preparation'],
     items: {
       purchasing: ['/purchasing/orders', '/purchasing/purchases'],

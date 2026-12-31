@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { Sidebar, navSections } from './sidebar'
 import { TabBar } from './tab-bar'
 import { MENU_PATHS, menuForPage } from '@/lib/auth/menu-permissions'
@@ -45,7 +45,6 @@ describe('permission-aware navigation', () => {
   it('keeps selected children visible when their parent menu is not granted', () => {
     mocks.access.allowedMenus = ['/products/mapping-codes']
     render(<Sidebar />)
-    fireEvent.click(screen.getByRole('button', { name: '주문관련' }))
     expect(screen.getByText('매핑코드 마스터')).toBeInTheDocument()
     expect(screen.queryByText('상품 관리')).not.toBeInTheDocument()
   })

@@ -4,6 +4,7 @@ import type { NextRequest } from 'next/server'
 import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { BotBatchIngestPanel } from '@/components/cs/bot-batch-ingest-panel'
+import { CsWorkspaceSwitcher } from '@/components/cs/cs-workspace-switcher'
 import { ManualRegistration } from '@/components/cs/manual-registration'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
@@ -75,19 +76,24 @@ export default async function CsInquiriesPage({
   const initialInquiryDraft = firstTicket && initialDraftData ? { inquiryId: firstTicket.id, data: initialDraftData } : null
 
   return (
-    <div className="space-y-1.5">
-      {(showManualRegistration || canEditInquiries) && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {showManualRegistration && <ManualRegistration source="inquiry" compact />}
-          {canEditInquiries && (
-            <BotBatchIngestPanel
-              defaultEntityType="inquiry"
-              title="문의 JSON / CSV 일괄 안전 등록"
-              compact
-            />
-          )}
-        </div>
-      )}
+    <div className="space-y-2">
+      <CsWorkspaceSwitcher
+        active="inquiries"
+        rightSlot={
+          (showManualRegistration || canEditInquiries) ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {showManualRegistration && <ManualRegistration source="inquiry" compact />}
+              {canEditInquiries && (
+                <BotBatchIngestPanel
+                  defaultEntityType="inquiry"
+                  title="문의 JSON / CSV 일괄 안전 등록"
+                  compact
+                />
+              )}
+            </div>
+          ) : undefined
+        }
+      />
       <CsWorkbench
         tickets={result.tickets.map(serializeTicket)}
         stats={result.stats}

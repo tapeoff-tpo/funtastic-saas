@@ -1,6 +1,6 @@
 import React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import {
   CLAIM_EXCEPTION_STATUS_STEPS,
   CLAIM_MAIN_STATUS_STEPS,
@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   getWorkspaceUserId: vi.fn(),
   getUserMenuAccess: vi.fn(),
   getClaims: vi.fn(),
+  updateClaimMemo: vi.fn(),
+  updateClaimStatus: vi.fn(),
 }))
 
 vi.mock('next/navigation', () => ({
@@ -33,6 +35,10 @@ vi.mock('@/lib/cs/manual-registration-config', () => ({
 }))
 vi.mock('@/lib/orders/claims-queries', () => ({
   getClaims: mocks.getClaims,
+}))
+vi.mock('@/lib/orders/claims-actions', () => ({
+  updateClaimMemo: mocks.updateClaimMemo,
+  updateClaimStatus: mocks.updateClaimStatus,
 }))
 vi.mock('@/components/cs/manual-registration', () => ({
   ManualRegistration: () => <div>manual-claim-panel</div>,
@@ -93,8 +99,8 @@ describe('claim-status ordering & backward compatibility', () => {
   })
 })
 
-describe('/orders/claims page status progression UI', () => {
-  it('renders 접수 → 진행중 → 완료 flow first, separates 반려/철회 exception states, and removes internal unimplemented banner', async () => {
+describe('/orders/claims redesigned 25-mall control tower', () => {
+  it('defaults to active open claims, renders 4 urgent traffic-light banners, marketplace chips, triple status badges, and interactive detail drawer with memo/status actions', async () => {
     mocks.getCurrentUser.mockResolvedValue({
       id: '00000000-0000-4000-8000-000000000010',
       mustChangePassword: false,
@@ -104,97 +110,8 @@ describe('/orders/claims page status progression UI', () => {
       superAdmin: true,
       allowedMenus: null,
     })
-    mocks.getClaims.mockResolvedValue({
-      claims: [
-        {
-          id: 'claim-1',
-          orderId: 'ord-1',
-          userId: '00000000-0000-4000-8000-000000000001',
-          marketplaceId: 'ohouse',
-          marketplaceName: '오늘의집',
-          marketplaceClaimId: 'RET-100',
-          claimType: 'return',
-          claimStatus: 'requested',
-          reason: '단순 변심',
-          originalReason: '단순 변심',
-          processingMemo: null,
-          images: [],
-          workflow: null,
-          requestedAt: new Date('2026-12-29T01:00:00Z'),
-          createdAt: new Date('2026-12-29T01:00:00Z'),
-          updatedAt: new Date('2026-12-29T01:00:00Z'),
-          buyerName: '가명고객',
-          recipientName: '가명수령인',
-          marketplaceOrderId: 'OH-ORD-100',
-          productName: '테스트 상품',
-          optionName: null,
-        },
-      ],
-      total: 1,
-      marketplaces: [{ value: 'ohouse', label: '오늘의집' }],
-      statusCounts: {
-        total: 10,
-        open: 6,
-        requested: 4,
-        processing: 2,
-        completed: 2,
-        rejected: 1,
-        withdrawn: 1,
-        exception: 2,
-      },
-      normalizedClaimStatus: 'requested',
-    })
-
-    const element = await ClaimsPage({
-      searchParams: Promise.resolve({ claimType: 'return', claimStatus: 'requested' }),
-    })
-    const { container } = render(element)
-
-    // No internal unimplemented disclaimer
-    expect(container.textContent ?? '').not.toContain('미구현')
-
-    // Main 3 steps appear in strict 접수 → 진행중 → 완료 order
-    const mainFlow = screen.getByLabelText('클레임 기본 진행 순서')
-    const mainLinks = within(mainFlow).getAllByRole('link')
-    expect(mainLinks.map((a) => a.getAttribute('href'))).toEqual([
-      '/orders/claims?claimType=return&claimStatus=requested',
-      '/orders/claims?claimType=return&claimStatus=processing',
-      '/orders/claims?claimType=return&claimStatus=completed',
-    ])
-    expect(mainLinks[0].textContent).toContain('접수')
-    expect(mainLinks[0].textContent).toContain('4건')
-    expect(mainLinks[1].textContent).toContain('진행중')
-    expect(mainLinks[1].textContent).toContain('2건')
-    expect(mainLinks[2].textContent).toContain('완료')
-    expect(mainLinks[2].textContent).toContain('2건')
-
-    // Exception states appear separately in their own group
-    const exceptionGroup = screen.getByLabelText('예외·종결 상태')
-    const exceptionLinks = within(exceptionGroup).getAllByRole('link')
-    expect(exceptionLinks.map((a) => a.getAttribute('href'))).toEqual([
-      '/orders/claims?claimType=return&claimStatus=rejected',
-      '/orders/claims?claimType=return&claimStatus=withdrawn',
-    ])
-    expect(exceptionLinks[0].textContent).toContain('반려')
-    expect(exceptionLinks[1].textContent).toContain('철회')
-
-    // Row actions show 진행중, 완료, and separated 반려, 철회
-    expect(screen.getByRole('button', { name: '진행중' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '완료' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '반려' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '철회' })).toBeInTheDocument()
-  })
-
-  it('renders orderless badge, verbatim customer reason, processing memo, and image thumbnails with safe fallback links', async () => {
-    mocks.getCurrentUser.mockResolvedValue({
-      id: '00000000-0000-4000-8000-000000000010',
-      mustChangePassword: false,
-    })
-    mocks.getWorkspaceUserId.mockResolvedValue('00000000-0000-4000-8000-000000000001')
-    mocks.getUserMenuAccess.mockResolvedValue({
-      superAdmin: true,
-      allowedMenus: null,
-    })
+    mocks.updateClaimMemo.mockResolvedValue({ success: true })
+    mocks.updateClaimStatus.mockResolvedValue({ success: true })
     mocks.getClaims.mockResolvedValue({
       claims: [
         {
@@ -204,8 +121,8 @@ describe('/orders/claims page status progression UI', () => {
           marketplaceId: 'funtastic-b2b',
           marketplaceName: '펀타스틱B2B',
           marketplaceClaimId: 'return:cmy99vtg9000407jt8f268szm',
-          claimType: 'return',
-          claimStatus: 'processing',
+          claimType: 'exchange',
+          claimStatus: 'requested',
           reason: '상세 사유 : 거울에 기스가 있고 거울 뒷면에 본드 자국도 거슬려요',
           originalReason: '상세 사유 : 거울에 기스가 있고 거울 뒷면에 본드 자국도 거슬려요',
           processingMemo: 'CJ반품수거접수 완료(예약번호: 26126813789852)',
@@ -213,58 +130,143 @@ describe('/orders/claims page status progression UI', () => {
             'https://cdn.example.com/returns/img1.webp',
             'https://cdn.example.com/returns/img2.webp',
           ],
+          media: [
+            { url: 'https://cdn.example.com/returns/img1.webp', kind: 'image', source: 'customer' },
+            { url: 'https://cdn.example.com/returns/img2.webp', kind: 'image', source: 'customer' },
+          ],
           workflow: null,
-          requestedAt: new Date('2026-12-29T22:23:26.133Z'),
-          createdAt: new Date('2026-12-30T02:00:00Z'),
+          inspection: null,
+          requestedAt: new Date('2026-12-26T22:23:26.133Z'),
+          createdAt: new Date('2026-12-27T02:00:00Z'),
           updatedAt: new Date('2026-12-30T02:00:00Z'),
           buyerName: '에브리홈',
           recipientName: null,
           marketplaceOrderId: 'ORD-20261222-0125',
           productName: '리덴 벽걸이 원형 거울',
           optionName: '우드',
+          sku: '112233-0001',
+          quantity: 1,
+          warehouseLocation: '(F1-F-3-2)',
+          availableStock: 35,
+          sabangnetOrderId: '2153658888',
+          originalTrackingNumber: '602367770001',
+          originalCarrier: 'CJ대한통운',
+          returnTrackingNumber: '602367779999',
+          reshipTrackingNumber: null,
+          sourceUrl: 'https://funtasticb2b.com/admin/returns',
+          faultType: 'seller',
+          reasonCategory: '불량',
+          linkedRecall: null,
         },
       ],
       total: 1,
-      marketplaces: [{ value: 'funtastic-b2b', label: '펀타스틱B2B' }],
+      marketplaces: [
+        { value: 'ownerclan', label: '오너클랜' },
+        { value: 'funtastic-b2b', label: '펀타스틱B2B' },
+      ],
+      marketplaceCounts: [
+        { value: 'ownerclan', label: '오너클랜', openCount: 57, totalCount: 58 },
+        { value: 'funtastic-b2b', label: '펀타스틱B2B', openCount: 8, totalCount: 20 },
+      ],
       statusCounts: {
-        total: 1,
-        open: 1,
-        requested: 0,
-        processing: 1,
-        completed: 0,
-        rejected: 0,
-        withdrawn: 0,
-        exception: 0,
+        total: 198,
+        open: 177,
+        requested: 117,
+        processing: 60,
+        completed: 19,
+        rejected: 1,
+        withdrawn: 1,
+        exception: 2,
       },
-      normalizedClaimStatus: '',
+      typeCounts: {
+        openTotal: 177,
+        returnOpen: 124,
+        exchangeOpen: 28,
+        cancelOpen: 25,
+        completedTotal: 19,
+        exceptionTotal: 2,
+      },
+      urgentCounts: {
+        issueHold: 2,
+        feeDispute: 42,
+        pickupDelayed: 138,
+        unrecalledCancel: 23,
+        issueOrFee: 44,
+      },
+      unrecalledCancelItems: [],
+      normalizedClaimStatus: 'open',
     })
 
     const element = await ClaimsPage({ searchParams: Promise.resolve({}) })
     render(element)
 
-    expect(screen.getByText('원주문 미연동')).toBeInTheDocument()
-    expect(screen.getByText('ORD-20261222-0125')).toBeInTheDocument()
-    expect(screen.getByText('우드')).toBeInTheDocument()
-    expect(
-      screen.getByText('상세 사유 : 거울에 기스가 있고 거울 뒷면에 본드 자국도 거슬려요'),
-    ).toBeInTheDocument()
-    expect(screen.getByLabelText('처리 메모')).toHaveValue(
-      'CJ반품수거접수 완료(예약번호: 26126813789852)',
+    // 1. Default entry queries active open claims (excludes completed by default)
+    expect(mocks.getClaims).toHaveBeenCalledWith(
+      '00000000-0000-4000-8000-000000000001',
+      expect.objectContaining({ claimStatus: 'open' }),
     )
-    expect(screen.getByText('첨부 사진 2장')).toBeInTheDocument()
 
-    const img1 = screen.getByAltText('클레임 첨부 사진 1')
-    expect(img1).toHaveAttribute('src', 'https://cdn.example.com/returns/img1.webp')
-    const link1 = img1.closest('a')
-    expect(link1).toHaveAttribute('href', 'https://cdn.example.com/returns/img1.webp')
-    expect(link1).toHaveAttribute('target', '_blank')
-    expect(link1).toHaveAttribute('rel', 'noopener noreferrer')
+    // 2. Unified 4-tab workspace switcher
+    const switcher = screen.getByTestId('cs-workspace-switcher')
+    expect(within(switcher).getByRole('link', { name: /클레임 관리/ })).toHaveAttribute('aria-current', 'page')
 
-    // Trigger image error -> falls back to safe clickable link
+    // 3. 4 traffic-light urgent alert banner cards with one-click filter hrefs
+    expect(screen.getByTestId('urgent-card-issue-hold')).toHaveAttribute('href', '/orders/claims?urgent=issue_hold')
+    expect(screen.getByTestId('urgent-card-fee-dispute')).toHaveAttribute('href', '/orders/claims?urgent=fee_dispute')
+    expect(screen.getByTestId('urgent-card-pickup-delayed')).toHaveAttribute('href', '/orders/claims?urgent=pickup_delayed')
+    expect(screen.getByTestId('urgent-card-unrecalled-cancel')).toHaveAttribute('href', '/orders/claims?urgent=unrecalled_cancel')
+    expect(screen.getByTestId('urgent-card-unrecalled-cancel')).toHaveTextContent('23건')
+
+    // 4. Primary KPI tabs: default active open tab + completed tab link
+    const kpiTabs = screen.getByTestId('claims-kpi-tabs')
+    expect(within(kpiTabs).getByRole('tab', { name: /진행중 전체/ })).toHaveAttribute('aria-selected', 'true')
+    expect(within(kpiTabs).getByRole('tab', { name: /처리완료\(종결\)/ })).toHaveAttribute(
+      'href',
+      '/orders/claims?claimStatus=completed',
+    )
+
+    // 5. Marketplace mini-chip bar
+    const mktChips = screen.getByTestId('claims-marketplace-chips')
+    expect(within(mktChips).getByRole('link', { name: /오너클랜/ })).toHaveAttribute(
+      'href',
+      '/orders/claims?marketplace=ownerclan',
+    )
+
+    // 6. Table row displays orderless badge, SKU, warehouse location, and triple stage badges
+    const row = screen.getByTestId('claim-row-claim-fb2b-1')
+    expect(within(row).getByText('원주문 미연동')).toBeInTheDocument()
+    expect(within(row).getByText('112233-0001')).toBeInTheDocument()
+    expect(within(row).getByText('(F1-F-3-2)')).toBeInTheDocument()
+    expect(within(row).getByTestId('triple-stage-badges')).toHaveTextContent('물류검수:대기')
+
+    // 7. Clicking row opens right detail drawer with exchange stock/location, media, memo save & status change
+    fireEvent.click(row)
+    const drawer = screen.getByTestId('claim-detail-drawer')
+    expect(within(drawer).getByTestId('claim-detail-stock-location')).toHaveTextContent('35개')
+    expect(within(drawer).getByTestId('claim-detail-stock-location')).toHaveTextContent('(F1-F-3-2)')
+    expect(within(drawer).getByText('상세 사유 : 거울에 기스가 있고 거울 뒷면에 본드 자국도 거슬려요')).toBeInTheDocument()
+    expect(within(drawer).getByText('사진 2장')).toBeInTheDocument()
+
+    // Image error falls back safely to clickable link
+    const img1 = within(drawer).getByAltText('클레임 첨부 사진 1')
     fireEvent.error(img1)
-    const fallbackLink = screen.getByRole('link', { name: '사진 1 열기 ↗' })
-    expect(fallbackLink).toHaveAttribute('href', 'https://cdn.example.com/returns/img1.webp')
-    expect(fallbackLink).toHaveAttribute('target', '_blank')
-    expect(fallbackLink).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(within(drawer).getByRole('link', { name: '사진 1 열기 ↗' })).toHaveAttribute(
+      'href',
+      'https://cdn.example.com/returns/img1.webp',
+    )
+
+    // Save CS memo
+    const memoInput = within(drawer).getByLabelText('처리 메모')
+    fireEvent.change(memoInput, { target: { value: '교환 재발송 준비 완료' } })
+    fireEvent.click(within(drawer).getByRole('button', { name: '메모 저장' }))
+    await waitFor(() => {
+      expect(mocks.updateClaimMemo).toHaveBeenCalledWith('claim-fb2b-1', '교환 재발송 준비 완료')
+    })
+
+    // Transition status from 접수 -> 진행중
+    fireEvent.click(within(drawer).getByRole('button', { name: '진행중' }))
+    await waitFor(() => {
+      expect(mocks.updateClaimStatus).toHaveBeenCalledWith('claim-fb2b-1', 'processing')
+    })
   })
 })

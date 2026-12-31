@@ -31,6 +31,7 @@ import {
   ActiveWarehouseInspectionCard,
   InspectionStatusBadges,
 } from '@/components/shipping/warehouse-return-inspection-panel'
+import { CsWorkspaceSwitcher } from '@/components/cs/cs-workspace-switcher'
 
 type HubTab =
   | 'all'
@@ -366,6 +367,11 @@ export function OfficeRecallClient() {
 
   return (
     <div className="space-y-4 pb-10">
+      <CsWorkspaceSwitcher
+        active="office-recall"
+        badges={{ 'office-recall': problemAlertCount > 0 ? problemAlertCount : undefined }}
+      />
+
       {/* Top Header + Quick Navigation */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>

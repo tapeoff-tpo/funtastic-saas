@@ -105,6 +105,7 @@ export async function POST(req: NextRequest) {
     forcedCategory?: unknown
     memo?: unknown
     sourceMode?: unknown
+    claimId?: unknown
   }
   try {
     body = (await req.json()) as typeof body
@@ -126,6 +127,7 @@ export async function POST(req: NextRequest) {
     forcedCategory: typeof body.forcedCategory === 'string' ? (body.forcedCategory as OfficeRecallCategory | 'auto') : 'auto',
     memo: typeof body.memo === 'string' ? body.memo : null,
     sourceMode: body.sourceMode === 'warehouse_return_scan' ? 'warehouse_return_scan' : 'office_recall',
+    claimId: typeof body.claimId === 'string' ? body.claimId : null,
   })
 
   if (httpStatus === 200) {

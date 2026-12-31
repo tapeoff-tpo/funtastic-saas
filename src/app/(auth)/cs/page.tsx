@@ -1,29 +1,144 @@
-import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
-import { ClipboardList, MessageSquareText, Smartphone } from 'lucide-react'
-import { WarehouseReturnInspectionBar } from '@/components/shipping/warehouse-return-inspection-panel'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getUserMenuAccess } from '@/lib/auth/menu-access'
-import { canUseMenu } from '@/lib/auth/menu-permissions'
+import { canEditMenu } from '@/lib/auth/menu-permissions'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
-import { getCsTickets, type CsFilters, type CsSortMode, type CsTicket } from '@/lib/cs/queries'
-import { CsWorkbench, type SerializableCsTicket } from './cs-workbench'
+import { isManualCsRegistrationPaused } from '@/lib/cs/manual-registration-config'
+import { getClaims, type ClaimWithOrder } from '@/lib/orders/claims-queries'
+import {
+  listOfficeWaybillRecalls,
+  type OfficeRecallHubItem,
+} from '@/lib/shipping/office-recall-hub'
+import { resolveClaimSourceUrl, type LinkedRecallSummary } from '@/lib/cs/claims-presentation'
+import {
+  WarehouseCsWorkstation,
+  type SerializableWarehouseClaimItem,
+} from './warehouse-cs-workstation'
 
 export const metadata: Metadata = {
   title: '상품검수/CS',
 }
 
-function asString(value: string | string[] | undefined) {
-  return Array.isArray(value) ? value[0] : value
+function asString(value: string | string[] | undefined): string {
+  return Array.isArray(value) ? (value[0] ?? '') : (value ?? '')
 }
 
-function serializeTicket(ticket: CsTicket): SerializableCsTicket {
+function recallToSummary(r: OfficeRecallHubItem): LinkedRecallSummary {
   return {
-    ...ticket,
-    requestedAt: ticket.requestedAt.toISOString(),
-    updatedAt: ticket.updatedAt.toISOString(),
-    answeredAt: ticket.answeredAt ? ticket.answeredAt.toISOString() : null,
+    id: r.id,
+    trackingNumber: r.trackingNumber,
+    warehouseInspectionStatus: r.warehouseInspectionStatus,
+    warehouseInspectedAt: r.warehouseInspectedAt,
+    warehouseInspectedByLabel: r.warehouseInspectedByLabel,
+    warehouseIssueTags: r.warehouseIssueTags,
+    warehouseMemo: r.warehouseMemo,
+    warehouseMediaUrls: r.warehouseMediaUrls,
+    restockEligible: r.restockEligible,
+    siteProcessStatus: r.siteProcessStatus,
+    siteProcessedAt: r.siteProcessedAt,
+    siteProcessNote: r.siteProcessNote,
+    sabangnetClaimStatus: r.sabangnetClaimStatus,
+    sabangnetClaimProcessedAt: r.sabangnetClaimProcessedAt,
+    restockStatus: r.restockStatus,
+    exchangeReturnStatus: r.exchangeReturnStatus,
+    customerMedia: r.customerMedia,
+  }
+}
+
+function claimToWorkstationItem(claim: ClaimWithOrder): SerializableWarehouseClaimItem {
+  return {
+    key: `claim:${claim.id}`,
+    claimId: claim.id,
+    recallId: claim.linkedRecall?.id ?? null,
+    orderId: claim.orderId,
+    claimType: claim.claimType === 'exchange' ? 'exchange' : 'return',
+    claimStatus: claim.claimStatus,
+    marketplaceId: claim.marketplaceId,
+    marketplaceName: claim.marketplaceName,
+    marketplaceClaimId: claim.marketplaceClaimId,
+    marketplaceOrderId: claim.marketplaceOrderId,
+    sabangnetOrderId: claim.sabangnetOrderId ?? null,
+    productName: claim.productName,
+    optionName: claim.optionName,
+    sku: claim.sku ?? null,
+    quantity: claim.quantity ?? 1,
+    warehouseLocation: claim.warehouseLocation ?? null,
+    availableStock: claim.availableStock ?? null,
+    originalTrackingNumber: claim.originalTrackingNumber ?? null,
+    originalCarrier: claim.originalCarrier ?? null,
+    returnTrackingNumber: claim.returnTrackingNumber ?? null,
+    reshipTrackingNumber: claim.reshipTrackingNumber ?? null,
+    buyerName: claim.buyerName,
+    recipientName: claim.recipientName,
+    reason: claim.reason,
+    originalReason: claim.originalReason,
+    processingMemo: claim.processingMemo,
+    faultType: claim.faultType ?? null,
+    reasonCategory: claim.reasonCategory ?? null,
+    sourceUrl: claim.sourceUrl ?? null,
+    requestedAt: claim.requestedAt.toISOString(),
+    updatedAt: claim.updatedAt.toISOString(),
+    images: claim.images,
+    media: claim.media ?? [],
+    inspection: claim.inspection,
+    workflow: claim.workflow,
+    linkedRecall: claim.linkedRecall ?? null,
+  }
+}
+
+function standaloneRecallToWorkstationItem(r: OfficeRecallHubItem): SerializableWarehouseClaimItem {
+  const first = r.items[0]
+  return {
+    key: `recall:${r.id}`,
+    claimId: r.linkedClaimId ?? null,
+    recallId: r.id,
+    orderId: r.orderId ?? null,
+    claimType: r.claimType === 'exchange' ? 'exchange' : 'return',
+    claimStatus: r.exchangeReturnStatus === 'completed' ? 'completed' : 'processing',
+    marketplaceId: r.marketplaceId ?? 'external',
+    marketplaceName: r.marketplaceName,
+    marketplaceClaimId: null,
+    marketplaceOrderId: r.marketplaceOrderId ?? null,
+    sabangnetOrderId: r.sabangnetOrderId ?? null,
+    productName: first?.productName ?? r.classificationReason,
+    optionName: first?.optionName ?? null,
+    sku: first?.sku ?? null,
+    quantity: first?.quantity ?? 1,
+    warehouseLocation: r.warehouseLocation ?? first?.warehouseLocation ?? null,
+    availableStock: first?.availableStock ?? null,
+    originalTrackingNumber: null,
+    originalCarrier: null,
+    returnTrackingNumber: r.trackingNumber,
+    reshipTrackingNumber: null,
+    buyerName: null,
+    recipientName: null,
+    reason: r.customerClaimReason ?? r.classificationReason,
+    originalReason: r.customerClaimReason ?? r.classificationReason,
+    processingMemo: r.warehouseMemo ?? null,
+    faultType: r.customerClaimsSellerFault ? 'seller' : null,
+    reasonCategory: null,
+    sourceUrl: resolveClaimSourceUrl({ marketplaceId: r.marketplaceId }),
+    requestedAt: r.recalledAt ?? r.createdAt,
+    updatedAt: r.updatedAt,
+    images: (r.customerMedia ?? []).filter((m) => m.kind === 'image').map((m) => m.url),
+    media: [
+      ...(r.customerMedia ?? []).map((m) => ({
+        url: m.url,
+        kind: m.kind,
+        label: m.label,
+        source: 'customer' as const,
+      })),
+      ...(r.warehouseMediaUrls ?? []).map((url) => ({
+        url,
+        kind: /\.(mp4|mov|webm|m4v)(\?|$)/i.test(url) ? ('video' as const) : ('image' as const),
+        label: '물류 검수 증빙',
+        source: 'warehouse' as const,
+      })),
+    ],
+    inspection: null,
+    workflow: null,
+    linkedRecall: recallToSummary(r),
   }
 }
 
@@ -40,80 +155,48 @@ export default async function CsPage({
     getUserMenuAccess(user.id, user),
     searchParams,
   ])
-  const page = Number(asString(params.page) ?? '1')
-  const rawSort = asString(params.sort)
-  const sort: CsSortMode = rawSort === 'latest' ? 'latest' : 'open_first'
+
+  const initialSearch = asString(params.search).trim()
+  const initialMarketplace = asString(params.marketplace).trim()
+  const canEditCs = canEditMenu(access, '/cs')
+  const showManualRegistration = !isManualCsRegistrationPaused() && canEditCs
 
   // /cs (상품검수/CS) is strictly dedicated to return/exchange claims;
   // general customer inquiries live exclusively in /cs/inquiries.
-  const filters: CsFilters = {
-    source: 'claim',
-    workstream: (asString(params.workstream) as CsFilters['workstream']) || 'all',
-    marketplace: asString(params.marketplace),
-    status: asString(params.status),
-    search: asString(params.search),
-    sort,
-    page: Number.isFinite(page) ? page : 1,
-    pageSize: 25,
+  const [claimsResult, recallResult] = await Promise.all([
+    getClaims(workspaceUserId, {
+      claimTypes: ['return', 'exchange'],
+      claimStatus: '',
+      sort: 'open_first',
+      page: 1,
+      pageSize: 200,
+    }),
+    listOfficeWaybillRecalls(workspaceUserId, {
+      category: 'exchange_return',
+      limit: 200,
+    }).catch(() => ({ items: [] as OfficeRecallHubItem[] })),
+  ])
+
+  const mergedItems: SerializableWarehouseClaimItem[] = claimsResult.claims.map(claimToWorkstationItem)
+  const knownClaimIds = new Set(mergedItems.map((i) => i.claimId).filter(Boolean))
+  const knownRecallIds = new Set(mergedItems.map((i) => i.recallId).filter(Boolean))
+
+  // Prepend standalone scanned exchange/return recalls that aren't already represented by a claim row
+  for (const rec of recallResult.items) {
+    if (rec.recallStatus === 'undone') continue
+    if (rec.linkedClaimId && knownClaimIds.has(rec.linkedClaimId)) continue
+    if (knownRecallIds.has(rec.id)) continue
+    mergedItems.unshift(standaloneRecallToWorkstationItem(rec))
   }
 
-  const result = await getCsTickets(workspaceUserId, filters)
-  const canOpenClaimsList = Boolean(access && canUseMenu(access, '/orders/claims'))
-  const canOpenInquiries = Boolean(access && canUseMenu(access, '/cs/inquiries'))
-
   return (
-    <div className="space-y-1.5">
-      <div className="flex flex-wrap items-center justify-end gap-2 px-1">
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          {canOpenClaimsList && (
-            <Link
-              href="/orders/claims"
-              className="inline-flex items-center gap-1 rounded border bg-white px-2.5 py-1 font-medium text-gray-700 hover:bg-gray-50"
-            >
-              <ClipboardList className="h-3.5 w-3.5" />
-              클레임 관리 전체보기
-            </Link>
-          )}
-          <Link
-            href="/mobile/inspection"
-            className="inline-flex items-center gap-1 rounded border bg-white px-2.5 py-1 font-medium text-gray-700 hover:bg-gray-50"
-          >
-            <Smartphone className="h-3.5 w-3.5" />
-            모바일 상품검수
-          </Link>
-          {canOpenInquiries && (
-            <Link
-              href="/cs/inquiries"
-              className="inline-flex items-center gap-1 rounded border bg-white px-2.5 py-1 font-medium text-gray-700 hover:bg-gray-50"
-            >
-              <MessageSquareText className="h-3.5 w-3.5" />
-              일반 문의
-            </Link>
-          )}
-        </div>
-      </div>
-
-      <WarehouseReturnInspectionBar />
-
-      <CsWorkbench
-        tickets={result.tickets.map(serializeTicket)}
-        stats={result.stats}
-        total={result.total}
-        marketplaces={result.marketplaces}
-        page={filters.page ?? 1}
-        pageSize={filters.pageSize ?? 25}
-        basePath="/cs"
-        fixedSource="claim"
-        title="상품검수 / CS (교환·반품 전용)"
-        filters={{
-          source: 'claim',
-          workstream: filters.workstream ?? 'all',
-          marketplace: filters.marketplace ?? '',
-          status: filters.status ?? '',
-          search: filters.search ?? '',
-          sort,
-        }}
-      />
-    </div>
+    <WarehouseCsWorkstation
+      initialItems={mergedItems}
+      marketplaces={claimsResult.marketplaces}
+      initialSearch={initialSearch}
+      initialMarketplace={initialMarketplace}
+      canEdit={canEditCs}
+      showManualRegistration={showManualRegistration}
+    />
   )
 }

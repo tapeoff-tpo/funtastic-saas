@@ -296,7 +296,7 @@ export function ProductIntelligenceDashboard({
   ]
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5 overflow-x-hidden">
       {/* Header + Smart Period & Entity Controls */}
       <section className="rounded-xl border bg-card p-4 shadow-xs">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -415,7 +415,7 @@ export function ProductIntelligenceDashboard({
       )}
 
       {/* Top Real-Data KPI Band (Confirmed Sales + Profit + Inventory & Dead-Stock Alarm) */}
-      <section aria-label="확정 매출 및 재고자산 요약 KPI" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+      <section aria-label="확정 매출 및 재고자산 요약 KPI" className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-5">
         {/* Card 1: Total Confirmed Sales */}
         <div className="rounded-xl border bg-card p-4 shadow-xs">
           <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">

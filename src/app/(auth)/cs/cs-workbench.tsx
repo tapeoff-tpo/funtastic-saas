@@ -297,6 +297,7 @@ export function CsWorkbench({
     tickets[0]?.source ?? null,
   )
   const [closedManually, setClosedManually] = useState(false)
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false)
   const [invalidatedBootstrap, setInvalidatedBootstrap] = useState(false)
   const [localTicketOverrides, setLocalTicketOverrides] = useState<
     Record<
@@ -452,6 +453,7 @@ export function CsWorkbench({
     (ticket: SerializableCsTicket, shouldScrollIntoView = false) => {
       if (activeSelected?.id === ticket.id && activeSelected.source === ticket.source) {
         setClosedManually(false)
+        setMobileDetailOpen(true)
         return
       }
       if (
@@ -463,6 +465,7 @@ export function CsWorkbench({
       setDraftDirty(false)
       setInvalidatedBootstrap(true)
       setClosedManually(false)
+      setMobileDetailOpen(true)
       setSelectedId(ticket.id)
       setSelectedSource(ticket.source)
       if (shouldScrollIntoView) {
@@ -1469,13 +1472,55 @@ export function CsWorkbench({
 
         <aside
           data-testid={isInquiryMode ? 'inquiry-detail-pane' : undefined}
-          className={`flex min-h-0 min-w-0 flex-col border-t bg-white lg:border-l lg:border-t-0 ${
+          className={`min-h-0 min-w-0 flex-col border-t bg-white lg:flex lg:border-l lg:border-t-0 ${
             isInquiryMode ? 'lg:overflow-hidden' : ''
+          } ${
+            mobileDetailOpen && activeSelected
+              ? 'fixed inset-0 z-50 flex overflow-y-auto pb-[calc(1rem+env(safe-area-inset-bottom))] lg:static lg:z-auto lg:pb-0'
+              : 'hidden'
           }`}
         >
           {activeSelected ? (
             <>
-              <div className={`shrink-0 border-b ${isInquiryMode ? 'px-5 py-3' : 'px-4 py-3'}`}>
+              {/* Mobile Fullscreen Sheet Back Bar (< lg) */}
+              <div className="sticky top-0 z-20 flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 py-2 backdrop-blur lg:hidden">
+                <button
+                  type="button"
+                  onClick={() => setMobileDetailOpen(false)}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-800 active:bg-slate-200"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                  목록으로
+                </button>
+                <span className="min-w-0 truncate text-xs font-semibold text-slate-600">
+                  {activeSelected.marketplaceName}
+                </span>
+                {isInquiryMode && mergedTickets.length > 1 ? (
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => navigateRelativeTicket(-1)}
+                      disabled={!canGoPrevTicket}
+                      aria-label="모바일 이전 문의"
+                      className="flex h-11 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 disabled:opacity-35"
+                    >
+                      <ChevronUp className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigateRelativeTicket(1)}
+                      disabled={!canGoNextTicket}
+                      aria-label="모바일 다음 문의"
+                      className="flex h-11 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 disabled:opacity-35"
+                    >
+                      <ChevronDown className="h-4 w-4" />
+                    </button>
+                  </div>
+                ) : (
+                  <span className="w-10" />
+                )}
+              </div>
+              <div className={`shrink-0 border-b ${isInquiryMode ? 'px-4 py-3 lg:px-5' : 'px-4 py-3'}`}>
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">

@@ -260,6 +260,7 @@ export function WarehouseCsWorkstation({
   const [marketplaceFilter, setMarketplaceFilter] = useState(initialMarketplace)
   const [searchQuery, setSearchQuery] = useState(initialSearch)
   const [selectedKey, setSelectedKey] = useState<string | null>(initialItems[0]?.key ?? null)
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false)
 
   // Barcode scan state
   const [scanInput, setScanInput] = useState('')
@@ -595,6 +596,7 @@ export function WarehouseCsWorkstation({
       if (!res.ok || !json.ok || !json.item) {
         if (localMatch) {
           setSelectedKey(localMatch.key)
+          setMobileDetailOpen(true)
           playSuccessChime()
           setScanFeedback({ tone: 'ok', text: `기존 클레임 매칭 완료 (${localMatch.marketplaceName})` })
           setScanInput('')
@@ -612,6 +614,7 @@ export function WarehouseCsWorkstation({
         ?? (json.item.linkedClaimId ? `claim:${json.item.linkedClaimId}` : `recall:${json.item.id}`)
       mergeUpdatedRecallIntoItems(json.item, localMatch?.key)
       setSelectedKey(matchedTargetKey)
+      setMobileDetailOpen(true)
       setRecentScans((prev) => {
         const chip: RecentScanChip = {
           key: matchedTargetKey,
@@ -867,7 +870,7 @@ export function WarehouseCsWorkstation({
   ]
 
   return (
-    <div className="space-y-3 pb-8">
+    <div className="min-w-0 space-y-3 overflow-x-hidden pb-8">
       {/* Compact Workstation Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -1093,7 +1096,10 @@ export function WarehouseCsWorkstation({
                     <button
                       key={chip.key}
                       type="button"
-                      onClick={() => setSelectedKey(chip.key)}
+                      onClick={() => {
+                        setSelectedKey(chip.key)
+                        setMobileDetailOpen(true)
+                      }}
                       className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold transition ${
                         selectedItem?.key === chip.key
                           ? 'border-sky-600 bg-sky-600 text-white'
@@ -1166,7 +1172,10 @@ export function WarehouseCsWorkstation({
                     key={item.key}
                     type="button"
                     data-testid={`cs-queue-card-${item.key}`}
-                    onClick={() => setSelectedKey(item.key)}
+                    onClick={() => {
+                      setSelectedKey(item.key)
+                      setMobileDetailOpen(true)
+                    }}
                     className={`block w-full border-l-4 px-3 py-2.5 text-left transition ${
                       isSelected
                         ? 'border-l-sky-600 bg-sky-50/80'
@@ -1262,12 +1271,31 @@ export function WarehouseCsWorkstation({
           </div>
         </aside>
 
-        {/* RIGHT PANE: Wide Physical Inspection Detail Workspace */}
+        {/* RIGHT PANE: Wide Physical Inspection Detail Workspace (Fullscreen Sheet on < lg) */}
         <main
           aria-label="물류 검수 상세 워크스페이스"
           data-testid="cs-detail-workspace"
-          className="flex flex-col gap-3 lg:col-span-8"
+          className={`flex-col gap-3 lg:col-span-8 lg:flex ${
+            mobileDetailOpen && selectedItem
+              ? 'fixed inset-0 z-50 flex overflow-y-auto bg-slate-50 p-3 pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:static lg:z-auto lg:bg-transparent lg:p-0'
+              : 'hidden'
+          }`}
         >
+          {selectedItem && (
+            <div className="sticky top-0 z-20 -mx-3 -mt-3 flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 py-2 backdrop-blur lg:hidden">
+              <button
+                type="button"
+                onClick={() => setMobileDetailOpen(false)}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-800 active:bg-slate-200"
+              >
+                ← 목록으로
+              </button>
+              <span className="min-w-0 truncate text-xs font-bold text-slate-700">
+                {selectedItem.marketplaceName} · {selectedItem.claimType === 'exchange' ? '교환' : '반품'}
+              </span>
+              <span className="w-12" />
+            </div>
+          )}
           {!selectedItem || !selectedFault || !selectedPipeline ? (
             <div className="flex min-h-[420px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
               <Barcode className="mb-3 h-10 w-10 text-slate-300" />

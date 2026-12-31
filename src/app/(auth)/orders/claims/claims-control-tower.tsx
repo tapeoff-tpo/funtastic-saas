@@ -477,7 +477,7 @@ export function ClaimsControlTower({
     : null
 
   return (
-    <div className="space-y-4 pb-10">
+    <div className="min-w-0 space-y-4 overflow-x-hidden pb-10">
       {/* 1. Top Traffic-Light Alert Banner Center (4 Urgent Categories — One-Click Filter Jump!) */}
       <section
         aria-label="긴급 확인 필요 클레임 알람 배너 센터"
@@ -1253,13 +1253,28 @@ export function ClaimsControlTower({
           )}
         </div>
 
-        {/* Right Split / Slide-Over Detail Workspace */}
+        {/* Right Split / Slide-Over Detail Workspace (Fullscreen Sheet on < lg) */}
         {selectedClaim && selectedStages && selectedFault && (
           <aside
             aria-label="클레임 상세 워크스페이스"
             data-testid="claim-detail-drawer"
-            className="space-y-3 rounded-xl border-2 border-indigo-200 bg-white p-4 shadow-md xl:col-span-5 xl:sticky xl:top-3 xl:max-h-[calc(100vh-2rem)] xl:overflow-y-auto"
+            className="fixed inset-0 z-50 flex flex-col space-y-3 overflow-y-auto bg-white p-3.5 pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:static lg:z-auto lg:rounded-xl lg:border-2 lg:border-indigo-200 lg:p-4 lg:pb-4 lg:shadow-md xl:col-span-5 xl:sticky xl:top-3 xl:max-h-[calc(100vh-2rem)]"
           >
+            {/* Mobile Sheet Back Bar (< lg) */}
+            <div className="sticky top-0 z-20 -mx-3.5 -mt-3.5 mb-1 flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 py-2 backdrop-blur lg:hidden">
+              <button
+                type="button"
+                onClick={() => setSelectedId(null)}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-800 active:bg-slate-200"
+              >
+                ← 목록으로
+              </button>
+              <span className="min-w-0 truncate text-xs font-bold text-slate-700">
+                {selectedClaim.marketplaceName} · {CLAIM_TYPE_LABELS[selectedClaim.claimType]}
+              </span>
+              <span className="w-12" />
+            </div>
+
             {/* Header */}
             <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
               <div className="space-y-1">

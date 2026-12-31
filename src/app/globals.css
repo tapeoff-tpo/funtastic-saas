@@ -127,3 +127,13 @@
     @apply font-sans;
   }
 }
+
+/* Prevent iOS Safari forced auto-zoom on form controls on mobile/tablet (< 1024px)
+   while preserving dense desktop (1024px+) typography untouched. */
+@media (max-width: 1023px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  select,
+  textarea {
+    font-size: max(16px, 1rem);
+  }
+}

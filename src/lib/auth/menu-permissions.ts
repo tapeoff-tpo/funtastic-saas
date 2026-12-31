@@ -123,7 +123,7 @@ export function canAccessPage(access: MenuAccess, href: string): boolean {
   if (matches(path, '/analytics/sales-report')) {
     return canUseMenu(access, '/analytics/sales-report') || canUseMenu(access, '/analytics')
   }
-  if (matches(path, '/shipping/office-recall')) {
+  if (matches(path, '/shipping/office-recall') || matches(path, '/cs/office-recall')) {
     return canUseMenu(access, '/shipping/office-recall') || canUseMenu(access, '/shipping/scan')
   }
   if (path === PRODUCT_OPERATIONS_PATH) return PRODUCT_OPERATIONS_TABS.some((tab) => tab.menus.some((menu) => canUseMenu(access, menu)))

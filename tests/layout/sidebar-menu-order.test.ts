@@ -95,5 +95,15 @@ describe('sidebar menu order', () => {
       '주문 수집',
       '미발송 관리',
     ])
+    expect(orderRelated?.groups?.find((group) => group.title === 'CS')?.items.map((item) => [item.label, item.href])).toEqual([
+      ['문의', '/cs/inquiries'],
+      ['클레임 관리', '/orders/claims'],
+      ['회수송장 스캔·폐기', '/shipping/office-recall'],
+    ])
+    expect(orderRelated?.groups?.find((group) => group.title === '출고작업')?.items.map((item) => [item.label, item.href])).toEqual([
+      ['바코드 스캔/출고', '/shipping/scan'],
+      ['반품/상품 검수', '/cs'],
+      ['송장 업로드 현황', '/shipping/invoice'],
+    ])
   })
 })

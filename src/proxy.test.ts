@@ -316,6 +316,14 @@ describe('request menu authorization', () => {
     const readOnlyWriteRes = await proxy(request(path, 'PATCH'))
     expect(readOnlyWriteRes.status).toBe(403)
   })
+  it('allows unauthenticated access to PWA manifest and icon assets without login redirect', async () => {
+    for (const assetPath of ['/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png']) {
+      const response = await proxy(new NextRequest(`https://app.example${assetPath}`))
+      expect(response.headers.get('x-middleware-next')).toBe('1')
+      expect(response.headers.get('location')).toBeNull()
+    }
+    expect(mocks.user).not.toHaveBeenCalled()
+  })
   it('clears any residual proxy snapshot cookie when visiting /login', async () => {
     const req = new NextRequest('https://app.example/login', {
       headers: { cookie: 'funtastic_session=revoked; funtastic_proxy_session=stale.sig' },

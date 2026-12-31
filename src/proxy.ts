@@ -32,12 +32,14 @@ export async function proxy(request: NextRequest) {
     request,
   })
 
-  // Public & static metadata endpoints do not need an auth lookup.
+  // Public & static metadata / PWA icon endpoints do not need an auth lookup.
   const isPublicMetadataAsset =
     pathname === '/manifest.webmanifest'
     || pathname === '/favicon.ico'
     || pathname === '/robots.txt'
     || pathname === '/sitemap.xml'
+    || pathname === '/apple-touch-icon.png'
+    || /^\/icon-[0-9a-zA-Z_-]+\.png$/.test(pathname)
   const isSmsBridgeDeviceEndpoint =
     pathname === '/api/sms-bridge/pair'
     || pathname === '/api/sms-bridge/messages'
@@ -165,5 +167,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon\\.ico|manifest\\.webmanifest|robots\\.txt|sitemap\\.xml|api/auth).*)'],
+  matcher: ['/((?!_next/static|_next/image|favicon\\.ico|manifest\\.webmanifest|apple-touch-icon\\.png|icon-[^/]+\\.png|robots\\.txt|sitemap\\.xml|api/auth).*)'],
 }

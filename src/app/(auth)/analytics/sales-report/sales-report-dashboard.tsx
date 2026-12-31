@@ -826,7 +826,7 @@ export function SalesReportDashboard({
   }
 
   return (
-    <div className="space-y-6 pb-10">
+    <div className="min-w-0 space-y-6 overflow-x-hidden pb-10">
       {/* 1. Page Title + Compact 1-Line Subtitle (Outside & Above Control Box) */}
       <div className="space-y-1">
         <div className="flex flex-wrap items-center gap-2">
@@ -1041,8 +1041,8 @@ export function SalesReportDashboard({
         </section>
       )}
 
-      {/* 2. Executive Summary KPI Band (4 Balanced Cards — 100% entity & period reactive) */}
-      <section className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4" aria-label="핵심 경영 KPI">
+      {/* 2. Executive Summary KPI Band (4 Balanced Cards — 2-up mobile, 4-up desktop) */}
+      <section className="grid grid-cols-2 gap-2.5 sm:gap-3.5 lg:grid-cols-4" aria-label="핵심 경영 KPI">
         {/* Card 1: Confirmed / Final Sales */}
         <div className="rounded-xl border bg-card p-4 shadow-xs">
           <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">

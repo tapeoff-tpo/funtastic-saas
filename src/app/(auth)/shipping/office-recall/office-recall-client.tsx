@@ -365,7 +365,7 @@ export function OfficeRecallClient() {
   const problemAlertCount = summary?.problemAlertCount ?? 0
 
   return (
-    <div className="space-y-4 pb-10">
+    <div className="min-w-0 space-y-4 overflow-x-hidden pb-10">
       {/* Top Header + Quick Navigation */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -572,7 +572,7 @@ export function OfficeRecallClient() {
                     setForcedMode(opt.value)
                     focusScanner()
                   }}
-                  className={`rounded-full px-3 py-1 text-xs font-extrabold transition ${
+                  className={`min-h-[36px] rounded-full px-3 py-1.5 text-xs font-extrabold transition ${
                     forcedMode === opt.value
                       ? opt.activeClass
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'

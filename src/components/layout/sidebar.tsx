@@ -92,9 +92,9 @@ const orderRelatedGroups: NavGroup[] = [
     id: 'cs',
     title: 'CS',
     items: [
-      { href: '/cs', label: '상품검수/CS', icon: Headphones },
-      { href: '/orders/claims', label: '클레임 관리', icon: ClipboardList },
       { href: '/cs/inquiries', label: '문의', icon: MessageSquareText },
+      { href: '/orders/claims', label: '클레임 관리', icon: ClipboardList },
+      { href: '/shipping/office-recall', label: '회수송장 스캔·폐기', icon: RotateCcw },
     ],
   },
   {
@@ -102,7 +102,7 @@ const orderRelatedGroups: NavGroup[] = [
     title: '출고작업',
     items: [
       { href: '/shipping/scan', label: '바코드 스캔/출고', icon: Truck },
-      { href: '/shipping/office-recall', label: '회수송장 스캔·폐기', icon: RotateCcw },
+      { href: '/cs', label: '반품/상품 검수', icon: Headphones },
       { href: '/shipping/invoice', label: '송장 업로드 현황', icon: Upload },
     ],
   },

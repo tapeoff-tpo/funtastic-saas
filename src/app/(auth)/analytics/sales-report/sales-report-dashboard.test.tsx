@@ -516,9 +516,9 @@ describe('SalesReportDashboard UI', () => {
     expect(screen.queryByText(/무배잠식/)).not.toBeInTheDocument()
     expect(screen.queryByText(/센터물류/)).not.toBeInTheDocument()
 
-    // Balanced 4-card KPI grid
+    // Balanced 4-card KPI grid (2-up mobile, 4-up desktop)
     const kpiSection = screen.getByLabelText('핵심 경영 KPI')
-    expect(kpiSection.className).toContain('xl:grid-cols-4')
+    expect(kpiSection.className).toContain('lg:grid-cols-4')
     expect(kpiSection.children).toHaveLength(4)
 
     expect(screen.getAllByText('1.97억').length).toBeGreaterThanOrEqual(1)

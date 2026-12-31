@@ -48,8 +48,9 @@ const ROUTE_LABELS: Record<string, string> = {
   '/purchasing/raw-data': '발주 로우데이터',
   '/purchasing/overdue': '구매/입고지연',
   '/purchasing/quotes': '견적서',
-  '/cs': 'CS 작업',
+  '/cs': '반품/상품 검수',
   '/cs/inquiries': '문의',
+  '/cs/office-recall': '회수송장 스캔·폐기',
   '/shipping': '출고 작업',
   '/shipping/held': '미발송 관리',
   '/shipping/scan': '바코드 스캔',
@@ -113,24 +114,70 @@ export function NavStateProvider({ children }: { children: React.ReactNode }) {
   const access = useMenuAccess()
   const pathname = usePathname()
   const searchParams = useSearchParams()
+  const search = searchParams?.toString() ?? ''
+  const fullHref = pathname ? (search ? `${pathname}?${search}` : pathname) : ''
   const [tabs, setTabs] = useState<OpenTab[]>([])
   const [favorites, setFavorites] = useState<string[]>([])
   const [hydrated, setHydrated] = useState(false)
+  const [lastTrackedFullHref, setLastTrackedFullHref] = useState<string>(fullHref)
+
+  const upsertTab = (prev: OpenTab[], currentPath: string, currentFullHref: string): OpenTab[] => {
+    if (!currentPath || currentPath === '/dashboard') return prev
+    const idx = prev.findIndex((tab) => stripQuery(tab.href) === currentPath)
+    const label = getRouteLabel(currentPath)
+    if (idx >= 0) {
+      if (prev[idx].href === currentFullHref && prev[idx].label === label) return prev
+      const updated = prev.slice()
+      updated[idx] = { ...prev[idx], href: currentFullHref, label }
+      return updated
+    }
+    const next: OpenTab = { href: currentFullHref, label }
+    const updated = [...prev, next]
+    return updated.length > MAX_TABS ? updated.slice(-MAX_TABS) : updated
+  }
+
+  if (hydrated && lastTrackedFullHref !== fullHref) {
+    setLastTrackedFullHref(fullHref)
+    if (pathname && pathname !== '/dashboard') {
+      setTabs((prev) => upsertTab(prev, pathname, fullHref))
+    }
+  }
 
   useEffect(() => {
-    try {
-      const t = localStorage.getItem(TABS_KEY)
-      if (t) {
-        const saved: unknown = JSON.parse(t)
-        if (Array.isArray(saved)) setTabs(saved.filter((tab): tab is OpenTab =>
-          tab && typeof tab.href === 'string').map((tab) => ({ ...tab, label: getRouteLabel(stripQuery(tab.href)) })))
+    let active = true
+    queueMicrotask(() => {
+      if (!active) return
+      let loadedTabs: OpenTab[] = []
+      let loadedFavs: string[] = []
+      try {
+        const t = localStorage.getItem(TABS_KEY)
+        if (t) {
+          const saved: unknown = JSON.parse(t)
+          if (Array.isArray(saved)) {
+            loadedTabs = saved
+              .filter((tab): tab is OpenTab => Boolean(tab && typeof tab.href === 'string'))
+              .map((tab) => ({ ...tab, label: getRouteLabel(stripQuery(tab.href)) }))
+          }
+        }
+        const f = localStorage.getItem(FAVS_KEY)
+        if (f) {
+          const parsedFavs: unknown = JSON.parse(f)
+          if (Array.isArray(parsedFavs)) {
+            loadedFavs = parsedFavs.filter((item): item is string => typeof item === 'string')
+          }
+        }
+      } catch {
+        // ignore
       }
-      const f = localStorage.getItem(FAVS_KEY)
-      if (f) setFavorites(JSON.parse(f))
-    } catch {
-      // ignore
+      setTabs(pathname ? upsertTab(loadedTabs, pathname, fullHref) : loadedTabs)
+      setFavorites(loadedFavs)
+      setLastTrackedFullHref(fullHref)
+      setHydrated(true)
+    })
+    return () => {
+      active = false
     }
-    setHydrated(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
@@ -150,26 +197,6 @@ export function NavStateProvider({ children }: { children: React.ReactNode }) {
       // ignore
     }
   }, [favorites, hydrated])
-
-  useEffect(() => {
-    if (!hydrated) return
-    if (!pathname || pathname === '/dashboard') return
-    const search = searchParams?.toString() ?? ''
-    const fullHref = search ? `${pathname}?${search}` : pathname
-    setTabs((prev) => {
-      const idx = prev.findIndex((tab) => stripQuery(tab.href) === pathname)
-      const label = getRouteLabel(pathname)
-      if (idx >= 0) {
-        if (prev[idx].href === fullHref && prev[idx].label === label) return prev
-        const updated = prev.slice()
-        updated[idx] = { ...prev[idx], href: fullHref, label }
-        return updated
-      }
-      const next: OpenTab = { href: fullHref, label }
-      const updated = [...prev, next]
-      return updated.length > MAX_TABS ? updated.slice(-MAX_TABS) : updated
-    })
-  }, [pathname, searchParams, hydrated])
 
   const closeTab = useCallback((href: string) => {
     const path = stripQuery(href)

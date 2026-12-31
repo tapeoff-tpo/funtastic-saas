@@ -69,7 +69,7 @@ it('places order-related always expanded at the top without duplicate grey heade
 
 it('puts operational links in 운영 and renders settings as a compact bottom-left gear icon', async () => {
   loadOrder.mockResolvedValueOnce({
-    version: 6,
+    version: 7,
     sections: ['inventory-flow', 'operations'],
     items: {
       'inventory-flow': ['/outbound-reflection'],
@@ -129,7 +129,7 @@ it('reorders items inside a nested menu group without moving them to another gro
   expect(screen.queryByRole('button', { name: '주문관련' })).not.toBeInTheDocument()
   const grip = await screen.findByRole('button', { name: '주문 수집 순서 변경' })
   const first = screen.getByRole('link', { name: '전체 주문' })
-  const otherGroup = screen.getByRole('link', { name: '상품검수/CS' })
+  const otherGroup = screen.getByRole('link', { name: '반품/상품 검수' })
   const dataTransfer = { setData: vi.fn(), effectAllowed: 'none', dropEffect: 'none' }
   fireEvent.dragStart(grip, { dataTransfer })
   fireEvent.drop(otherGroup, { dataTransfer })
@@ -137,7 +137,7 @@ it('reorders items inside a nested menu group without moving them to another gro
   fireEvent.drop(first, { dataTransfer })
 
   expect(screen.getByRole('link', { name: '주문 수집' }).compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(saveOrder.mock.calls[0][0].items['order-related'].slice(0, 4)).toEqual(['/orders/collect', '/orders', '/shipping/held', '/cs'])
+  expect(saveOrder.mock.calls[0][0].items['order-related'].slice(0, 4)).toEqual(['/orders/collect', '/orders', '/shipping/held', '/cs/inquiries'])
   await waitFor(() => expect(grip).toHaveAttribute('aria-disabled', 'false'))
 })
 
@@ -170,7 +170,7 @@ it('moves China stock into purchasing by dropping it on the category title and r
 it('uses SSR initialMenuOrder without calling /api/settings/menu-order on mount and still reacts to client menu-order updates', async () => {
   loadOrder.mockClear()
   const ssrOrder: SidebarMenuOrder = {
-    version: 6,
+    version: 7,
     sections: ['purchasing', 'product-preparation'],
     items: {
       purchasing: ['/purchasing/orders', '/purchasing/purchases'],

@@ -789,7 +789,7 @@ export default function ScanPage() {
 
   return (
     <div
-      className={`flex min-h-[calc(100vh-8rem)] flex-col rounded-xl transition-colors duration-300 ${containerThemeClass}`}
+      className={`flex min-h-[calc(100vh-8rem)] min-w-0 flex-col overflow-x-hidden rounded-xl transition-colors duration-300 ${containerThemeClass}`}
       onPointerDown={handleFirstGesture}
       onClick={() => {
         handleFirstGesture()

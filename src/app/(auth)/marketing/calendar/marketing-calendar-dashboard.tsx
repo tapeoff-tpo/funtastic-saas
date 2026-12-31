@@ -125,6 +125,7 @@ export function MarketingCalendarDashboard({
   const [statusFilter, setStatusFilter] = useState<string>('all')
   const [searchQuery, setSearchQuery] = useState<string>('')
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null)
+  const [selectedMobileDayYmd, setSelectedMobileDayYmd] = useState<string>(todayYmd)
   const [formModalOpen, setFormModalOpen] = useState<boolean>(false)
   const [formState, setFormState] = useState<EventFormState>(() => createBlankForm(todayYmd))
   const [submitting, setSubmitting] = useState<boolean>(false)
@@ -173,6 +174,14 @@ export function MarketingCalendarDashboard({
         overlapsDateRange(ev.startDate, ev.endDate, activeMonthBounds.start, activeMonthBounds.end),
       ).length,
     [filteredEvents, activeMonthBounds],
+  )
+
+  const selectedMobileDayEvents = useMemo(
+    () =>
+      filteredEvents.filter((ev) =>
+        overlapsDateRange(ev.startDate, ev.endDate, selectedMobileDayYmd, selectedMobileDayYmd),
+      ),
+    [filteredEvents, selectedMobileDayYmd],
   )
 
   const selectedEvent = useMemo(
@@ -694,12 +703,20 @@ export function MarketingCalendarDashboard({
                 <div className="grid grid-cols-7 divide-x divide-slate-100">
                   {week.days.map((day) => {
                     const isToday = day.ymd === todayYmd
+                    const isMobileSelected = day.ymd === selectedMobileDayYmd
                     return (
                       <div
                         key={day.ymd}
-                        className={`min-h-[112px] p-1.5 ${
+                        onClick={() => setSelectedMobileDayYmd(day.ymd)}
+                        className={`min-h-[84px] cursor-pointer p-1 sm:min-h-[112px] sm:p-1.5 ${
                           day.inCurrentMonth ? 'bg-white' : 'bg-slate-50/70'
-                        } ${isToday ? 'ring-1 ring-inset ring-indigo-400 bg-indigo-50/30' : ''}`}
+                        } ${
+                          isToday
+                            ? 'bg-indigo-50/30 ring-1 ring-inset ring-indigo-400'
+                            : isMobileSelected
+                              ? 'bg-sky-50/50 ring-1 ring-inset ring-sky-400 lg:bg-white lg:ring-0'
+                              : ''
+                        }`}
                       >
                         <div className="flex items-center justify-between">
                           <span
@@ -781,6 +798,64 @@ export function MarketingCalendarDashboard({
                 )}
               </div>
             ))}
+          </div>
+
+          {/* Mobile Selected-Day Agenda Card List (< lg) */}
+          <div
+            data-testid="mobile-calendar-day-agenda"
+            className="border-t border-slate-200 bg-slate-50/70 p-3 lg:hidden"
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="text-xs font-bold text-slate-800">
+                {selectedMobileDayYmd} 일정 ({selectedMobileDayEvents.length}건)
+              </div>
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => openCreateModal(selectedMobileDayYmd)}
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-indigo-200 bg-white px-2.5 text-xs font-semibold text-indigo-700"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  일정 추가
+                </button>
+              )}
+            </div>
+            {selectedMobileDayEvents.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-slate-200 bg-white px-3 py-4 text-center text-xs text-slate-500">
+                선택한 날짜에 등록된 마케팅 일정이 없습니다.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {selectedMobileDayEvents.map((ev) => {
+                  const ch = getChannelStyle(ev.channelCode, ev.channel)
+                  const st = getStatusStyle(ev.status)
+                  return (
+                    <button
+                      key={ev.id}
+                      type="button"
+                      onClick={() => setSelectedEventId(ev.id)}
+                      className="flex w-full items-start justify-between gap-2 rounded-lg border border-slate-200 bg-white p-3 text-left shadow-2xs active:bg-slate-50"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-bold ${ch.badgeClass}`}>
+                            {ev.channel}
+                          </span>
+                          <span className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${st.badgeClass}`}>
+                            {st.symbol} {st.label}
+                          </span>
+                        </div>
+                        <div className="truncate text-xs font-bold text-slate-900">{ev.title}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {ev.startDate} ~ {ev.endDate}
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-xs font-semibold text-indigo-600">상세 ›</span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
         </section>
       ) : (

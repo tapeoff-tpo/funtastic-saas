@@ -34,6 +34,7 @@ import {
   Sparkles,
   WalletCards,
   GripVertical,
+  ShieldCheck,
   type LucideIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -164,6 +165,7 @@ export const navSections: NavSection[] = [
       { href: '/purchasing/saas-china-inventory', label: '중국재고(SaaS)', icon: Boxes },
       { href: '/purchasing/china-shipments', label: '중국출고', icon: Truck },
       { href: '/purchasing/import-documents', label: '무역서류', icon: FileSpreadsheet },
+      { href: '/purchasing/quarantine', label: '검역·인증 관리', icon: ShieldCheck },
       { href: '/purchasing/shipment-costs', label: '원가계산', icon: FileSpreadsheet },
       { href: '/purchasing/shipment-cost-analysis', label: '원가분석', icon: FileSpreadsheet },
     ],

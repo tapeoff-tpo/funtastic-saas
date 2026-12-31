@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PGlite } from '@electric-sql/pglite'
 import { drizzle } from 'drizzle-orm/pglite'
@@ -232,107 +234,6 @@ beforeAll(async () => {
       scanned_at timestamptz NOT NULL DEFAULT now()
     );
 
-    CREATE TABLE cancelled_waybill_recalls (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id uuid NOT NULL,
-      normalized_tracking_number varchar(100) NOT NULL,
-      tracking_number varchar(100) NOT NULL,
-      recall_status varchar(40) NOT NULL DEFAULT 'pending',
-      recall_category varchar(40) NOT NULL DEFAULT 'cancel',
-      cancel_approval_ready boolean NOT NULL DEFAULT false,
-      discarded_waybill_kind varchar(40),
-      block_reason_code varchar(40),
-      source_type varchar(40) NOT NULL DEFAULT 'saas_order',
-      external_marketplace_id varchar(50),
-      external_marketplace_order_id varchar(200),
-      external_order_id uuid REFERENCES orders(id) ON DELETE SET NULL,
-      external_sku varchar(100),
-      external_product_name text,
-      external_option_name text,
-      external_quantity integer,
-      external_recipient_name varchar(200),
-      external_shipping_address text,
-      external_cancel_status varchar(60),
-      external_reason text,
-      registered_by varchar(120),
-      registered_at timestamptz,
-      logistics_blocked_at timestamptz,
-      logistics_blocked_count integer NOT NULL DEFAULT 0,
-      logistics_blocked_by uuid,
-      recalled_at timestamptz,
-      recalled_by uuid,
-      recalled_by_label varchar(120),
-      snapshot jsonb NOT NULL DEFAULT '{}'::jsonb,
-      created_at timestamptz NOT NULL DEFAULT now(),
-      updated_at timestamptz NOT NULL DEFAULT now()
-    );
-    CREATE UNIQUE INDEX cancelled_waybill_recalls_user_tracking_uniq
-      ON cancelled_waybill_recalls (user_id, normalized_tracking_number);
-
-    CREATE TABLE inbound_schedules (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id uuid NOT NULL,
-      schedule_key varchar(150) NOT NULL,
-      title text NOT NULL,
-      expected_date date NOT NULL,
-      source varchar(40) NOT NULL DEFAULT 'daouoffice',
-      status varchar(30) NOT NULL DEFAULT 'scheduled',
-      notes text,
-      registered_by varchar(120),
-      raw_data jsonb NOT NULL DEFAULT '{}'::jsonb,
-      created_at timestamptz NOT NULL DEFAULT now(),
-      updated_at timestamptz NOT NULL DEFAULT now()
-    );
-    CREATE UNIQUE INDEX inbound_schedules_user_key_uniq ON inbound_schedules (user_id, schedule_key);
-
-    CREATE TABLE inbound_schedule_items (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      schedule_id uuid NOT NULL REFERENCES inbound_schedules(id) ON DELETE CASCADE,
-      user_id uuid NOT NULL,
-      product_id uuid REFERENCES products(id) ON DELETE SET NULL,
-      sku varchar(100),
-      product_code varchar(100),
-      barcode varchar(120),
-      product_name text NOT NULL,
-      normalized_product_name text NOT NULL DEFAULT '',
-      option_name text,
-      expected_qty integer NOT NULL,
-      box_count integer,
-      memo text,
-      raw_data jsonb NOT NULL DEFAULT '{}'::jsonb,
-      created_at timestamptz NOT NULL DEFAULT now(),
-      updated_at timestamptz NOT NULL DEFAULT now()
-    );
-
-    CREATE TABLE unshipped_reprint_queue (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id uuid NOT NULL,
-      status varchar(40) NOT NULL DEFAULT 'awaiting_inbound_reprint',
-      origin_type varchar(40) NOT NULL DEFAULT 'soldout_unshipped',
-      order_id uuid REFERENCES orders(id) ON DELETE SET NULL,
-      marketplace_id varchar(50) NOT NULL,
-      marketplace_order_id varchar(200) NOT NULL,
-      discarded_tracking_number varchar(100) NOT NULL,
-      normalized_discarded_tracking_number varchar(100) NOT NULL,
-      new_tracking_number varchar(100),
-      ordered_at timestamptz,
-      recalled_at timestamptz NOT NULL DEFAULT now(),
-      recalled_by uuid,
-      recalled_by_label varchar(120),
-      ready_at timestamptz,
-      reprinted_at timestamptz,
-      cancelled_excluded_at timestamptz,
-      recipient_name varchar(200),
-      shipping_address text,
-      items jsonb NOT NULL DEFAULT '[]'::jsonb,
-      memo text,
-      raw_data jsonb NOT NULL DEFAULT '{}'::jsonb,
-      created_at timestamptz NOT NULL DEFAULT now(),
-      updated_at timestamptz NOT NULL DEFAULT now()
-    );
-    CREATE UNIQUE INDEX unshipped_reprint_queue_user_waybill_order_uniq
-      ON unshipped_reprint_queue (user_id, normalized_discarded_tracking_number, marketplace_id, marketplace_order_id);
-
     CREATE TABLE purchasing_inbound_posts (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
       user_id uuid NOT NULL,
@@ -353,6 +254,18 @@ beforeAll(async () => {
     INSERT INTO user_profiles (id, email, role, display_name)
     VALUES ('${STAFF_USER_ID}', 'office@funtastic.kr', 'admin', '사무실담당자');
   `)
+
+  // Execute the EXACT sequential production migrations (0075 -> 0076 -> 0077 -> 0078)
+  // so every real PostgreSQL CHECK constraint, UNIQUE index, and column matches Aiven 1:1!
+  const migrationsDir = path.join(process.cwd(), 'src/lib/db/migrations')
+  for (const filename of [
+    '0075_cancelled_waybill_recalls.sql',
+    '0076_external_blocked_waybills.sql',
+    '0077_unshipped_reprint_and_inbound_schedules.sql',
+    '0078_expand_waybill_recall_checks.sql',
+  ]) {
+    await pg.exec(fs.readFileSync(path.join(migrationsDir, filename), 'utf8'))
+  }
 })
 
 beforeEach(async () => {
@@ -830,5 +743,89 @@ describe('Unified office recall (cancel + soldout unshipped) & zero-stock FIFO i
         )
       ).status,
     ).toBe(401)
+  })
+
+  it('handles exact production reproduction payload (onchannel MO_1018959097 / 602292002591) with 0075->0076->0077->0078 real constraints for both linked and unlinked orders, alreadyRecalled false & true', async () => {
+    const prodPayloadFalse = {
+      items: [
+        {
+          trackingNumber: '602292002591',
+          marketplace: 'onchannel',
+          marketplaceOrderId: 'MO_1018959097',
+          sku: '112289-0001',
+          productName: '포인트키 테두리 사인펜 12색 세트',
+          optionName: '12색 세트',
+          quantity: 1,
+          memo: '사방넷 미발송장 보유중 (1/22 입고대기)',
+          alreadyRecalled: false,
+        },
+      ],
+    }
+
+    // 1. Without matching SaaS order (unlinked) + alreadyRecalled: false -> HTTP 200 (zero 500!)
+    const res1 = await unshippedPost(
+      new NextRequest('http://localhost/api/bot/shipping/unshipped-waybills', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${BOT_TOKEN}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(prodPayloadFalse),
+      }),
+    )
+    expect(res1.status).toBe(200)
+    const body1 = await res1.json()
+    expect(body1.ok).toBe(true)
+    expect(body1.summary).toMatchObject({ inserted: 1, errors: 0 })
+
+    // 2. With matching SaaS order (onchannel MO_1018959097) + alreadyRecalled: true -> HTTP 200!
+    await seedOrder({
+      id: '00000000-0000-4000-8000-000000000888',
+      internalNo: '88888888',
+      marketplaceId: 'onchannel',
+      marketplaceOrderId: 'MO_1018959097',
+      status: 'preparing',
+      sku: '112289-0001',
+      productName: '포인트키 테두리 사인펜 12색 세트',
+      quantity: 1,
+      trackingNumber: '602292002591',
+    })
+
+    const res2 = await unshippedPost(
+      new NextRequest('http://localhost/api/bot/shipping/unshipped-waybills', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${BOT_TOKEN}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          items: [
+            {
+              ...prodPayloadFalse.items[0],
+              alreadyRecalled: true,
+            },
+          ],
+        }),
+      }),
+    )
+    expect(res2.status).toBe(200)
+    const body2 = await res2.json()
+    expect(body2.ok).toBe(true)
+    expect(body2.summary).toMatchObject({ updated: 1, linkedOrders: 1, enqueuedForReprint: 1, errors: 0 })
+
+    // 3. Logistics scan of the discarded waybill MUST return 409 DISCARDED_WAYBILL_BLOCKED + "오류입니다"
+    const logRes = await scanPost(
+      new NextRequest('http://localhost/api/shipping/scan', {
+        method: 'POST',
+        body: JSON.stringify({ trackingNumber: '602292002591' }),
+      }),
+    )
+    expect(logRes.status).toBe(409)
+    const logBody = await logRes.json()
+    expect(logBody).toMatchObject({
+      blocked: true,
+      errorCode: 'DISCARDED_WAYBILL_BLOCKED',
+      ttsText: '오류입니다',
+    })
   })
 })

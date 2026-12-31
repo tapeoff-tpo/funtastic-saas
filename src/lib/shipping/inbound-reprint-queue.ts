@@ -1665,6 +1665,12 @@ export async function upsertUnshippedWaybills(params: {
       remainingNormalOrders: [],
     }
 
+    const resolvedRecipientName = recipientName ?? linkedOrder?.recipientName ?? null
+    const resolvedShippingAddress =
+      shippingAddress
+      ?? (linkedOrder ? formatShippingAddress(linkedOrder.shippingAddress) || null : null)
+    const resolvedRegisteredBy = params.registeredBy || 'bot'
+
     await db
       .insert(cancelledWaybillRecalls)
       .values({
@@ -1681,20 +1687,19 @@ export async function upsertUnshippedWaybills(params: {
         externalMarketplaceId: marketplaceId,
         externalMarketplaceOrderId: marketplaceOrderId,
         externalOrderId: linkedOrder?.id ?? null,
-        externalSku: sku,
+        externalSku: sku ?? null,
         externalProductName: productName,
-        externalOptionName: optionName,
-        externalQuantity: quantity,
-        externalRecipientName: recipientName ?? linkedOrder?.recipientName ?? null,
-        externalShippingAddress:
-          shippingAddress ?? (linkedOrder ? formatShippingAddress(linkedOrder.shippingAddress) : null),
+        externalOptionName: optionName ?? null,
+        externalQuantity: quantity > 0 ? quantity : 1,
+        externalRecipientName: resolvedRecipientName,
+        externalShippingAddress: resolvedShippingAddress,
         externalCancelStatus: 'soldout_unshipped',
-        externalReason: memo,
-        registeredBy: params.registeredBy,
+        externalReason: memo ?? null,
+        registeredBy: resolvedRegisteredBy,
         registeredAt: now,
         recalledAt: alreadyRecalled ? now : null,
         recalledBy: alreadyRecalled ? (params.actorUserId ?? null) : null,
-        recalledByLabel: alreadyRecalled ? params.registeredBy : null,
+        recalledByLabel: alreadyRecalled ? resolvedRegisteredBy : null,
         snapshot,
         createdAt: now,
         updatedAt: now,
@@ -1719,16 +1724,20 @@ export async function upsertUnshippedWaybills(params: {
           externalOrderId: linkedOrder?.id ?? sql`${cancelledWaybillRecalls.externalOrderId}`,
           externalSku: sku ?? sql`${cancelledWaybillRecalls.externalSku}`,
           externalProductName: productName,
-          externalOptionName: optionName,
-          externalQuantity: quantity,
-          externalRecipientName: recipientName ?? linkedOrder?.recipientName ?? null,
-          externalShippingAddress:
-            shippingAddress ?? (linkedOrder ? formatShippingAddress(linkedOrder.shippingAddress) : null),
-          externalReason: memo,
-          registeredBy: params.registeredBy,
+          externalOptionName: optionName ?? null,
+          externalQuantity: quantity > 0 ? quantity : 1,
+          externalRecipientName: resolvedRecipientName,
+          externalShippingAddress: resolvedShippingAddress,
+          externalReason: memo ?? null,
+          registeredBy: resolvedRegisteredBy,
           registeredAt: now,
           recalledAt: alreadyRecalled ? now : sql`${cancelledWaybillRecalls.recalledAt}`,
-          recalledByLabel: alreadyRecalled ? params.registeredBy : sql`${cancelledWaybillRecalls.recalledByLabel}`,
+          recalledBy: alreadyRecalled
+            ? (params.actorUserId ?? null)
+            : sql`${cancelledWaybillRecalls.recalledBy}`,
+          recalledByLabel: alreadyRecalled
+            ? resolvedRegisteredBy
+            : sql`${cancelledWaybillRecalls.recalledByLabel}`,
           snapshot,
           updatedAt: now,
         },
@@ -1775,9 +1784,8 @@ export async function upsertUnshippedWaybills(params: {
             marketplaceOrderId,
             discardedTrackingNumber: trackingRaw,
             orderedAt: orderedAt ?? linkedOrder?.orderedAt ?? now,
-            recipientName: recipientName ?? linkedOrder?.recipientName ?? null,
-            shippingAddress:
-              shippingAddress ?? (linkedOrder ? formatShippingAddress(linkedOrder.shippingAddress) : null),
+            recipientName: resolvedRecipientName,
+            shippingAddress: resolvedShippingAddress,
             items: queueItems,
             memo,
           },

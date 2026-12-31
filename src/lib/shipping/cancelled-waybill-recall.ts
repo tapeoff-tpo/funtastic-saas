@@ -1623,8 +1623,10 @@ export async function confirmOfficeWaybillRecall(params: {
           existingRecall?.externalProductName ?? soldoutOrders[0]?.items[0]?.productName ?? null,
         externalOptionName:
           existingRecall?.externalOptionName ?? soldoutOrders[0]?.items[0]?.optionText ?? null,
-        externalQuantity:
-          existingRecall?.externalQuantity ?? soldoutOrders[0]?.items[0]?.quantity ?? null,
+        externalQuantity: (() => {
+          const candidate = existingRecall?.externalQuantity ?? soldoutOrders[0]?.items[0]?.quantity ?? null
+          return candidate && candidate > 0 ? candidate : null
+        })(),
         externalReason: params.memo?.trim() || soldoutReasons.join(' / ') || '품절 미발송 송장 회수·폐기',
         logisticsBlockedAt: existingRecall?.logisticsBlockedAt ?? null,
         logisticsBlockedCount: existingRecall?.logisticsBlockedCount ?? 0,

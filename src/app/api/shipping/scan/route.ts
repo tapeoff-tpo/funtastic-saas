@@ -23,8 +23,10 @@ import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getKstStartOfDay } from '@/lib/shipping/kst-date'
 import { normalizeTrackingNumber } from '@/lib/shipping/tracking-number'
 import {
+  buildExternalBlockedEvaluation,
   classifyCancelOrHoldStatus,
   evaluateWaybillGroup,
+  findRegisteredBlockedWaybill,
   findShipmentsForWaybill,
   loadOrderItemsAndClaimsForRows,
   recordLogisticsBlockedScan,
@@ -160,8 +162,52 @@ export async function POST(req: NextRequest) {
 
   const matchingShipments = await findShipmentsForWaybill(workspaceUserId, rawScanValue)
 
-  // 비정상: 시스템에 없는 운송장
+  // 최우선 가드 0: SaaS shipments/orders에 미등록된 사방넷·외부 선출력 취소송장(오너클랜 등) 직접 차단
   if (matchingShipments.length === 0) {
+    const externalBlocked = await findRegisteredBlockedWaybill(workspaceUserId, rawScanValue)
+    if (externalBlocked) {
+      const now = new Date()
+      const extEval = buildExternalBlockedEvaluation(externalBlocked)
+      await db.insert(scanLogs).values({
+        userId: workspaceUserId,
+        shipmentId: null,
+        orderId: externalBlocked.externalOrderId ?? null,
+        trackingNumber: extEval.normalizedTrackingNumber,
+        status: 'not_found',
+      })
+      const recallInfo = await recordLogisticsBlockedScan({
+        workspaceUserId,
+        actorUserId: user.id,
+        evaluation: extEval,
+        now,
+      })
+      return NextResponse.json(
+        {
+          status: 'blocked',
+          blocked: true,
+          errorCode: 'CANCELLED_ORDER_BLOCKED',
+          ttsText: extEval.ttsText ?? '오류입니다',
+          tts: extEval.ttsText ?? '오류입니다',
+          bannerTitle: extEval.bannerTitle,
+          actionInstruction: extEval.actionInstruction,
+          message: extEval.actionInstruction,
+          trackingNumber: extEval.trackingNumber,
+          normalizedTrackingNumber: extEval.normalizedTrackingNumber,
+          carrierId: extEval.carrierId,
+          carrierName: extEval.carrierName,
+          isPartialCancelCombined: false,
+          recallType: extEval.recallType,
+          recallTypeLabel: extEval.recallTypeLabel,
+          sourceType: externalBlocked.sourceType,
+          blockedOrders: extEval.blockedOrders,
+          remainingNormalOrders: [],
+          waybillRecallStatus: recallInfo.recallStatus,
+          logisticsBlockedAt: recallInfo.logisticsBlockedAt,
+        },
+        { status: 409 },
+      )
+    }
+
     await db.insert(scanLogs).values({
       userId: workspaceUserId,
       shipmentId: null,
@@ -186,7 +232,15 @@ export async function POST(req: NextRequest) {
     workspaceUserId,
     groupedShipments,
   )
-  const evaluation = evaluateWaybillGroup(groupedShipments, itemsByOrderId, candidateClaims)
+  let evaluation = evaluateWaybillGroup(groupedShipments, itemsByOrderId, candidateClaims)
+
+  // SaaS shipments/orders에 존재하지만 아직 취소 미반영된 송장이라도 외부 선출력 차단 등록 건이면 최우선 차단
+  if (!evaluation.blocked) {
+    const externalBlocked = await findRegisteredBlockedWaybill(workspaceUserId, matchedTrackingNumber)
+    if (externalBlocked && externalBlocked.recallStatus === 'pending') {
+      evaluation = buildExternalBlockedEvaluation(externalBlocked)
+    }
+  }
 
   if (evaluation.blocked && evaluation.errorCode) {
     const now = new Date()

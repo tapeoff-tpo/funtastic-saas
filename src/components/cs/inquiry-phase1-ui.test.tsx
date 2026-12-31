@@ -75,8 +75,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('InquiryMarketplaceSummary UI (4-bucket matrix)', () => {
-  it('renders 미답변 / 등록대기·처리중 / 등록완료 / 보류·실패 columns, clickable 0-count cells, active state, and reset link', () => {
+describe('InquiryMarketplaceSummary UI (active-only default + opt-in completed history)', () => {
+  it('hides completed columns/counts in active view and renders 미답변 / 등록대기·처리중 / 보류·실패 cells, active state, and reset link', () => {
     render(
       <InquiryMarketplaceSummary
         summary={SAMPLE_SUMMARY}
@@ -105,11 +105,15 @@ describe('InquiryMarketplaceSummary UI (4-bucket matrix)', () => {
       '/cs/inquiries?marketplace=coupang&replyStatus=failed_held&search=%EB%B0%B0%EC%86%A1&page=1',
     )
 
+    // Completed counts/chips/columns MUST be completely hidden in active view
+    expect(screen.queryByRole('link', { name: /등록완료/ })).toBeNull()
+    expect(screen.queryByRole('link', { name: /완료 포함/ })).toBeNull()
+
     const resetLink = screen.getByRole('link', { name: /전체 초기화/ })
     expect(resetLink.getAttribute('href')).toBe('/cs/inquiries')
   })
 
-  it('supports collapsing/expanding the mall grid, prioritizes actionable malls, folds completed-only malls, and preserves non-default pageSize', () => {
+  it('completely hides completed counts and completed-only malls by default, showing only active malls and explicit [완료 내역 보기] toggle with pageSize preserved', () => {
     const summaryWithCompletedOnly: SummaryData = {
       totals: {
         ...SAMPLE_SUMMARY.totals,
@@ -151,40 +155,27 @@ describe('InquiryMarketplaceSummary UI (4-bucket matrix)', () => {
       />,
     )
 
-    // Top summary bar highlights 진행·미답변 (active default) & includes 완료 포함(전체) toggle with pageSize preserved
+    // Top summary bar shows ONLY active total (6) & 3 active buckets — zero completed chips or totals
     const activeTotalLink = screen.getByRole('link', { name: '진행·미답변 합계 6건' })
     expect(activeTotalLink.getAttribute('aria-current')).toBe('true')
     expect(activeTotalLink.getAttribute('href')).toBe('/cs/inquiries?pageSize=50&page=1')
 
-    const includeCompletedLink = screen.getByRole('link', { name: '완료 포함 전체 15건' })
-    expect(includeCompletedLink.getAttribute('href')).toBe('/cs/inquiries?replyStatus=all&pageSize=50&page=1')
+    expect(screen.queryByRole('link', { name: /완료 포함/ })).toBeNull()
+    expect(screen.queryByRole('link', { name: /등록완료/ })).toBeNull()
 
-    const completedChip = screen.getByRole('link', { name: '전체 합계 등록완료 9건' })
-    expect(completedChip.getAttribute('href')).toBe('/cs/inquiries?replyStatus=completed&pageSize=50&page=1')
+    // Explicit compact [완료 내역 보기] toggle is OFF by default and points to replyStatus=completed with pageSize preserved
+    const completedToggle = screen.getByTestId('toggle-completed-history')
+    expect(completedToggle).toHaveTextContent('완료 내역 보기')
+    expect(completedToggle.getAttribute('aria-pressed')).toBe('false')
+    expect(completedToggle.getAttribute('href')).toBe('/cs/inquiries?replyStatus=completed&pageSize=50&page=1')
 
-    // Actionable malls (ohouse, coupang) are shown first with active-only click href; completed-only mall (naver) is folded behind toggle
+    // Actionable malls (ohouse, coupang) are shown with active-only counts and active-only click href; completed-only mall (naver) is 100% hidden
     const ohouseHeader = screen.getByRole('link', { name: '오늘의집 진행·미답변 5건' })
     expect(ohouseHeader.getAttribute('href')).toBe('/cs/inquiries?marketplace=ohouse&pageSize=50&page=1')
     expect(screen.getByRole('link', { name: '쿠팡 진행·미답변 1건' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: '네이버 스마트스토어 진행·미답변 0건' })).toBeNull()
-
-    // Mall card completed cell jumps directly to that mall's completed inquiries
-    const ohouseCompleted = screen.getByRole('link', { name: '오늘의집 등록완료 1건' })
-    expect(ohouseCompleted.getAttribute('href')).toBe(
-      '/cs/inquiries?marketplace=ohouse&replyStatus=completed&pageSize=50&page=1',
-    )
-
-    // Expanding completed-only malls reveals naver with all clickable cells including 0-count & completed
-    const expandQuietBtn = screen.getByRole('button', { name: /완료 몰 1개 더보기/ })
-    fireEvent.click(expandQuietBtn)
-    const naverUnanswered = screen.getByRole('link', { name: '네이버 스마트스토어 미답변 0건' })
-    expect(naverUnanswered.getAttribute('href')).toBe(
-      '/cs/inquiries?marketplace=naver&replyStatus=unanswered&pageSize=50&page=1',
-    )
-    const naverCompleted = screen.getByRole('link', { name: '네이버 스마트스토어 등록완료 5건' })
-    expect(naverCompleted.getAttribute('href')).toBe(
-      '/cs/inquiries?marketplace=naver&replyStatus=completed&pageSize=50&page=1',
-    )
+    expect(screen.queryByText('네이버 스마트스토어')).toBeNull()
+    expect(screen.queryByRole('button', { name: /완료 몰/ })).toBeNull()
+    expect(screen.queryByRole('link', { name: /오늘의집 등록완료/ })).toBeNull()
 
     // Collapsing the whole marketplace grid hides mall cards while keeping the top single-line summary bar visible
     const collapseGridBtn = screen.getByRole('button', { name: /쇼핑몰별 현황 접기/ })
@@ -192,13 +183,39 @@ describe('InquiryMarketplaceSummary UI (4-bucket matrix)', () => {
     expect(screen.queryByRole('link', { name: '오늘의집 진행·미답변 5건' })).toBeNull()
     expect(screen.getByRole('link', { name: '전체 합계 미답변 4건' })).toBeInTheDocument()
 
-    // Expanding again restores the mall grid
-    fireEvent.click(screen.getByRole('button', { name: /쇼핑몰별 현황 펼치기/ }))
+    // Expanding again shows active mall count (2, excluding completed-only naver)
+    const expandBtn = screen.getByRole('button', { name: /쇼핑몰별 현황 펼치기 \(2\)/ })
+    fireEvent.click(expandBtn)
     expect(screen.getByRole('link', { name: '오늘의집 진행·미답변 5건' })).toBeInTheDocument()
   })
 
-  it('preserves all/completed mode when clicking mall cards and toggles 완료 포함 back to default active view', () => {
+  it('reveals completed counts and completed-only toggle controls only when [완료 내역 보기] is enabled (completed or all)', () => {
     const { rerender } = render(
+      <InquiryMarketplaceSummary
+        summary={SAMPLE_SUMMARY}
+        basePath="/cs/inquiries"
+        selectedMarketplace="ohouse"
+        selectedReplyStatus="completed"
+        search=""
+        workstream="all"
+        hasActiveFilters={true}
+      />,
+    )
+
+    // Toggle is ON (aria-pressed=true) and clicking it returns to active view (omits replyStatus)
+    const completedToggle = screen.getByTestId('toggle-completed-history')
+    expect(completedToggle.getAttribute('aria-pressed')).toBe('true')
+    expect(completedToggle.getAttribute('href')).toBe('/cs/inquiries?marketplace=ohouse&page=1')
+
+    // Completed chips & mall completed cells are now visible
+    expect(screen.getByRole('link', { name: '전체 합계 등록완료 4건' })).toBeInTheDocument()
+    const coupangCompleted = screen.getByRole('link', { name: '쿠팡 쇼핑몰 등록완료 3건' })
+    expect(coupangCompleted.getAttribute('href')).toBe(
+      '/cs/inquiries?marketplace=coupang&replyStatus=completed&page=1',
+    )
+
+    // Switching to replyStatus=all preserves all mode on mall cards
+    rerender(
       <InquiryMarketplaceSummary
         summary={SAMPLE_SUMMARY}
         basePath="/cs/inquiries"
@@ -209,32 +226,10 @@ describe('InquiryMarketplaceSummary UI (4-bucket matrix)', () => {
         hasActiveFilters={true}
       />,
     )
-
-    // When replyStatus=all, 완료 포함 toggle is active and clicking it returns to active (omits replyStatus)
-    const toggleBack = screen.getByRole('link', { name: '완료 포함 전체 10건' })
-    expect(toggleBack.getAttribute('aria-current')).toBe('true')
-    expect(toggleBack.getAttribute('href')).toBe('/cs/inquiries?marketplace=ohouse&page=1')
-
-    // Mall card click preserves replyStatus=all when already viewing all
+    const allChip = screen.getByRole('link', { name: '완료 포함 전체 10건' })
+    expect(allChip.getAttribute('aria-current')).toBe('true')
     const coupangAll = screen.getByRole('link', { name: '쿠팡 전체 4건' })
     expect(coupangAll.getAttribute('href')).toBe('/cs/inquiries?marketplace=coupang&replyStatus=all&page=1')
-
-    // When replyStatus=completed, mall card click preserves replyStatus=completed
-    rerender(
-      <InquiryMarketplaceSummary
-        summary={SAMPLE_SUMMARY}
-        basePath="/cs/inquiries"
-        selectedMarketplace=""
-        selectedReplyStatus="completed"
-        search=""
-        workstream="all"
-        hasActiveFilters={true}
-      />,
-    )
-    const coupangCompleted = screen.getByRole('link', { name: '쿠팡 쇼핑몰 등록완료 3건' })
-    expect(coupangCompleted.getAttribute('href')).toBe(
-      '/cs/inquiries?marketplace=coupang&replyStatus=completed&page=1',
-    )
   })
 })
 
@@ -1258,16 +1253,14 @@ describe('InquiryDraft & CsWorkbench 3-stage UI', () => {
       />,
     )
 
-    expect(screen.getByText(/진행 중인 문의가 없습니다/)).toBeInTheDocument()
-    expect(screen.getByText(/상단의 \[등록완료\] 또는 \[완료 포함\]을 눌러주세요/)).toBeInTheDocument()
+    expect(screen.getByText('처리할 미완료 문의가 없습니다.')).toBeInTheDocument()
+    expect(screen.queryByText(/등록완료 24건/)).toBeNull()
+    expect(screen.queryByText(/완료 포함 전체/)).toBeNull()
 
-    const viewCompletedBtn = screen.getByRole('link', { name: '등록완료 24건 보기' })
-    expect(viewCompletedBtn.getAttribute('href')).toBe(
+    const viewCompletedLinks = screen.getAllByRole('link', { name: '완료 내역 보기' })
+    expect(viewCompletedLinks.length).toBeGreaterThanOrEqual(1)
+    expect(viewCompletedLinks[0].getAttribute('href')).toBe(
       '/cs/inquiries?marketplace=ohouse&replyStatus=completed&page=1',
-    )
-    const viewAllBtn = screen.getByRole('link', { name: '완료 포함 전체 보기' })
-    expect(viewAllBtn.getAttribute('href')).toBe(
-      '/cs/inquiries?marketplace=ohouse&replyStatus=all&page=1',
     )
   })
 

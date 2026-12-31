@@ -48,6 +48,11 @@ import { POST as scanPost } from '@/app/api/shipping/scan/route'
 import { GET as recallGet, POST as recallPost } from '@/app/api/shipping/scan/recall/route'
 import { POST as botOrdersPost } from '@/app/api/bot/ingest/orders/route'
 import { POST as botClaimsPost } from '@/app/api/bot/ingest/claims/route'
+import {
+  GET as botBlockedWaybillsGet,
+  POST as botBlockedWaybillsPost,
+} from '@/app/api/bot/shipping/blocked-waybills/route'
+import { proxy } from '@/proxy'
 
 const pg = new PGlite()
 
@@ -210,6 +215,17 @@ beforeAll(async () => {
       recall_status varchar(40) NOT NULL DEFAULT 'pending'
         CHECK (recall_status IN ('pending', 'recalled_and_discarded')),
       block_reason_code varchar(40),
+      source_type varchar(40) NOT NULL DEFAULT 'order_shipment',
+      external_marketplace_id varchar(50),
+      external_marketplace_order_id varchar(200),
+      external_order_id uuid REFERENCES orders(id) ON DELETE SET NULL,
+      external_product_name text,
+      external_option_name text,
+      external_quantity integer,
+      external_cancel_status varchar(60),
+      external_reason text,
+      registered_by varchar(120),
+      registered_at timestamptz,
       logistics_blocked_at timestamptz,
       logistics_blocked_count integer NOT NULL DEFAULT 0,
       logistics_blocked_by uuid,
@@ -807,5 +823,265 @@ describe('Cancelled waybill scan hard-block, bot sync, and 2-stage office recall
     const dupBody = await dupRes.json()
     expect(dupBody.outcome).toBe('already_recalled')
     expect(dupBody.message).toContain('이미 회수·폐기 확인이 완료된 송장입니다')
+  })
+
+  it('allows /api/bot/shipping/blocked-waybills through proxy without 307 and enforces auth (401 JSON when unauthenticated)', async () => {
+    const proxyRes = await proxy(
+      new NextRequest('http://localhost/api/bot/shipping/blocked-waybills', {
+        method: 'POST',
+      }),
+    )
+    expect(proxyRes.status).not.toBe(307)
+    expect(proxyRes.headers.get('location')).toBeNull()
+
+    // Route itself returns 401 JSON when no valid bot token and no session
+    const unauthReq = new NextRequest('http://localhost/api/bot/shipping/blocked-waybills', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer wrong-token-value',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        trackingNumber: '602367773612',
+        marketplace: 'ownerclan',
+        productName: '컬린디 마사지 괄사 2종 SET',
+      }),
+    })
+    const unauthRes = await botBlockedWaybillsPost(unauthReq)
+    expect(unauthRes.status).toBe(401)
+    const unauthBody = await unauthRes.json()
+    expect(unauthBody.error).toBeTruthy()
+  })
+
+  it('blocks orderless & shipmentless external pre-printed waybill (Ownerclan 602367773612) before not_found and completes office recall', async () => {
+    const regRes = await botBlockedWaybillsPost(
+      new NextRequest('http://localhost/api/bot/shipping/blocked-waybills', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${BOT_TOKEN}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          items: [
+            {
+              trackingNumber: '6023-6777-3612',
+              marketplace: 'ownerclan',
+              marketplaceOrderId: '2026123008453958480A',
+              productName: '컬린디 마사지 괄사 2종 SET',
+              quantity: 3,
+              cancelStatus: 'cancel_requested',
+              reason: '사방넷 선출력 취소송장 — 사무실 회수 대상',
+            },
+          ],
+        }),
+      }),
+    )
+    expect(regRes.status).toBe(200)
+    const regBody = await regRes.json()
+    expect(regBody.ok).toBe(true)
+    expect(regBody.summary).toMatchObject({
+      inserted: 1,
+      updated: 0,
+      linkedOrders: 0,
+      syncedOrders: 0,
+    })
+
+    // 1. Logistics scan MUST hard-block with 409 CANCELLED_ORDER_BLOCKED (NOT 404 not_found)
+    const scanRes = await scanPost(
+      new NextRequest('http://localhost/api/shipping/scan', {
+        method: 'POST',
+        body: JSON.stringify({ trackingNumber: '602367773612' }),
+      }),
+    )
+    expect(scanRes.status).toBe(409)
+    const scanBody = await scanRes.json()
+    expect(scanBody).toMatchObject({
+      status: 'blocked',
+      blocked: true,
+      errorCode: 'CANCELLED_ORDER_BLOCKED',
+      ttsText: '오류입니다',
+      normalizedTrackingNumber: '602367773612',
+      waybillRecallStatus: 'pending',
+    })
+    expect(scanBody.bannerTitle).toContain('출고 금지')
+    expect(scanBody.actionInstruction).toContain(
+      '현장에서 폐기하지 말고 송장을 사무실로 전달해 주세요!',
+    )
+    expect(scanBody.blockedOrders).toHaveLength(1)
+    expect(scanBody.blockedOrders[0]).toMatchObject({
+      marketplaceId: 'ownerclan',
+      marketplaceName: '오너클랜',
+      marketplaceOrderId: '2026123008453958480A',
+    })
+    expect(scanBody.blockedOrders[0].items[0]).toMatchObject({
+      productName: '컬린디 마사지 괄사 2종 SET',
+      quantity: 3,
+    })
+    expect(scanBody.logisticsBlockedAt).toBeTruthy()
+    expect(mocks.deductForOrder).not.toHaveBeenCalled()
+
+    // 2. Office recall list includes the external pre-printed waybill with logisticsBlockedAt recorded
+    const list1 = await (await recallGet()).json()
+    expect(list1.pendingCount).toBe(1)
+    expect(list1.pending[0]).toMatchObject({
+      normalizedTrackingNumber: '602367773612',
+      sourceType: 'external_preprint',
+      recallStatus: 'pending',
+      logisticsBlockedCount: 1,
+    })
+    expect(list1.pending[0].logisticsBlockedAt).toBeTruthy()
+    expect(list1.pending[0].blockedOrders[0]).toMatchObject({
+      marketplaceName: '오너클랜',
+      marketplaceOrderId: '2026123008453958480A',
+    })
+
+    // 3. Office rescans the waybill -> recalled_and_discarded, pendingCount decrements 1 -> 0
+    const recallRes = await recallPost(
+      new NextRequest('http://localhost/api/shipping/scan/recall', {
+        method: 'POST',
+        body: JSON.stringify({ trackingNumber: '6023-6777-3612' }),
+      }),
+    )
+    expect(recallRes.status).toBe(200)
+    const recallBody = await recallRes.json()
+    expect(recallBody).toMatchObject({
+      outcome: 'recalled_full',
+      recallStatus: 'recalled_and_discarded',
+    })
+    expect(recallBody.message).toContain('정상 회수 확인되었습니다 — 이제 송장을 폐기하세요')
+
+    const list2 = await (await recallGet()).json()
+    expect(list2.pendingCount).toBe(0)
+    expect(list2.completed).toHaveLength(1)
+
+    // 4. Re-sending the same waybill via bot API preserves recalled_and_discarded (no downgrade)
+    const dupRegRes = await botBlockedWaybillsPost(
+      new NextRequest('http://localhost/api/bot/shipping/blocked-waybills', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${BOT_TOKEN}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          trackingNumber: '602367773612',
+          marketplace: 'ownerclan',
+          marketplaceOrderId: '2026123008453958480A',
+          productName: '컬린디 마사지 괄사 2종 SET',
+          quantity: 3,
+        }),
+      }),
+    )
+    expect(dupRegRes.status).toBe(200)
+    const dupRegBody = await dupRegRes.json()
+    expect(dupRegBody.summary.preservedRecalled).toBe(1)
+
+    const list3 = await (await recallGet()).json()
+    expect(list3.pendingCount).toBe(0)
+    expect(list3.completed).toHaveLength(1)
+
+    // 5. GET /api/bot/shipping/blocked-waybills lists registered external waybills
+    const botListRes = await botBlockedWaybillsGet(
+      new NextRequest('http://localhost/api/bot/shipping/blocked-waybills?status=all', {
+        method: 'GET',
+        headers: { authorization: `Bearer ${BOT_TOKEN}` },
+      }),
+    )
+    expect(botListRes.status).toBe(200)
+    const botListBody = await botListRes.json()
+    expect(botListBody.ok).toBe(true)
+    expect(botListBody.items).toHaveLength(1)
+    expect(botListBody.items[0].recallStatus).toBe('recalled_and_discarded')
+  })
+
+  it('auto-links shipmentless SaaS order on blocked-waybills register, syncs unshipped order, and preserves already-shipped ledger', async () => {
+    // Seed an unshipped SSG order WITHOUT any shipments row
+    const unshippedOrderId = '00000000-0000-4000-8000-000000000901'
+    await pg.query(
+      `INSERT INTO orders (id, internal_no, user_id, marketplace_id, marketplace_order_id, status, marketplace_status)
+       VALUES ($1, '9901', $2, 'ssgmall', '20261230025227', 'preparing', '상품준비중')`,
+      [unshippedOrderId, WORKSPACE_USER_ID],
+    )
+    await pg.query(
+      `INSERT INTO order_items (order_id, product_name, quantity) VALUES ($1, '미누스 베이지', 7)`,
+      [unshippedOrderId],
+    )
+
+    // Seed an already-shipped order WITHOUT changing its ledger
+    const shippedOrderId = '00000000-0000-4000-8000-000000000902'
+    await pg.query(
+      `INSERT INTO orders (id, internal_no, user_id, marketplace_id, marketplace_order_id, status, marketplace_status)
+       VALUES ($1, '9902', $2, 'coupang', '14105203743607', 'shipped', '배송중')`,
+      [shippedOrderId, WORKSPACE_USER_ID],
+    )
+
+    const regRes = await botBlockedWaybillsPost(
+      new NextRequest('http://localhost/api/bot/shipping/blocked-waybills', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${BOT_TOKEN}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          items: [
+            {
+              trackingNumber: '602367773656',
+              marketplace: 'SSG.COM',
+              marketplaceOrderId: '20261230025227',
+              productName: '미누스 베이지',
+              quantity: 7,
+              cancelStatus: 'cancelled',
+              reason: '사방넷 선출력 SSG 취소',
+            },
+            {
+              trackingNumber: '602292007104',
+              marketplace: 'coupang',
+              marketplaceOrderId: '14105203743607',
+              productName: '올트 강화유리 식판 대',
+              quantity: 1,
+              cancelStatus: 'cancel_requested',
+              reason: '사방넷 선출력 쿠팡 취소',
+            },
+          ],
+        }),
+      }),
+    )
+    expect(regRes.status).toBe(200)
+    const regBody = await regRes.json()
+    expect(regBody.ok).toBe(true)
+    expect(regBody.summary).toMatchObject({
+      inserted: 2,
+      linkedOrders: 2,
+      syncedOrders: 1, // Only unshipped SSG order synced; shipped Coupang order preserved
+    })
+
+    const ssgRow = (
+      await pg.query<{ status: string; is_held: boolean; marketplace_status: string }>(
+        `SELECT status, is_held, marketplace_status FROM orders WHERE id = $1`,
+        [unshippedOrderId],
+      )
+    ).rows[0]
+    expect(ssgRow.status).toBe('cancelled')
+
+    const coupangRow = (
+      await pg.query<{ status: string; is_held: boolean }>(
+        `SELECT status, is_held FROM orders WHERE id = $1`,
+        [shippedOrderId],
+      )
+    ).rows[0]
+    expect(coupangRow.status).toBe('shipped')
+    expect(coupangRow.is_held).toBe(false)
+
+    // Scanning shipmentless SSG waybill is still 100% blocked before not_found
+    const scanRes = await scanPost(
+      new NextRequest('http://localhost/api/shipping/scan', {
+        method: 'POST',
+        body: JSON.stringify({ trackingNumber: '602367773656' }),
+      }),
+    )
+    expect(scanRes.status).toBe(409)
+    const scanBody = await scanRes.json()
+    expect(scanBody.errorCode).toBe('CANCELLED_ORDER_BLOCKED')
+    expect(scanBody.ttsText).toBe('오류입니다')
+    expect(scanBody.blockedOrders[0].marketplaceId).toBe('ssgmall')
   })
 })

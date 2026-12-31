@@ -9,6 +9,8 @@ import {
   userProfiles,
 } from '@/lib/db/schema'
 import { resolveMarketplaceDisplayName } from '@/lib/marketplace/collect-options'
+import { isMarketplaceAllowedForBot } from '@/lib/bot-ingest/auth'
+import { normalizeBotMarketplaceId } from '@/lib/bot-ingest/marketplaces'
 import { logOrderChange } from '@/lib/orders/change-log'
 import { normalizeTrackingNumber } from '@/lib/shipping/tracking-number'
 
@@ -29,6 +31,9 @@ export type WaybillRecallType =
   | 'full_cancel'
   | 'partial_cancel_combined'
   | 'manual_hold'
+  | 'external_preprint'
+
+export type WaybillSourceType = 'saas_order' | 'external_preprint' | 'manual_office'
 
 export interface WaybillOrderItemSummary {
   orderItemId: string
@@ -82,6 +87,7 @@ export interface CancelledWaybillRecallListItem {
   recallType: WaybillRecallType
   recallTypeLabel: string
   recallStatus: WaybillRecallStatus
+  sourceType?: WaybillSourceType
   blockReasonCode: WaybillBlockErrorCode
   isPartialCancelCombined: boolean
   logisticsBlockedAt: string | null
@@ -774,6 +780,108 @@ export async function findShipmentsForWaybill(
   }))
 }
 
+export type CancelledWaybillRecallRow = typeof cancelledWaybillRecalls.$inferSelect
+
+export function isExternalBlockedWaybillRow(
+  row: Pick<
+    CancelledWaybillRecallRow,
+    'sourceType' | 'externalMarketplaceId' | 'externalProductName' | 'externalMarketplaceOrderId'
+  > | null | undefined,
+): boolean {
+  if (!row) return false
+  return (
+    row.sourceType === 'external_preprint'
+    || row.sourceType === 'manual_office'
+    || Boolean(row.externalMarketplaceId || row.externalProductName || row.externalMarketplaceOrderId)
+  )
+}
+
+export function buildExternalBlockedEvaluation(
+  row: CancelledWaybillRecallRow,
+): WaybillBlockEvaluation {
+  const marketplaceId = row.externalMarketplaceId?.trim() || 'external'
+  const marketplaceName =
+    marketplaceId === 'external'
+      ? '외부/사방넷'
+      : resolveMarketplaceDisplayName(marketplaceId)
+  const cancelStatus =
+    row.externalCancelStatus === 'cancelled' ? 'cancelled' : 'cancel_requested'
+  const defaultReason =
+    cancelStatus === 'cancelled' ? '선출력 취소완료' : '선출력 취소요청'
+  const reasonLabel = row.externalReason?.trim() || defaultReason
+
+  const items: WaybillOrderItemSummary[] = row.externalProductName?.trim()
+    ? [
+        {
+          orderItemId: `ext-item-${row.normalizedTrackingNumber}`,
+          marketplaceItemId: null,
+          productName: row.externalProductName.trim(),
+          optionText: row.externalOptionName?.trim() || null,
+          quantity: row.externalQuantity && row.externalQuantity > 0 ? row.externalQuantity : 1,
+          sku: null,
+        },
+      ]
+    : []
+
+  const blockedOrder: WaybillOrderSummary = {
+    orderId: row.externalOrderId ?? `external:${row.normalizedTrackingNumber}`,
+    shipmentId: `external:${row.normalizedTrackingNumber}`,
+    marketplaceId,
+    marketplaceName,
+    marketplaceOrderId: row.externalMarketplaceOrderId?.trim() || '-',
+    recipientName: '',
+    orderStatus: cancelStatus,
+    isHeld: cancelStatus !== 'cancelled',
+    holdReason: reasonLabel,
+    marketplaceStatus: cancelStatus === 'cancelled' ? '취소완료' : '취소요청',
+    uploadStatus: 'pending',
+    shippedAt: null,
+    blockCategory: cancelStatus === 'cancelled' ? 'cancelled' : 'cancel_requested',
+    blockReason: reasonLabel,
+    items,
+  }
+
+  return {
+    trackingNumber: row.trackingNumber,
+    normalizedTrackingNumber: row.normalizedTrackingNumber,
+    carrierId: 'ETC',
+    carrierName: '',
+    blocked: true,
+    errorCode: 'CANCELLED_ORDER_BLOCKED',
+    isPartialCancelCombined: false,
+    recallType: 'external_preprint',
+    recallTypeLabel: row.sourceType === 'manual_office' ? '수동 선출력 취소' : '선출력 취소',
+    ttsText: LOGISTICS_CANCEL_TTS_TEXT,
+    bannerTitle: '출고 금지 (취소건 · 선출력 취소송장)',
+    actionInstruction: LOGISTICS_CANCEL_ACTION_INSTRUCTION,
+    blockedOrders: [blockedOrder],
+    remainingNormalOrders: [],
+    allOrders: [blockedOrder],
+  }
+}
+
+export async function findRegisteredBlockedWaybill(
+  workspaceUserId: string,
+  rawInput: string,
+): Promise<CancelledWaybillRecallRow | null> {
+  const normalized = normalizeTrackingNumber(rawInput)
+  if (!normalized) return null
+
+  const [row] = await db
+    .select()
+    .from(cancelledWaybillRecalls)
+    .where(
+      and(
+        eq(cancelledWaybillRecalls.userId, workspaceUserId),
+        eq(cancelledWaybillRecalls.normalizedTrackingNumber, normalized),
+      ),
+    )
+    .limit(1)
+
+  if (!row || !isExternalBlockedWaybillRow(row)) return null
+  return row
+}
+
 export async function recordLogisticsBlockedScan(params: {
   workspaceUserId: string
   actorUserId: string
@@ -1025,6 +1133,7 @@ export async function listCancelledWaybillRecalls(
         recallType: evaluation.recallType,
         recallTypeLabel: evaluation.recallTypeLabel,
         recallStatus: 'pending',
+        sourceType: (recallRecord?.sourceType as WaybillSourceType | undefined) ?? 'saas_order',
         blockReasonCode: evaluation.errorCode,
         isPartialCancelCombined: evaluation.isPartialCancelCombined,
         logisticsBlockedAt: recallRecord?.logisticsBlockedAt
@@ -1041,6 +1150,42 @@ export async function listCancelledWaybillRecalls(
     }
   }
 
+  // Also include externally / manually registered pre-printed cancelled waybills
+  // even when they have no `shipments` or `orders` row in SaaS (e.g. Ownerclan / Sabangnet pre-prints).
+  const pendingTrackingsSet = new Set(pending.map((item) => item.normalizedTrackingNumber))
+  for (const row of recallRows) {
+    if (row.recallStatus === 'recalled_and_discarded') continue
+    if (!isExternalBlockedWaybillRow(row)) continue
+    if (pendingTrackingsSet.has(row.normalizedTrackingNumber)) continue
+
+    const extEval = buildExternalBlockedEvaluation(row)
+    const latestMs = Math.max(
+      row.logisticsBlockedAt?.getTime() ?? 0,
+      row.registeredAt?.getTime() ?? 0,
+      row.updatedAt?.getTime() ?? 0,
+    )
+    pending.push({
+      trackingNumber: extEval.trackingNumber,
+      normalizedTrackingNumber: extEval.normalizedTrackingNumber,
+      carrierName: extEval.carrierName,
+      recallType: extEval.recallType ?? 'external_preprint',
+      recallTypeLabel: extEval.recallTypeLabel ?? '선출력 취소',
+      recallStatus: 'pending',
+      sourceType: (row.sourceType as WaybillSourceType) ?? 'external_preprint',
+      blockReasonCode: 'CANCELLED_ORDER_BLOCKED',
+      isPartialCancelCombined: false,
+      logisticsBlockedAt: row.logisticsBlockedAt ? row.logisticsBlockedAt.toISOString() : null,
+      logisticsBlockedCount: row.logisticsBlockedCount ?? 0,
+      recalledAt: null,
+      recalledBy: null,
+      recalledByLabel: null,
+      blockedOrders: extEval.blockedOrders,
+      remainingNormalOrders: [],
+      latestActivityAt: new Date(latestMs || Date.now()).toISOString(),
+    })
+    pendingTrackingsSet.add(row.normalizedTrackingNumber)
+  }
+
   pending.sort((a, b) => {
     // Prioritize logistics-blocked items slightly or sort newest first
     const aBlocked = a.logisticsBlockedAt ? 1 : 0
@@ -1055,11 +1200,17 @@ export async function listCancelledWaybillRecalls(
     .slice(0, 50)
     .map((row) => {
       const snap = (row.snapshot ?? {}) as Record<string, unknown>
+      const isExternal = isExternalBlockedWaybillRow(row)
+      const extFallback = isExternal ? buildExternalBlockedEvaluation(row) : null
       const isPartial =
         Boolean(snap.isPartialCancelCombined) || row.blockReasonCode === 'PARTIAL_CANCEL_BLOCKED'
       const recallType: WaybillRecallType =
         (snap.recallType as WaybillRecallType | undefined)
-        ?? (isPartial ? 'partial_cancel_combined' : 'full_cancel')
+        ?? (isExternal
+          ? 'external_preprint'
+          : isPartial
+            ? 'partial_cancel_combined'
+            : 'full_cancel')
       const recallTypeLabel =
         typeof snap.recallTypeLabel === 'string' && snap.recallTypeLabel
           ? snap.recallTypeLabel
@@ -1067,7 +1218,12 @@ export async function listCancelledWaybillRecalls(
             ? '부분취소 합포장'
             : recallType === 'manual_hold'
               ? '출고보류'
-              : '전체취소'
+              : recallType === 'external_preprint'
+                ? '선출력 취소'
+                : '전체취소'
+      const blockedOrdersFromSnap = Array.isArray(snap.blockedOrders)
+        ? (snap.blockedOrders as WaybillOrderSummary[])
+        : []
       return {
         trackingNumber: row.trackingNumber,
         normalizedTrackingNumber: row.normalizedTrackingNumber,
@@ -1075,6 +1231,7 @@ export async function listCancelledWaybillRecalls(
         recallType,
         recallTypeLabel,
         recallStatus: 'recalled_and_discarded',
+        sourceType: (row.sourceType as WaybillSourceType) ?? 'saas_order',
         blockReasonCode: (row.blockReasonCode as WaybillBlockErrorCode) ?? 'CANCELLED_ORDER_BLOCKED',
         isPartialCancelCombined: isPartial,
         logisticsBlockedAt: row.logisticsBlockedAt ? row.logisticsBlockedAt.toISOString() : null,
@@ -1082,9 +1239,10 @@ export async function listCancelledWaybillRecalls(
         recalledAt: row.recalledAt ? row.recalledAt.toISOString() : null,
         recalledBy: row.recalledBy ?? null,
         recalledByLabel: row.recalledByLabel ?? null,
-        blockedOrders: Array.isArray(snap.blockedOrders)
-          ? (snap.blockedOrders as WaybillOrderSummary[])
-          : [],
+        blockedOrders:
+          blockedOrdersFromSnap.length > 0
+            ? blockedOrdersFromSnap
+            : (extFallback?.blockedOrders ?? []),
         remainingNormalOrders: Array.isArray(snap.remainingNormalOrders)
           ? (snap.remainingNormalOrders as WaybillOrderSummary[])
           : [],
@@ -1195,6 +1353,11 @@ export async function confirmOfficeWaybillRecall(params: {
       matchedRows,
     )
     evaluation = evaluateWaybillGroup(matchedRows, itemsByOrderId, candidateClaims)
+    if (!evaluation.blocked && existingRecall && isExternalBlockedWaybillRow(existingRecall)) {
+      evaluation = buildExternalBlockedEvaluation(existingRecall)
+    }
+  } else if (existingRecall && isExternalBlockedWaybillRow(existingRecall)) {
+    evaluation = buildExternalBlockedEvaluation(existingRecall)
   }
 
   // Case ④: Already recalled & discarded (idempotent)
@@ -1321,8 +1484,10 @@ export async function confirmOfficeWaybillRecall(params: {
       logisticsBlockedAt: cancelledWaybillRecalls.logisticsBlockedAt,
     })
 
-  // Record audit trail on blocked order(s) — never mutate remaining normal orders!
+  // Record audit trail on blocked SaaS order(s) — skip synthetic external:* IDs, never mutate remaining normal orders!
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
   for (const blockedOrder of evaluation.blockedOrders) {
+    if (!UUID_RE.test(blockedOrder.orderId)) continue
     try {
       await logOrderChange({
         orderId: blockedOrder.orderId,
@@ -1398,5 +1563,721 @@ export async function confirmOfficeWaybillRecall(params: {
       blockedOrders: evaluation.blockedOrders,
       remainingNormalOrders: [],
     },
+  }
+}
+
+// ─── External / Pre-printed Blocked Waybills Registration ──────────────────────
+
+export interface RawExternalBlockedWaybillInput {
+  trackingNumber?: unknown
+  tracking_number?: unknown
+  waybillNumber?: unknown
+  운송장번호?: unknown
+  marketplace?: unknown
+  marketplaceId?: unknown
+  marketplace_id?: unknown
+  mall?: unknown
+  판매처?: unknown
+  marketplaceOrderId?: unknown
+  marketplace_order_id?: unknown
+  orderId?: unknown
+  orderNumber?: unknown
+  주문번호?: unknown
+  productName?: unknown
+  productSummary?: unknown
+  product_name?: unknown
+  상품명?: unknown
+  optionName?: unknown
+  optionText?: unknown
+  option_name?: unknown
+  옵션?: unknown
+  quantity?: unknown
+  qty?: unknown
+  수량?: unknown
+  cancelStatus?: unknown
+  cancel_status?: unknown
+  status?: unknown
+  reason?: unknown
+  memo?: unknown
+  cancelReason?: unknown
+  사유?: unknown
+  sourceType?: unknown
+}
+
+export interface NormalizedExternalBlockedWaybillItem {
+  index: number
+  trackingNumber: string
+  normalizedTrackingNumber: string
+  marketplaceId: string
+  marketplaceName: string
+  marketplaceOrderId: string | null
+  productName: string | null
+  optionName: string | null
+  quantity: number
+  cancelStatus: 'cancelled' | 'cancel_requested'
+  reason: string
+  sourceType: 'external_preprint' | 'manual_office'
+}
+
+export interface UpsertExternalBlockedWaybillItemResult {
+  index: number
+  trackingNumber: string | null
+  normalizedTrackingNumber: string | null
+  marketplaceId: string | null
+  marketplaceOrderId: string | null
+  status:
+    | 'inserted'
+    | 'updated'
+    | 'would_insert'
+    | 'would_update'
+    | 'preserved_recalled'
+    | 'error'
+  recallStatus: WaybillRecallStatus | null
+  linkedOrderId: string | null
+  syncedOrderCount: number
+  preservedShippedOrder: boolean
+  reasonCode: string
+  message: string
+}
+
+export interface UpsertExternalBlockedWaybillsReport {
+  ok: boolean
+  dryRun: boolean
+  reopenRecalled: boolean
+  summary: {
+    received: number
+    inserted: number
+    updated: number
+    wouldInsert: number
+    wouldUpdate: number
+    preservedRecalled: number
+    linkedOrders: number
+    syncedOrders: number
+    errors: number
+  }
+  results: UpsertExternalBlockedWaybillItemResult[]
+}
+
+function readFirstNonEmptyText(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+): string | null {
+  for (const key of keys) {
+    const val = record[key]
+    if (typeof val === 'string') {
+      const trimmed = val.trim()
+      if (trimmed && trimmed !== '-') return trimmed
+    } else if (typeof val === 'number' && Number.isFinite(val)) {
+      return String(val)
+    }
+  }
+  return null
+}
+
+function readPositiveQuantity(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+): number {
+  for (const key of keys) {
+    const val = record[key]
+    if (val === undefined || val === null || val === '') continue
+    const num = typeof val === 'number' ? Math.trunc(val) : Number.parseInt(String(val).trim(), 10)
+    if (Number.isSafeInteger(num) && num > 0) return num
+  }
+  return 1
+}
+
+export function parseExternalBlockedWaybillsPayload(
+  rawBody: unknown,
+  options: {
+    defaultDryRun?: boolean
+    defaultSourceType: 'external_preprint' | 'manual_office'
+  },
+):
+  | {
+      ok: true
+      data: {
+        dryRun: boolean
+        reopenRecalled: boolean
+        rawItems: Array<{ index: number; raw: Record<string, unknown> }>
+        defaultSourceType: 'external_preprint' | 'manual_office'
+      }
+    }
+  | { ok: false; error: string } {
+  if (Array.isArray(rawBody)) {
+    if (rawBody.length === 0) {
+      return { ok: false, error: '등록할 취소송장 목록이 비어 있습니다.' }
+    }
+    const rawItems: Array<{ index: number; raw: Record<string, unknown> }> = []
+    for (let i = 0; i < rawBody.length; i += 1) {
+      const entry = rawBody[i]
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        return { ok: false, error: `items[${i}]는 JSON 객체여야 합니다.` }
+      }
+      rawItems.push({ index: i, raw: entry as Record<string, unknown> })
+    }
+    return {
+      ok: true,
+      data: {
+        dryRun: options.defaultDryRun ?? false,
+        reopenRecalled: false,
+        rawItems,
+        defaultSourceType: options.defaultSourceType,
+      },
+    }
+  }
+
+  if (!rawBody || typeof rawBody !== 'object') {
+    return { ok: false, error: '요청 본문은 JSON 객체 또는 배열이어야 합니다.' }
+  }
+
+  const obj = rawBody as Record<string, unknown>
+  const dryRun =
+    typeof obj.dryRun === 'boolean' ? obj.dryRun : (options.defaultDryRun ?? false)
+  const reopenRecalled = obj.reopenRecalled === true
+  const listCandidate = Array.isArray(obj.items)
+    ? obj.items
+    : Array.isArray(obj.waybills)
+      ? obj.waybills
+      : null
+
+  const rawItems: Array<{ index: number; raw: Record<string, unknown> }> = []
+  if (listCandidate) {
+    if (listCandidate.length === 0) {
+      return { ok: false, error: 'items 배열은 최소 1건 이상이어야 합니다.' }
+    }
+    if (listCandidate.length > 500) {
+      return { ok: false, error: '요청당 최대 500건까지 등록할 수 있습니다.' }
+    }
+    const topMarketplace = readFirstNonEmptyText(obj, ['marketplace', 'marketplaceId', 'marketplace_id'])
+    const topReason = readFirstNonEmptyText(obj, ['reason', 'memo'])
+    for (let i = 0; i < listCandidate.length; i += 1) {
+      const entry = listCandidate[i]
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        return { ok: false, error: `items[${i}]는 JSON 객체여야 합니다.` }
+      }
+      const rec = entry as Record<string, unknown>
+      rawItems.push({
+        index: i,
+        raw: {
+          ...(topMarketplace && !rec.marketplace && !rec.marketplaceId && !rec.marketplace_id
+            ? { marketplace: topMarketplace }
+            : {}),
+          ...(topReason && !rec.reason && !rec.memo ? { reason: topReason } : {}),
+          ...rec,
+        },
+      })
+    }
+  } else {
+    rawItems.push({ index: 0, raw: obj })
+  }
+
+  return {
+    ok: true,
+    data: {
+      dryRun,
+      reopenRecalled,
+      rawItems,
+      defaultSourceType: options.defaultSourceType,
+    },
+  }
+}
+
+export async function upsertExternalBlockedWaybills(params: {
+  workspaceUserId: string
+  actorUserId: string | null
+  registeredBy: string
+  allowedMarketplaces: string[] | null
+  dryRun: boolean
+  reopenRecalled: boolean
+  defaultSourceType: 'external_preprint' | 'manual_office'
+  rawItems: Array<{ index: number; raw: Record<string, unknown> }>
+}): Promise<UpsertExternalBlockedWaybillsReport> {
+  const {
+    workspaceUserId,
+    actorUserId,
+    registeredBy,
+    allowedMarketplaces,
+    dryRun,
+    reopenRecalled,
+    defaultSourceType,
+    rawItems,
+  } = params
+
+  const results: UpsertExternalBlockedWaybillItemResult[] = []
+  let inserted = 0
+  let updated = 0
+  let wouldInsert = 0
+  let wouldUpdate = 0
+  let preservedRecalled = 0
+  let linkedOrders = 0
+  let syncedOrders = 0
+  let errors = 0
+
+  const now = new Date()
+
+  for (const { index, raw } of rawItems) {
+    const rawTracking = readFirstNonEmptyText(raw, [
+      'trackingNumber',
+      'tracking_number',
+      'waybillNumber',
+      '운송장번호',
+    ])
+    const normalizedTracking = rawTracking ? normalizeTrackingNumber(rawTracking) : ''
+    if (!rawTracking || !normalizedTracking || normalizedTracking.length > 100) {
+      errors += 1
+      results.push({
+        index,
+        trackingNumber: rawTracking,
+        normalizedTrackingNumber: normalizedTracking || null,
+        marketplaceId: null,
+        marketplaceOrderId: null,
+        status: 'error',
+        recallStatus: null,
+        linkedOrderId: null,
+        syncedOrderCount: 0,
+        preservedShippedOrder: false,
+        reasonCode: 'MISSING_TRACKING_NUMBER',
+        message: '유효한 운송장번호(trackingNumber)가 필요합니다.',
+      })
+      continue
+    }
+
+    const rawMarketplace = readFirstNonEmptyText(raw, [
+      'marketplace',
+      'marketplaceId',
+      'marketplace_id',
+      'mall',
+      '판매처',
+    ])
+    const normalizedMarketplace = rawMarketplace
+      ? normalizeBotMarketplaceId(rawMarketplace)
+      : null
+    if (!normalizedMarketplace) {
+      errors += 1
+      results.push({
+        index,
+        trackingNumber: rawTracking,
+        normalizedTrackingNumber: normalizedTracking,
+        marketplaceId: rawMarketplace,
+        marketplaceOrderId: null,
+        status: 'error',
+        recallStatus: null,
+        linkedOrderId: null,
+        syncedOrderCount: 0,
+        preservedShippedOrder: false,
+        reasonCode: 'INVALID_MARKETPLACE',
+        message: '유효한 판매처(marketplace)가 필요합니다 (예: ownerclan, ssg, ably, coupang, funtastic-b2b).',
+      })
+      continue
+    }
+
+    if (!isMarketplaceAllowedForBot(allowedMarketplaces, normalizedMarketplace)) {
+      errors += 1
+      results.push({
+        index,
+        trackingNumber: rawTracking,
+        normalizedTrackingNumber: normalizedTracking,
+        marketplaceId: normalizedMarketplace,
+        marketplaceOrderId: null,
+        status: 'error',
+        recallStatus: null,
+        linkedOrderId: null,
+        syncedOrderCount: 0,
+        preservedShippedOrder: false,
+        reasonCode: 'MARKETPLACE_FORBIDDEN',
+        message: `이 토큰에는 ${normalizedMarketplace} 등록 권한이 없습니다.`,
+      })
+      continue
+    }
+
+    const marketplaceOrderId = readFirstNonEmptyText(raw, [
+      'marketplaceOrderId',
+      'marketplace_order_id',
+      'orderId',
+      'orderNumber',
+      '주문번호',
+    ])
+    const productName = readFirstNonEmptyText(raw, [
+      'productName',
+      'productSummary',
+      'product_name',
+      '상품명',
+    ])
+    const optionName = readFirstNonEmptyText(raw, [
+      'optionName',
+      'optionText',
+      'option_name',
+      '옵션',
+    ])
+    const quantity = readPositiveQuantity(raw, ['quantity', 'qty', '수량'])
+    const rawCancelStatus = readFirstNonEmptyText(raw, [
+      'cancelStatus',
+      'cancel_status',
+      'status',
+    ])
+    const classifiedStatus = classifyCancelOrHoldStatus(rawCancelStatus)
+    const cancelStatus: 'cancelled' | 'cancel_requested' =
+      classifiedStatus === 'cancelled' ? 'cancelled' : 'cancel_requested'
+    const reason = (
+      readFirstNonEmptyText(raw, ['reason', 'memo', 'cancelReason', '사유'])
+      ?? '사방넷 선출력 취소송장 — 사무실 회수 대상'
+    ).slice(0, 500)
+    const explicitSourceType = raw.sourceType === 'manual_office' || raw.sourceType === 'external_preprint'
+      ? raw.sourceType
+      : defaultSourceType
+
+    const itemOutcome = await db.transaction(async (tx) => {
+      // 1. Auto-link matching SaaS order(s) if present in workspace
+      let linkedOrderId: string | null = null
+      let syncedOrderCount = 0
+      let preservedShippedOrder = false
+
+      if (marketplaceOrderId) {
+        const matchedOrders = await tx
+          .select({
+            id: orders.id,
+            isCopy: orders.isCopy,
+            status: orders.status,
+            previousStatus: orders.previousStatus,
+            isHeld: orders.isHeld,
+            holdReason: orders.holdReason,
+            heldAt: orders.heldAt,
+            marketplaceStatus: orders.marketplaceStatus,
+            marketplaceCollectionStatus: orders.marketplaceCollectionStatus,
+          })
+          .from(orders)
+          .where(
+            and(
+              eq(orders.userId, workspaceUserId),
+              eq(orders.marketplaceId, normalizedMarketplace),
+              eq(orders.marketplaceOrderId, marketplaceOrderId),
+            ),
+          )
+
+        const sortedOrders = [...matchedOrders].sort((a, b) => Number(a.isCopy) - Number(b.isCopy))
+        linkedOrderId = sortedOrders[0]?.id ?? null
+
+        for (const ord of sortedOrders) {
+          if (SHIPPED_ORDER_STATUSES.has(ord.status)) {
+            preservedShippedOrder = true
+            continue
+          }
+          if (dryRun) {
+            if (ord.status !== 'cancelled' && (cancelStatus === 'cancelled' || !ord.isHeld)) {
+              syncedOrderCount += 1
+            }
+            continue
+          }
+
+          if (cancelStatus === 'cancelled' && ord.status !== 'cancelled') {
+            await tx
+              .update(orders)
+              .set({
+                status: 'cancelled',
+                previousStatus: ord.status,
+                marketplaceStatus: '취소완료',
+                marketplaceCollectionStatus: 'cancelled',
+                updatedAt: now,
+              })
+              .where(and(eq(orders.id, ord.id), eq(orders.userId, workspaceUserId)))
+            syncedOrderCount += 1
+            try {
+              await logOrderChange(
+                {
+                  orderId: ord.id,
+                  userId: workspaceUserId,
+                  actorId: actorUserId,
+                  action: 'external.blocked_waybill_sync',
+                  title: '선출력 취소송장 등록에 따른 취소 차단 동기화',
+                  description: `${rawTracking} — ${reason}`,
+                  before: { status: ord.status, isHeld: ord.isHeld },
+                  after: { status: 'cancelled', trackingNumber: rawTracking },
+                },
+                tx,
+              )
+            } catch {
+              // Ignore optional change-log absence in minimal test DBs
+            }
+          } else if (cancelStatus === 'cancel_requested' && ord.status !== 'cancelled') {
+            const holdReasonText = `[선출력 취소송장] ${reason}`.slice(0, 300)
+            const needsUpdate =
+              !ord.isHeld
+              || ord.marketplaceCollectionStatus !== 'cancelled'
+              || classifyCancelOrHoldStatus(ord.marketplaceStatus) === null
+            if (needsUpdate) {
+              await tx
+                .update(orders)
+                .set({
+                  isHeld: true,
+                  holdReason: ord.holdReason?.trim() ? ord.holdReason : holdReasonText,
+                  heldAt: ord.heldAt ?? now,
+                  previousStatus: ord.isHeld ? ord.previousStatus : ord.status,
+                  marketplaceStatus:
+                    classifyCancelOrHoldStatus(ord.marketplaceStatus) !== null
+                      ? ord.marketplaceStatus
+                      : '취소요청',
+                  marketplaceCollectionStatus: 'cancelled',
+                  updatedAt: now,
+                })
+                .where(and(eq(orders.id, ord.id), eq(orders.userId, workspaceUserId)))
+              syncedOrderCount += 1
+              try {
+                await logOrderChange(
+                  {
+                    orderId: ord.id,
+                    userId: workspaceUserId,
+                    actorId: actorUserId,
+                    action: 'external.blocked_waybill_sync',
+                    title: '선출력 취소송장 등록에 따른 출고차단 설정',
+                    description: `${rawTracking} — ${reason}`,
+                    before: { status: ord.status, isHeld: ord.isHeld },
+                    after: { isHeld: true, trackingNumber: rawTracking },
+                  },
+                  tx,
+                )
+              } catch {
+                // Ignore optional change-log absence in minimal test DBs
+              }
+            }
+          }
+        }
+      }
+
+      // 2. Check existing cancelled_waybill_recalls row
+      const [existing] = await tx
+        .select()
+        .from(cancelledWaybillRecalls)
+        .where(
+          and(
+            eq(cancelledWaybillRecalls.userId, workspaceUserId),
+            eq(cancelledWaybillRecalls.normalizedTrackingNumber, normalizedTracking),
+          ),
+        )
+        .limit(1)
+
+      if (existing && existing.recallStatus === 'recalled_and_discarded' && !reopenRecalled) {
+        if (!dryRun && linkedOrderId && !existing.externalOrderId) {
+          await tx
+            .update(cancelledWaybillRecalls)
+            .set({ externalOrderId: linkedOrderId, updatedAt: now })
+            .where(eq(cancelledWaybillRecalls.id, existing.id))
+        }
+        return {
+          status: 'preserved_recalled' as const,
+          recallStatus: 'recalled_and_discarded' as const,
+          linkedOrderId: linkedOrderId ?? existing.externalOrderId ?? null,
+          syncedOrderCount,
+          preservedShippedOrder,
+          reasonCode: 'ALREADY_RECALLED_PRESERVED',
+          message: '이미 사무실 회수·폐기가 완료된 송장입니다. 완료 상태를 유지했습니다.',
+        }
+      }
+
+      const previewRow: CancelledWaybillRecallRow = {
+        id: existing?.id ?? 'preview',
+        userId: workspaceUserId,
+        normalizedTrackingNumber: normalizedTracking,
+        trackingNumber: rawTracking,
+        recallStatus: 'pending',
+        blockReasonCode: 'CANCELLED_ORDER_BLOCKED',
+        logisticsBlockedAt: existing?.logisticsBlockedAt ?? null,
+        logisticsBlockedCount: existing?.logisticsBlockedCount ?? 0,
+        logisticsBlockedBy: existing?.logisticsBlockedBy ?? null,
+        recalledAt: reopenRecalled ? null : (existing?.recalledAt ?? null),
+        recalledBy: reopenRecalled ? null : (existing?.recalledBy ?? null),
+        recalledByLabel: reopenRecalled ? null : (existing?.recalledByLabel ?? null),
+        sourceType: explicitSourceType,
+        externalMarketplaceId: normalizedMarketplace,
+        externalMarketplaceOrderId: marketplaceOrderId,
+        externalOrderId: linkedOrderId,
+        externalProductName: productName,
+        externalOptionName: optionName,
+        externalQuantity: quantity,
+        externalCancelStatus: cancelStatus,
+        externalReason: reason,
+        registeredBy,
+        registeredAt: existing?.registeredAt ?? now,
+        snapshot: {},
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      }
+      const extEval = buildExternalBlockedEvaluation(previewRow)
+      const snapshot = {
+        carrierName: '',
+        recallType: extEval.recallType,
+        recallTypeLabel: extEval.recallTypeLabel,
+        isPartialCancelCombined: false,
+        blockedOrders: extEval.blockedOrders,
+        remainingNormalOrders: [],
+      }
+
+      if (dryRun) {
+        return {
+          status: existing ? ('would_update' as const) : ('would_insert' as const),
+          recallStatus: 'pending' as const,
+          linkedOrderId,
+          syncedOrderCount,
+          preservedShippedOrder,
+          reasonCode: existing ? 'WOULD_UPDATE_BLOCKED_WAYBILL' : 'WOULD_INSERT_BLOCKED_WAYBILL',
+          message: existing
+            ? '기존 선출력 취소송장 차단 정보를 갱신할 예정입니다.'
+            : '신규 선출력 취소송장 차단·회수 대상으로 등록할 예정입니다.',
+        }
+      }
+
+      if (existing) {
+        await tx
+          .update(cancelledWaybillRecalls)
+          .set({
+            trackingNumber: rawTracking,
+            recallStatus: 'pending',
+            blockReasonCode: 'CANCELLED_ORDER_BLOCKED',
+            ...(reopenRecalled ? { recalledAt: null, recalledBy: null, recalledByLabel: null } : {}),
+            sourceType: explicitSourceType,
+            externalMarketplaceId: normalizedMarketplace,
+            externalMarketplaceOrderId: marketplaceOrderId ?? existing.externalMarketplaceOrderId,
+            externalOrderId: linkedOrderId ?? existing.externalOrderId,
+            externalProductName: productName ?? existing.externalProductName,
+            externalOptionName: optionName ?? existing.externalOptionName,
+            externalQuantity: quantity,
+            externalCancelStatus: cancelStatus,
+            externalReason: reason,
+            registeredBy,
+            registeredAt: existing.registeredAt ?? now,
+            snapshot,
+            updatedAt: now,
+          })
+          .where(eq(cancelledWaybillRecalls.id, existing.id))
+
+        return {
+          status: 'updated' as const,
+          recallStatus: 'pending' as const,
+          linkedOrderId: linkedOrderId ?? existing.externalOrderId ?? null,
+          syncedOrderCount,
+          preservedShippedOrder,
+          reasonCode: 'UPDATED_BLOCKED_WAYBILL',
+          message: '선출력 취소송장 차단·회수 정보를 갱신했습니다.',
+        }
+      }
+
+      await tx.insert(cancelledWaybillRecalls).values({
+        userId: workspaceUserId,
+        normalizedTrackingNumber: normalizedTracking,
+        trackingNumber: rawTracking,
+        recallStatus: 'pending',
+        blockReasonCode: 'CANCELLED_ORDER_BLOCKED',
+        sourceType: explicitSourceType,
+        externalMarketplaceId: normalizedMarketplace,
+        externalMarketplaceOrderId: marketplaceOrderId,
+        externalOrderId: linkedOrderId,
+        externalProductName: productName,
+        externalOptionName: optionName,
+        externalQuantity: quantity,
+        externalCancelStatus: cancelStatus,
+        externalReason: reason,
+        registeredBy,
+        registeredAt: now,
+        snapshot,
+        createdAt: now,
+        updatedAt: now,
+      })
+
+      return {
+        status: 'inserted' as const,
+        recallStatus: 'pending' as const,
+        linkedOrderId,
+        syncedOrderCount,
+        preservedShippedOrder,
+        reasonCode: 'INSERTED_BLOCKED_WAYBILL',
+        message: '선출력 취소송장을 물류 스캔 차단 및 사무실 회수 대상으로 등록했습니다.',
+      }
+    })
+
+    if (itemOutcome.linkedOrderId) linkedOrders += 1
+    syncedOrders += itemOutcome.syncedOrderCount
+    if (itemOutcome.status === 'inserted') inserted += 1
+    else if (itemOutcome.status === 'updated') updated += 1
+    else if (itemOutcome.status === 'would_insert') wouldInsert += 1
+    else if (itemOutcome.status === 'would_update') wouldUpdate += 1
+    else if (itemOutcome.status === 'preserved_recalled') preservedRecalled += 1
+
+    results.push({
+      index,
+      trackingNumber: rawTracking,
+      normalizedTrackingNumber: normalizedTracking,
+      marketplaceId: normalizedMarketplace,
+      marketplaceOrderId,
+      ...itemOutcome,
+    })
+  }
+
+  return {
+    ok: errors === 0,
+    dryRun,
+    reopenRecalled,
+    summary: {
+      received: rawItems.length,
+      inserted,
+      updated,
+      wouldInsert,
+      wouldUpdate,
+      preservedRecalled,
+      linkedOrders,
+      syncedOrders,
+      errors,
+    },
+    results,
+  }
+}
+
+export async function listExternalBlockedWaybills(
+  workspaceUserId: string,
+  statusFilter: 'pending' | 'recalled_and_discarded' | 'all' = 'all',
+) {
+  const conditions = [
+    eq(cancelledWaybillRecalls.userId, workspaceUserId),
+    inArray(cancelledWaybillRecalls.sourceType, ['external_preprint', 'manual_office']),
+  ]
+  if (statusFilter !== 'all') {
+    conditions.push(eq(cancelledWaybillRecalls.recallStatus, statusFilter))
+  }
+
+  const rows = await db
+    .select()
+    .from(cancelledWaybillRecalls)
+    .where(and(...conditions))
+    .orderBy(desc(cancelledWaybillRecalls.updatedAt))
+    .limit(500)
+
+  const items = rows.map((row) => ({
+    id: row.id,
+    trackingNumber: row.trackingNumber,
+    normalizedTrackingNumber: row.normalizedTrackingNumber,
+    sourceType: row.sourceType,
+    recallStatus: row.recallStatus,
+    marketplaceId: row.externalMarketplaceId,
+    marketplaceName: row.externalMarketplaceId
+      ? resolveMarketplaceDisplayName(row.externalMarketplaceId)
+      : '외부/사방넷',
+    marketplaceOrderId: row.externalMarketplaceOrderId,
+    linkedOrderId: row.externalOrderId,
+    productName: row.externalProductName,
+    optionName: row.externalOptionName,
+    quantity: row.externalQuantity ?? 1,
+    cancelStatus: row.externalCancelStatus,
+    reason: row.externalReason,
+    registeredBy: row.registeredBy,
+    registeredAt: row.registeredAt ? row.registeredAt.toISOString() : null,
+    logisticsBlockedAt: row.logisticsBlockedAt ? row.logisticsBlockedAt.toISOString() : null,
+    logisticsBlockedCount: row.logisticsBlockedCount,
+    recalledAt: row.recalledAt ? row.recalledAt.toISOString() : null,
+    recalledByLabel: row.recalledByLabel,
+  }))
+
+  return {
+    total: items.length,
+    pendingCount: items.filter((item) => item.recallStatus === 'pending').length,
+    items,
   }
 }

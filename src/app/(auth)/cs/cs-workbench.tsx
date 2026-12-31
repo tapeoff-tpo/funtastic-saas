@@ -50,9 +50,11 @@ import {
   type ClaimInspectionRecord,
 } from '@/lib/cs/claim-inspection'
 import {
+  ACTIVE_INQUIRY_STATUS_FILTER_OPTIONS,
   DEFAULT_INQUIRY_PAGE_SIZE,
   INQUIRY_PAGE_SIZE_OPTIONS,
   INQUIRY_STATUS_FILTER_OPTIONS,
+  isCompletedInquiryFilter,
   type InquiryReplyState,
   type InquiryReplyStatusFilterValue,
 } from '@/lib/cs/inquiry-reply'
@@ -347,28 +349,37 @@ export function CsWorkbench({
   const totalPages = Math.max(Math.ceil(total / pageSize), 1)
   const sourceLocked = Boolean(fixedSource)
   const isInquiryMode = fixedSource === 'inquiry'
+  const showCompletedHistory = isCompletedInquiryFilter(replyStatus)
 
   const mergedTickets = useMemo(
     () =>
-      tickets.map((ticket) => {
-        const override = localTicketOverrides[`${ticket.source}-${ticket.id}`]
-        if (!override) return ticket
-        const nextStatus = override.status ?? ticket.status
-        const nextInspection =
-          override.inspection !== undefined ? override.inspection : ticket.inspection
-        return {
-          ...ticket,
-          status: nextStatus,
-          statusLabel: override.statusLabel ?? ticket.statusLabel,
-          inspection: nextInspection,
-          needsLogistics:
-            ticket.source === 'claim'
-              ? nextInspection?.status !== 'done'
-              : ticket.needsLogistics,
-          needsMarketplaceReply: nextStatus !== 'completed' && nextStatus !== 'rejected' && nextStatus !== 'withdrawn',
-        }
-      }),
-    [tickets, localTicketOverrides],
+      tickets
+        .map((ticket) => {
+          const override = localTicketOverrides[`${ticket.source}-${ticket.id}`]
+          if (!override) return ticket
+          const nextStatus = override.status ?? ticket.status
+          const nextInspection =
+            override.inspection !== undefined ? override.inspection : ticket.inspection
+          return {
+            ...ticket,
+            status: nextStatus,
+            statusLabel: override.statusLabel ?? ticket.statusLabel,
+            inspection: nextInspection,
+            needsLogistics:
+              ticket.source === 'claim'
+                ? nextInspection?.status !== 'done'
+                : ticket.needsLogistics,
+            needsMarketplaceReply:
+              nextStatus !== 'completed' && nextStatus !== 'rejected' && nextStatus !== 'withdrawn',
+          }
+        })
+        .filter((ticket) => {
+          if (isInquiryMode && !showCompletedHistory && ticket.status === 'completed') {
+            return false
+          }
+          return true
+        }),
+    [tickets, localTicketOverrides, isInquiryMode, showCompletedHistory],
   )
 
   const activeSelected = useMemo(() => {
@@ -760,7 +771,10 @@ export function CsWorkbench({
               aria-label="답변 상태 필터"
               className="h-7 w-40 rounded border px-2 text-xs"
             >
-              {INQUIRY_STATUS_FILTER_OPTIONS.map((option) => (
+              {(showCompletedHistory
+                ? INQUIRY_STATUS_FILTER_OPTIONS
+                : ACTIVE_INQUIRY_STATUS_FILTER_OPTIONS
+              ).map((option) => (
                 <option key={option.value} value={option.value}>
                   {option.label}
                 </option>
@@ -1130,26 +1144,15 @@ export function CsWorkbench({
                 replyStatus === 'active' && scopedCompletedCount > 0 ? (
                   <div className="flex min-h-44 flex-col items-center justify-center gap-2.5 px-4 py-8 text-center">
                     <p className="text-sm text-gray-600">
-                      진행 중인 문의가 없습니다. 완료된 문의{' '}
-                      <span className="font-semibold text-gray-900">
-                        {scopedCompletedCount.toLocaleString('ko-KR')}건
-                      </span>
-                      을 보려면 상단의 [등록완료] 또는 [완료 포함]을 눌러주세요.
+                      처리할 미완료 문의가 없습니다.
                     </p>
                     <div className="flex flex-wrap items-center justify-center gap-2">
                       <Link
                         href={filterHref('replyStatus', 'completed')}
                         onClick={confirmNavigationIfDirty}
-                        className="inline-flex items-center rounded bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-emerald-700"
-                      >
-                        등록완료 {scopedCompletedCount.toLocaleString('ko-KR')}건 보기
-                      </Link>
-                      <Link
-                        href={filterHref('replyStatus', 'all')}
-                        onClick={confirmNavigationIfDirty}
                         className="inline-flex items-center rounded border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-50"
                       >
-                        완료 포함 전체 보기
+                        완료 내역 보기
                       </Link>
                     </div>
                   </div>

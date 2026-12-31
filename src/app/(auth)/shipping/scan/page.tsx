@@ -144,6 +144,26 @@ function OrderItemsList({ orders }: { orders: WaybillOrderSummary[] }) {
   )
 }
 
+const MANUAL_MARKETPLACE_OPTIONS = [
+  { value: 'ownerclan', label: '오너클랜' },
+  { value: 'ssgmall', label: 'SSG.COM (신세계몰)' },
+  { value: 'ably', label: '에이블리' },
+  { value: 'coupang', label: '쿠팡' },
+  { value: 'funtastic-b2b', label: '펀타스틱B2B' },
+  { value: 'naver', label: '네이버 스마트스토어' },
+  { value: 'domeggook', label: '도매꾹' },
+  { value: 'domesin', label: '도매의신' },
+  { value: 'onchannel', label: '온채널' },
+  { value: 'ohouse', label: '오늘의집' },
+  { value: 'elevenst', label: '11번가' },
+  { value: 'hyundai-hmall', label: '현대홈쇼핑' },
+  { value: 'cjonestyle', label: 'CJ온스타일' },
+  { value: 'zigzag', label: '지그재그' },
+  { value: 'banana-b2b', label: '바나나B2B' },
+  { value: 'toss-shopping', label: '토스쇼핑' },
+  { value: 'always', label: '올웨이즈' },
+] as const
+
 export default function ScanPage() {
   const logisticsInputRef = useRef<HTMLInputElement>(null)
   const officeInputRef = useRef<HTMLInputElement>(null)
@@ -175,6 +195,18 @@ export default function ScanPage() {
   const [completedRecalls, setCompletedRecalls] = useState<CancelledWaybillRecallListItem[]>([])
   const [pendingRecallCount, setPendingRecallCount] = useState(0)
   const [recallListTab, setRecallListTab] = useState<'pending' | 'completed'>('pending')
+  const [showManualForm, setShowManualForm] = useState(false)
+  const [manualSubmitting, setManualSubmitting] = useState(false)
+  const [manualError, setManualError] = useState<string | null>(null)
+  const [manualSuccess, setManualSuccess] = useState<string | null>(null)
+  const [manualTracking, setManualTracking] = useState('')
+  const [manualMarketplace, setManualMarketplace] = useState('ownerclan')
+  const [manualOrderId, setManualOrderId] = useState('')
+  const [manualProductName, setManualProductName] = useState('')
+  const [manualOptionName, setManualOptionName] = useState('')
+  const [manualQuantity, setManualQuantity] = useState('1')
+  const [manualCancelStatus, setManualCancelStatus] = useState<'cancel_requested' | 'cancelled'>('cancel_requested')
+  const [manualReason, setManualReason] = useState('사방넷 선출력 취소송장 — 사무실 회수 대상')
 
   const syncQueue = useCallback((next: ScanQueueItem[]) => {
     queueRef.current = next
@@ -518,6 +550,57 @@ export default function ScanPage() {
     if (e.key === 'Enter') {
       e.preventDefault()
       void submitOfficeRecallScan(officeInputValue)
+    }
+  }
+
+  const handleManualPreprintSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    unlockScanAudio()
+    const trimmedTracking = manualTracking.trim()
+    if (!trimmedTracking) {
+      setManualError('운송장번호를 입력해주세요.')
+      return
+    }
+    setManualSubmitting(true)
+    setManualError(null)
+    setManualSuccess(null)
+    try {
+      const qty = Math.max(1, Number.parseInt(manualQuantity, 10) || 1)
+      const res = await fetch('/api/bot/shipping/blocked-waybills', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          trackingNumber: trimmedTracking,
+          marketplace: manualMarketplace,
+          marketplaceOrderId: manualOrderId.trim() || undefined,
+          productName: manualProductName.trim() || undefined,
+          optionName: manualOptionName.trim() || undefined,
+          quantity: qty,
+          cancelStatus: manualCancelStatus,
+          reason: manualReason.trim() || '사방넷 선출력 취소송장 — 사무실 회수 대상',
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok || !data.ok) {
+        setManualError(data.error || data.results?.[0]?.message || '등록에 실패했습니다.')
+        return
+      }
+      const firstResult = data.results?.[0]
+      setManualSuccess(
+        firstResult?.status === 'preserved_recalled'
+          ? `운송장 ${trimmedTracking}: 이미 회수·폐기 완료된 송장입니다.`
+          : `운송장 ${trimmedTracking}이(가) 물류 스캔 차단 및 미회수 목록에 등록되었습니다.`,
+      )
+      setManualTracking('')
+      setManualOrderId('')
+      setManualProductName('')
+      setManualOptionName('')
+      setManualQuantity('1')
+      await loadRecalls()
+    } catch {
+      setManualError('등록 요청 중 네트워크 오류가 발생했습니다.')
+    } finally {
+      setManualSubmitting(false)
     }
   }
 
@@ -1028,10 +1111,139 @@ export default function ScanPage() {
                   최근 회수·폐기 완료 ({completedRecalls.length}건)
                 </button>
               </div>
-              <div className="text-xs text-white/60">
-                물류 미스캔 건도 운송장이 부여된 취소·보류 주문이면 자동 집계됩니다.
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowManualForm((prev) => !prev)
+                    setManualError(null)
+                    setManualSuccess(null)
+                  }}
+                  className="rounded-lg border border-amber-300/60 bg-amber-400/20 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-400/30"
+                >
+                  {showManualForm ? '수동 등록 닫기' : '+ 선출력 취소송장 수동 등록'}
+                </button>
+                <div className="text-xs text-white/60">
+                  물류 미스캔·사방넷 선출력 건도 자동 집계됩니다.
+                </div>
               </div>
             </div>
+
+            {showManualForm && (
+              <form
+                onSubmit={handleManualPreprintSubmit}
+                data-testid="manual-preprint-form"
+                className="mb-4 space-y-3 rounded-xl border border-amber-300/40 bg-indigo-950/90 p-4 text-xs"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="font-bold text-amber-200">
+                    사방넷·외부 선출력 취소송장 직접 차단/회수 등록 (SaaS 원주문·송장 미등록 건 지원)
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  <label className="space-y-1">
+                    <span className="text-white/75">운송장번호 *</span>
+                    <input
+                      type="text"
+                      required
+                      value={manualTracking}
+                      onChange={(e) => setManualTracking(e.target.value)}
+                      placeholder="예: 602367773612"
+                      className="w-full rounded-md border border-white/20 bg-black/40 px-2.5 py-2 font-mono text-white placeholder:text-white/35 focus:border-amber-300 focus:outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-white/75">판매처 *</span>
+                    <select
+                      value={manualMarketplace}
+                      onChange={(e) => setManualMarketplace(e.target.value)}
+                      className="w-full rounded-md border border-white/20 bg-slate-900 px-2.5 py-2 text-white focus:border-amber-300 focus:outline-none"
+                    >
+                      {MANUAL_MARKETPLACE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-white/75">주문번호 (선택)</span>
+                    <input
+                      type="text"
+                      value={manualOrderId}
+                      onChange={(e) => setManualOrderId(e.target.value)}
+                      placeholder="예: 2026123008453958480A"
+                      className="w-full rounded-md border border-white/20 bg-black/40 px-2.5 py-2 font-mono text-white placeholder:text-white/35 focus:border-amber-300 focus:outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-white/75">취소 구분</span>
+                    <select
+                      value={manualCancelStatus}
+                      onChange={(e) =>
+                        setManualCancelStatus(e.target.value as 'cancel_requested' | 'cancelled')
+                      }
+                      className="w-full rounded-md border border-white/20 bg-slate-900 px-2.5 py-2 text-white focus:border-amber-300 focus:outline-none"
+                    >
+                      <option value="cancel_requested">취소요청 (선출력 차단)</option>
+                      <option value="cancelled">취소완료</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="text-white/75">상품명 (권장)</span>
+                    <input
+                      type="text"
+                      value={manualProductName}
+                      onChange={(e) => setManualProductName(e.target.value)}
+                      placeholder="예: 컬린디 마사지 괄사 2종 SET"
+                      className="w-full rounded-md border border-white/20 bg-black/40 px-2.5 py-2 text-white placeholder:text-white/35 focus:border-amber-300 focus:outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-white/75">옵션 (선택)</span>
+                    <input
+                      type="text"
+                      value={manualOptionName}
+                      onChange={(e) => setManualOptionName(e.target.value)}
+                      placeholder="예: 베이지"
+                      className="w-full rounded-md border border-white/20 bg-black/40 px-2.5 py-2 text-white placeholder:text-white/35 focus:border-amber-300 focus:outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-white/75">수량</span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={manualQuantity}
+                      onChange={(e) => setManualQuantity(e.target.value)}
+                      className="w-full rounded-md border border-white/20 bg-black/40 px-2.5 py-2 font-mono text-white focus:border-amber-300 focus:outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1 sm:col-span-2 lg:col-span-3">
+                    <span className="text-white/75">사유 / 메모</span>
+                    <input
+                      type="text"
+                      value={manualReason}
+                      onChange={(e) => setManualReason(e.target.value)}
+                      className="w-full rounded-md border border-white/20 bg-black/40 px-2.5 py-2 text-white focus:border-amber-300 focus:outline-none"
+                    />
+                  </label>
+                  <div className="flex items-end">
+                    <button
+                      type="submit"
+                      disabled={manualSubmitting}
+                      className="w-full rounded-md bg-amber-300 px-3 py-2 font-extrabold text-slate-950 hover:bg-amber-200 disabled:opacity-50"
+                    >
+                      {manualSubmitting ? '등록 중...' : '차단·회수대상 등록'}
+                    </button>
+                  </div>
+                </div>
+                {manualError && <div className="font-semibold text-red-300">{manualError}</div>}
+                {manualSuccess && (
+                  <div className="font-semibold text-emerald-300">{manualSuccess}</div>
+                )}
+              </form>
+            )}
 
             {recallListTab === 'pending' ? (
               pendingRecalls.length === 0 ? (

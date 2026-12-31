@@ -152,6 +152,7 @@ const API_MENU_RULES: Array<[string, string[]]> = [
   ['/api/bot/health', ['/dashboard']],
   ['/api/bot/ingest', ['/orders/import', '/orders/claims', '/cs/inquiries', '/cs']],
   ['/api/bot/inquiries', ['/cs/inquiries']],
+  ['/api/bot/shipping/blocked-waybills', ['/shipping/scan', '/orders', '/shipping/held']],
   ['/api/cs/inquiries', ['/cs/inquiries']], ['/api/cs/claims', ['/orders/claims']],
   ['/api/cs/orders', ['/cs', '/cs/inquiries', '/orders/claims', '/orders']],
   ['/api/cs/collect', ['/cs/inquiries', '/orders/claims', '/cs']], ['/api/cs/barcode', ['/cs']],

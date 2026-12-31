@@ -122,6 +122,8 @@ const MARKETPLACE_ALIASES: Record<string, string> = {
   스페셜오퍼: 'specialoffer',
   ssgmall: 'ssgmall',
   ssg: 'ssgmall',
+  'ssg.com': 'ssgmall',
+  ssg닷컴: 'ssgmall',
   신세계몰: 'ssgmall',
   tobizon: 'tobizon',
   투비즈온: 'tobizon',

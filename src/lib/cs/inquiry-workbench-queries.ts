@@ -9,9 +9,11 @@ import {
 } from '@/lib/db/schema'
 import { MARKETPLACE_DISPLAY_NAMES } from '@/lib/marketplace/collect-options'
 import {
+  COMPLETED_INQUIRY_RAW_STATUSES,
   hasUnconfirmedPlaceholder,
   INQUIRY_REPLY_STATE_LABELS,
   INQUIRY_REPLY_STATES,
+  isCompletedInquiryFilter,
   isUndefinedInquiryReplyTableError,
   normalizeInquiryReplyStatusFilter,
   stateToSummaryBucket,
@@ -113,10 +115,42 @@ function isKnownReplyState(value: string): value is InquiryReplyState {
   return (INQUIRY_REPLY_STATES as readonly string[]).includes(value)
 }
 
+const COMPLETED_RAW_STATUS_SQL_LIST = COMPLETED_INQUIRY_RAW_STATUSES
+  .map((status) => `'${status.replace(/'/g, "''")}'`)
+  .join(', ')
+
+function buildRawDataCompletedSql(): SQL<boolean> {
+  const completedStatusList = sql.raw(COMPLETED_RAW_STATUS_SQL_LIST)
+
+  return sql<boolean>`(
+    NULLIF(BTRIM(COALESCE(${inquiries.rawData}->>'answer', '')), '') IS NOT NULL
+    OR NULLIF(BTRIM(COALESCE(${inquiries.rawData}->>'reply', '')), '') IS NOT NULL
+    OR LOWER(BTRIM(COALESCE(
+      NULLIF(${inquiries.rawData}->>'isAnswered', ''),
+      NULLIF(${inquiries.rawData}->>'is_answered', ''),
+      NULLIF(${inquiries.rawData}->>'answered', ''),
+      NULLIF(${inquiries.rawData}->>'closed', ''),
+      NULLIF(${inquiries.rawData}->>'completed', ''),
+      ''
+    ))) IN ('true', '1', 'yes', 'y')
+    OR LOWER(BTRIM(COALESCE(${inquiries.rawData}->>'originalStatus', ''))) IN (${completedStatusList})
+    OR LOWER(BTRIM(COALESCE(${inquiries.rawData}->>'original_status', ''))) IN (${completedStatusList})
+    OR LOWER(BTRIM(COALESCE(${inquiries.rawData}->>'answerStatus', ''))) IN (${completedStatusList})
+    OR LOWER(BTRIM(COALESCE(${inquiries.rawData}->>'answer_status', ''))) IN (${completedStatusList})
+    OR LOWER(BTRIM(COALESCE(${inquiries.rawData}->>'replyStatus', ''))) IN (${completedStatusList})
+    OR LOWER(BTRIM(COALESCE(${inquiries.rawData}->>'reply_status', ''))) IN (${completedStatusList})
+    OR LOWER(BTRIM(COALESCE(${inquiries.rawData}->>'status', ''))) IN (${completedStatusList})
+    OR LOWER(BTRIM(COALESCE(${inquiries.rawData}->>'state', ''))) IN (${completedStatusList})
+  )`
+}
+
 function buildEffectiveStateSql(withReplyJobsTable: boolean): SQL<string> {
+  const rawCompletedExpr = buildRawDataCompletedSql()
+
   if (!withReplyJobsTable) {
     return sql<string>`CASE
       WHEN ${inquiries.answeredAt} IS NOT NULL THEN 'completed'
+      WHEN ${rawCompletedExpr} THEN 'completed'
       WHEN COALESCE(${inquiries.rawData}, '{}'::jsonb)->'_csDraft'->>'status' = 'approved' THEN 'approved'
       WHEN COALESCE(${inquiries.rawData}, '{}'::jsonb) ? '_csDraft'
            AND COALESCE(${inquiries.rawData}->'_csDraft'->>'text', '') <> '' THEN 'drafted'
@@ -128,6 +162,7 @@ function buildEffectiveStateSql(withReplyJobsTable: boolean): SQL<string> {
     WHEN ${inquiryReplyJobs.state} = 'completed' THEN 'completed'
     WHEN ${inquiryReplyJobs.state} = 'processing' THEN 'processing'
     WHEN ${inquiries.answeredAt} IS NOT NULL THEN 'completed'
+    WHEN ${rawCompletedExpr} THEN 'completed'
     WHEN ${inquiryReplyJobs.state} IS NOT NULL THEN ${inquiryReplyJobs.state}
     WHEN COALESCE(${inquiries.rawData}, '{}'::jsonb)->'_csDraft'->>'status' = 'approved' THEN 'approved'
     WHEN COALESCE(${inquiries.rawData}, '{}'::jsonb) ? '_csDraft'
@@ -486,10 +521,18 @@ async function runInquiryWorkbenchQuery(
     }),
   ).sort((a, b) => a.marketplaceName.localeCompare(b.marketplaceName, 'ko-KR'))
 
-  const marketplaces = summaryRows.map((row) => ({
-    value: row.marketplaceId,
-    label: row.marketplaceName,
-  }))
+  const showCompletedHistory = isCompletedInquiryFilter(normalizedReplyStatus)
+  const marketplaces = summaryRows
+    .filter((row) => {
+      if (showCompletedHistory || row.marketplaceId === selectedMarketplace) return true
+      const activeCount =
+        row.counts.unanswered + row.counts.queued_processing + row.counts.failed_held
+      return activeCount > 0
+    })
+    .map((row) => ({
+      value: row.marketplaceId,
+      label: row.marketplaceName,
+    }))
 
   const tickets: CsTicket[] = inquiryRows.map((row) => {
     const answeredAt = row.answeredAt

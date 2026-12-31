@@ -41,14 +41,89 @@ export const INQUIRY_REPLY_EVENT_TYPES = [
 ] as const
 export type InquiryReplyEventType = (typeof INQUIRY_REPLY_EVENT_TYPES)[number]
 
-export const INQUIRY_SUMMARY_BUCKETS = [
+export const ACTIVE_INQUIRY_SUMMARY_BUCKETS = [
   { key: 'unanswered', label: '미답변', states: ['pending', 'drafted'] as const },
   { key: 'queued_processing', label: '등록대기·처리중', states: ['approved', 'processing'] as const },
   { key: 'failed_held', label: '보류·실패', states: ['held', 'failed'] as const },
+] as const
+
+export const INQUIRY_SUMMARY_BUCKETS = [
+  ...ACTIVE_INQUIRY_SUMMARY_BUCKETS,
   { key: 'completed', label: '등록완료', states: ['completed'] as const },
 ] as const
 
 export type InquirySummaryBucketKey = (typeof INQUIRY_SUMMARY_BUCKETS)[number]['key']
+
+export const COMPLETED_INQUIRY_RAW_STATUSES = [
+  'answered',
+  'completed',
+  'closed',
+  'resolved',
+  'done',
+  'replied',
+  '답변완료',
+  '처리완료',
+  '종결',
+  '종료',
+  '완료',
+] as const
+
+const COMPLETED_INQUIRY_RAW_STATUS_SET = new Set<string>(COMPLETED_INQUIRY_RAW_STATUSES)
+
+const RAW_COMPLETED_STATUS_KEYS = [
+  'originalStatus',
+  'original_status',
+  'answerStatus',
+  'answer_status',
+  'replyStatus',
+  'reply_status',
+  'status',
+  'state',
+] as const
+
+const RAW_COMPLETED_BOOLEAN_KEYS = [
+  'isAnswered',
+  'is_answered',
+  'answered',
+  'closed',
+  'completed',
+] as const
+
+export function isRawInquiryDataCompleted(
+  rawData: Record<string, unknown> | null | undefined,
+): boolean {
+  if (!rawData || typeof rawData !== 'object') return false
+
+  for (const answerKey of ['answer', 'reply'] as const) {
+    const val = rawData[answerKey]
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return true
+    }
+  }
+
+  for (const boolKey of RAW_COMPLETED_BOOLEAN_KEYS) {
+    const val = rawData[boolKey]
+    if (val === true || val === 1) return true
+    if (typeof val === 'string') {
+      const normalized = val.trim().toLowerCase()
+      if (normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'y') {
+        return true
+      }
+    }
+  }
+
+  for (const statusKey of RAW_COMPLETED_STATUS_KEYS) {
+    const val = rawData[statusKey]
+    if (typeof val === 'string') {
+      const normalized = val.trim().toLowerCase()
+      if (normalized && COMPLETED_INQUIRY_RAW_STATUS_SET.has(normalized)) {
+        return true
+      }
+    }
+  }
+
+  return false
+}
 
 export const ACTIVE_INQUIRY_REPLY_STATES: readonly InquiryReplyState[] = [
   'pending',
@@ -82,12 +157,17 @@ export type InquiryReplyStatusFilterValue =
   | 'failed'
   | 'held'
 
-export const INQUIRY_STATUS_FILTER_OPTIONS: ReadonlyArray<{
+export function isCompletedInquiryFilter(
+  replyStatus?: InquiryReplyStatusFilterValue | string | null,
+): boolean {
+  return replyStatus === 'completed' || replyStatus === 'all'
+}
+
+export const ACTIVE_INQUIRY_STATUS_FILTER_OPTIONS: ReadonlyArray<{
   value: InquiryReplyStatusFilterValue
   label: string
 }> = [
   { value: 'active', label: '진행·미답변 (완료 숨김)' },
-  { value: 'all', label: '전체 상태 (완료 포함)' },
   { value: 'unanswered', label: '미답변 (미작성+초안)' },
   { value: 'pending', label: '미답변 · 초안 없음' },
   { value: 'drafted', label: '미답변 · 초안 준비' },
@@ -97,7 +177,15 @@ export const INQUIRY_STATUS_FILTER_OPTIONS: ReadonlyArray<{
   { value: 'failed_held', label: '보류·실패' },
   { value: 'held', label: '보류' },
   { value: 'failed', label: '등록실패' },
+]
+
+export const INQUIRY_STATUS_FILTER_OPTIONS: ReadonlyArray<{
+  value: InquiryReplyStatusFilterValue
+  label: string
+}> = [
+  ...ACTIVE_INQUIRY_STATUS_FILTER_OPTIONS,
   { value: 'completed', label: '등록완료' },
+  { value: 'all', label: '전체 상태 (완료 포함)' },
 ]
 
 export function normalizeInquiryReplyStatusFilter(

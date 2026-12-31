@@ -7,6 +7,7 @@ import {
   extractUnconfirmedPlaceholderReason,
   hasUnconfirmedPlaceholder,
   INQUIRY_REPLY_STATES,
+  isRawInquiryDataCompleted,
   isUndefinedInquiryReplyTableError,
   UNCONFIRMED_PLACEHOLDER_APPROVE_ERROR,
   type InquiryAuthorType,
@@ -154,19 +155,21 @@ function buildReplySnapshot(
   rawData: Record<string, unknown> | null | undefined,
   job: typeof inquiryReplyJobs.$inferSelect | null,
 ): SerializedReplySnapshot {
+  const isCompletedByData = Boolean(inquiryAnsweredAt) || isRawInquiryDataCompleted(rawData)
+
   if (job) {
     const rawState = isKnownState(job.state) ? job.state : 'pending'
     const effectiveState: InquiryReplyState =
       rawState === 'completed' || rawState === 'processing'
         ? rawState
-        : inquiryAnsweredAt
+        : isCompletedByData
           ? 'completed'
           : rawState
     const completionSource: InquiryCompletionSource | null = isKnownCompletionSource(
       job.completionSource,
     )
       ? job.completionSource
-      : inquiryAnsweredAt
+      : isCompletedByData
         ? 'external'
         : null
     const completedAtDate = job.completedAt ?? inquiryAnsweredAt
@@ -217,11 +220,11 @@ function buildReplySnapshot(
     ? 'manual'
     : botText
       ? 'bot'
-      : inquiryAnsweredAt
+      : isCompletedByData
         ? 'external'
         : 'manual'
 
-  const state: InquiryReplyState = inquiryAnsweredAt
+  const state: InquiryReplyState = isCompletedByData
     ? 'completed'
     : legacyDraft?.status === 'approved'
       ? 'approved'

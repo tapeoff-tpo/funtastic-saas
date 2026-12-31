@@ -10,6 +10,7 @@ import { authenticateBotOrderBulkIdentity } from '@/lib/bot-ingest/auth'
 import { assertMenuAccess } from '@/lib/auth/menu-access'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { buildInboundReprintQueueView } from '@/lib/shipping/inbound-reprint-queue'
+import { buildInboundUnloadingPicklist } from '@/lib/shipping/inbound-unloading-picklist'
 
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
@@ -41,6 +42,8 @@ export async function GET(req: NextRequest) {
   const scheduleKey = req.nextUrl.searchParams.get('scheduleKey')?.trim() || null
   const rawFollowup = req.nextUrl.searchParams.get('followup')?.trim().toLowerCase()
   const followupFilter = rawFollowup === 'pending' ? 'pending' : 'all'
+  const rawIncludePicklist = req.nextUrl.searchParams.get('includePicklist')?.trim().toLowerCase()
+  const includePicklist = rawIncludePicklist === 'true' || rawIncludePicklist === '1'
 
   try {
     const view = await buildInboundReprintQueueView(workspaceUserId, {
@@ -48,7 +51,31 @@ export async function GET(req: NextRequest) {
       scheduleKey,
       followupFilter,
     })
-    return NextResponse.json({ ok: true, ...view }, { status: 200, headers: NO_STORE })
+
+    if (!includePicklist) {
+      return NextResponse.json({ ok: true, ...view }, { status: 200, headers: NO_STORE })
+    }
+
+    const picklistReport = await buildInboundUnloadingPicklist(workspaceUserId, {
+      targetDate: view.targetDate,
+      scheduleKey: view.selectedScheduleKey,
+      precomputedView: view,
+    })
+
+    return NextResponse.json(
+      {
+        ok: true,
+        ...view,
+        unloadingPicklist: picklistReport.unloadingPicklist,
+        unloadingPicklistSummary: picklistReport.summary,
+        unloadingPicklistOrderDetails: picklistReport.orderDetails,
+        unloadingPicklistNextVessel: picklistReport.nextVesselWaiting,
+        unloadingPicklistCancelBlocked: picklistReport.cancelBlocked,
+        unloadingPicklistShareText: picklistReport.shareText,
+        unloadingPicklistFilename: picklistReport.filename,
+      },
+      { status: 200, headers: NO_STORE },
+    )
   } catch (error) {
     console.error(
       '[Bot/ReprintQueue] Error:',

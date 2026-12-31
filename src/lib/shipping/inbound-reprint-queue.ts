@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs'
-import { and, asc, eq, inArray, ne, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import {
   cancelledWaybillRecalls,
@@ -8,6 +8,8 @@ import {
   chinaOutboundShipments,
   claims,
   companySettings,
+  costImportBatches,
+  costImportBatchItems,
   inboundScheduleItems,
   inboundSchedules,
   inventory,
@@ -71,6 +73,9 @@ export interface UnifiedInboundSupplyLine {
   normalizedProductName: string
   optionName: string | null
   expectedQty: number
+  boxNo: string | null
+  palletTag: string | null
+  location: string | null
 }
 
 export interface ReprintQueueItemAllocationDetail {
@@ -80,6 +85,10 @@ export interface ReprintQueueItemAllocationDetail {
   quantity: number
   matchedTodayQty: number
   shortageTodayQty: number
+  satisfiedByWarehouseStock?: boolean
+  matchedBoxNo?: string | null
+  matchedPalletTag?: string | null
+  matchedLocation?: string | null
   matchedSourceLabel: string | null
   matchedScheduleTitle: string | null
   nextExpectedDate: string | null
@@ -169,6 +178,9 @@ export interface InboundReprintQueueView {
     expectedQty: number
     allocatedQty: number
     remainingQty: number
+    boxNo: string | null
+    palletTag: string | null
+    location: string | null
     sourceLabel: string
     scheduleTitle: string
     expectedDate: string
@@ -260,7 +272,7 @@ function readNonNegativeIntOrNull(
   return null
 }
 
-function normalizeIsoDate(raw: string | null): string | null {
+export function normalizeIsoDate(raw: string | null): string | null {
   if (!raw) return null
   const trimmed = raw.trim()
   if (DATE_RE.test(trimmed)) return trimmed
@@ -271,15 +283,70 @@ function normalizeIsoDate(raw: string | null): string | null {
   return getKstTodayDateString(parsed)
 }
 
-function isOptionalTableMissingError(error: unknown): boolean {
+export function formatBoxNoToken(raw?: string | null): string | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed === '-') return null
+  if (trimmed.startsWith('#')) return trimmed
+  if (/^\d/.test(trimmed)) return `#${trimmed}`
+  return trimmed
+}
+
+export function mergeBoxNoSegments(
+  entries: ReadonlyArray<{ boxNo: string | null | undefined; qty?: number | null }>,
+): string | null {
+  const ordered: Array<{ label: string; qty: number }> = []
+  const byLabel = new Map<string, { label: string; qty: number }>()
+  for (const entry of entries) {
+    const label = formatBoxNoToken(entry.boxNo)
+    if (!label) continue
+    const q = typeof entry.qty === 'number' && Number.isFinite(entry.qty) && entry.qty > 0 ? Math.trunc(entry.qty) : 0
+    const existing = byLabel.get(label)
+    if (existing) {
+      existing.qty += q
+    } else {
+      const rec = { label, qty: q }
+      byLabel.set(label, rec)
+      ordered.push(rec)
+    }
+  }
+  if (ordered.length === 0) return null
+  if (ordered.length === 1) return ordered[0].label
+  return ordered
+    .map((item) => (item.qty > 0 ? `${item.label}(${item.qty})` : item.label))
+    .join(', ')
+}
+
+export function isOptionalTableMissingError(error: unknown): boolean {
   let curr: unknown = error
   for (let i = 0; i < 4 && curr && typeof curr === 'object'; i += 1) {
     const rec = curr as { code?: unknown; message?: unknown; cause?: unknown }
-    if (rec.code === '42P01') return true
+    if (rec.code === '42P01' || rec.code === '42703') return true
     if (typeof rec.message === 'string' && rec.message.includes('does not exist')) return true
     curr = rec.cause
   }
   return false
+}
+
+async function hasInboundScheduleItemBoxMetaColumns(): Promise<boolean> {
+  try {
+    const raw = await db.execute<{ columnName: string }>(sql`
+      SELECT column_name AS "columnName"
+      FROM information_schema.columns
+      WHERE table_schema = current_schema()
+        AND table_name = 'inbound_schedule_items'
+        AND column_name IN ('box_no', 'pallet_tag', 'location')
+    `)
+    const rows = Array.isArray(raw)
+      ? raw
+      : (raw && typeof raw === 'object' && 'rows' in raw && Array.isArray((raw as { rows: unknown }).rows))
+        ? (raw as { rows: Array<{ columnName: string }> }).rows
+        : []
+    const names = new Set(rows.map((r) => r.columnName))
+    return names.has('box_no') && names.has('pallet_tag') && names.has('location')
+  } catch {
+    return false
+  }
 }
 
 // ─── 1. Inbound Schedules (DaouOffice / Manual) Upsert ────────────────────────
@@ -292,6 +359,9 @@ export interface ParsedInboundScheduleItemInput {
   optionName: string | null
   expectedQty: number
   boxCount: number | null
+  boxNo: string | null
+  palletTag: string | null
+  location: string | null
   memo: string | null
 }
 
@@ -395,6 +465,22 @@ export function parseInboundSchedulePayload(
       optionName: readFirstNonEmptyText(rec, ['optionName', 'option_name', 'option', '옵션', '옵션명']),
       expectedQty,
       boxCount: readNonNegativeIntOrNull(rec, ['boxCount', 'box_count', 'boxes', '박스수']),
+      boxNo: formatBoxNoToken(
+        readFirstNonEmptyText(rec, ['boxNo', 'box_no', 'boxNumber', 'box_number', '입고박스', '박스번호', '박스']),
+      ),
+      palletTag: readFirstNonEmptyText(rec, ['palletTag', 'pallet_tag', 'pallet', '파레트', '파레트번호']),
+      location: readFirstNonEmptyText(rec, [
+        'location',
+        'pickingLocation',
+        'picking_location',
+        'warehouseLocation',
+        'warehouse_location',
+        'sectorCode',
+        '창고위치',
+        '피킹위치',
+        '적치위치',
+        '위치',
+      ]),
       memo: readFirstNonEmptyText(rec, ['memo', 'note', '비고']),
     })
   }
@@ -475,6 +561,7 @@ export async function upsertInboundSchedule(params: {
 
   let matchedProductCount = 0
   let totalQty = 0
+  const hasBoxMetaCols = await hasInboundScheduleItemBoxMetaColumns()
 
   const scheduleId = await db.transaction(async (tx) => {
     const [savedSchedule] = await tx
@@ -536,7 +623,7 @@ export async function upsertInboundSchedule(params: {
       if (matchedProd) matchedProductCount += 1
       totalQty += item.expectedQty
 
-      return {
+      const baseRow = {
         scheduleId: savedSchedule.id,
         userId: workspaceUserId,
         productId: matchedProd?.id ?? null,
@@ -552,14 +639,55 @@ export async function upsertInboundSchedule(params: {
         rawData: {
           originalSku: item.sku,
           matchedByProductMaster: Boolean(matchedProd),
+          ...(item.boxNo ? { boxNo: item.boxNo } : {}),
+          ...(item.palletTag ? { palletTag: item.palletTag } : {}),
+          ...(item.location ? { location: item.location } : {}),
         },
         createdAt: now,
         updatedAt: now,
       }
+
+      if (hasBoxMetaCols) {
+        return {
+          ...baseRow,
+          boxNo: item.boxNo,
+          palletTag: item.palletTag,
+          location: item.location,
+        }
+      }
+      return baseRow
     })
 
     if (rowsToInsert.length > 0) {
-      await tx.insert(inboundScheduleItems).values(rowsToInsert)
+      if (hasBoxMetaCols) {
+        await tx.insert(inboundScheduleItems).values(rowsToInsert)
+      } else {
+        for (const r of rowsToInsert) {
+          await tx.execute(sql`
+            INSERT INTO inbound_schedule_items (
+              schedule_id, user_id, product_id, sku, product_code, barcode,
+              product_name, normalized_product_name, option_name, expected_qty,
+              box_count, memo, raw_data, created_at, updated_at
+            ) VALUES (
+              ${r.scheduleId}::uuid,
+              ${r.userId}::uuid,
+              ${r.productId}::uuid,
+              ${r.sku},
+              ${r.productCode},
+              ${r.barcode},
+              ${r.productName},
+              ${r.normalizedProductName},
+              ${r.optionName},
+              ${r.expectedQty},
+              ${r.boxCount},
+              ${r.memo},
+              ${JSON.stringify(r.rawData)}::jsonb,
+              ${r.createdAt},
+              ${r.updatedAt}
+            )
+          `)
+        }
+      }
     }
 
     return savedSchedule.id
@@ -610,10 +738,52 @@ export async function loadUnifiedInboundSupply(
 
     if (schedRows.length > 0) {
       const schedIds = schedRows.map((s) => s.id)
-      const itemRows = await db
-        .select()
-        .from(inboundScheduleItems)
-        .where(inArray(inboundScheduleItems.scheduleId, schedIds))
+      const hasBoxMetaCols = await hasInboundScheduleItemBoxMetaColumns()
+      const itemRows = hasBoxMetaCols
+        ? await db
+            .select({
+              id: inboundScheduleItems.id,
+              scheduleId: inboundScheduleItems.scheduleId,
+              productId: inboundScheduleItems.productId,
+              sku: inboundScheduleItems.sku,
+              productCode: inboundScheduleItems.productCode,
+              barcode: inboundScheduleItems.barcode,
+              productName: inboundScheduleItems.productName,
+              normalizedProductName: inboundScheduleItems.normalizedProductName,
+              optionName: inboundScheduleItems.optionName,
+              expectedQty: inboundScheduleItems.expectedQty,
+              boxCount: inboundScheduleItems.boxCount,
+              boxNo: inboundScheduleItems.boxNo,
+              palletTag: inboundScheduleItems.palletTag,
+              location: inboundScheduleItems.location,
+              rawData: inboundScheduleItems.rawData,
+            })
+            .from(inboundScheduleItems)
+            .where(inArray(inboundScheduleItems.scheduleId, schedIds))
+        : (
+            await db
+              .select({
+                id: inboundScheduleItems.id,
+                scheduleId: inboundScheduleItems.scheduleId,
+                productId: inboundScheduleItems.productId,
+                sku: inboundScheduleItems.sku,
+                productCode: inboundScheduleItems.productCode,
+                barcode: inboundScheduleItems.barcode,
+                productName: inboundScheduleItems.productName,
+                normalizedProductName: inboundScheduleItems.normalizedProductName,
+                optionName: inboundScheduleItems.optionName,
+                expectedQty: inboundScheduleItems.expectedQty,
+                boxCount: inboundScheduleItems.boxCount,
+                rawData: inboundScheduleItems.rawData,
+              })
+              .from(inboundScheduleItems)
+              .where(inArray(inboundScheduleItems.scheduleId, schedIds))
+          ).map((r) => ({
+            ...r,
+            boxNo: null as string | null,
+            palletTag: null as string | null,
+            location: null as string | null,
+          }))
 
       const itemsBySched = new Map<string, typeof itemRows>()
       for (const item of itemRows) {
@@ -640,6 +810,20 @@ export async function loadUnifiedInboundSupply(
           if (normSku) {
             authoritativeDateSkuKeys.add(`${sched.expectedDate}::${normSku}`)
           }
+          const rawMeta =
+            item.rawData && typeof item.rawData === 'object'
+              ? (item.rawData as Record<string, unknown>)
+              : {}
+          const rawBoxNo =
+            item.boxNo
+            ?? readFirstNonEmptyText(rawMeta, ['boxNo', 'box_no', '입고박스', '박스번호'])
+          const rawPalletTag =
+            item.palletTag
+            ?? readFirstNonEmptyText(rawMeta, ['palletTag', 'pallet_tag', '파레트'])
+          const rawLocation =
+            item.location
+            ?? readFirstNonEmptyText(rawMeta, ['location', 'pickingLocation', 'warehouseLocation', '창고위치'])
+
           supplyLines.push({
             scheduleKey: sched.scheduleKey,
             title: sched.title,
@@ -656,6 +840,9 @@ export async function loadUnifiedInboundSupply(
             normalizedProductName: item.normalizedProductName || normalizeInboundMatchName(item.productName),
             optionName: item.optionName,
             expectedQty: item.expectedQty,
+            boxNo: formatBoxNoToken(rawBoxNo),
+            palletTag: rawPalletTag,
+            location: rawLocation,
           })
         }
 
@@ -770,6 +957,9 @@ export async function loadUnifiedInboundSupply(
           normalizedProductName: normalizeInboundMatchName(entry.productName),
           optionName: entry.optionName,
           expectedQty: entry.qty,
+          boxNo: null,
+          palletTag: null,
+          location: null,
         })
       }
 
@@ -884,6 +1074,9 @@ export async function loadUnifiedInboundSupply(
           normalizedProductName: normalizeInboundMatchName(line.productName),
           optionName: line.optionName,
           expectedQty: line.qty,
+          boxNo: null,
+          palletTag: null,
+          location: null,
         })
       }
 
@@ -992,6 +1185,9 @@ export async function loadUnifiedInboundSupply(
           normalizedProductName: normalizeInboundMatchName(item.productName),
           optionName: item.optionName,
           expectedQty: item.qty,
+          boxNo: null,
+          palletTag: null,
+          location: null,
         })
       }
       if (addedItems > 0) {
@@ -1012,8 +1208,256 @@ export async function loadUnifiedInboundSupply(
     if (!isOptionalTableMissingError(error)) throw error
   }
 
+  await enrichSupplyLinesWithBoxAndLocation(workspaceUserId, supplyLines)
   schedules.sort((a, b) => a.expectedDate.localeCompare(b.expectedDate) || a.title.localeCompare(b.title, 'ko-KR'))
   return { schedules, supplyLines }
+}
+
+/**
+ * Smart fallback enrichment for boxNo, palletTag, and warehouse picking location:
+ *  1) cost_import_batch_items (0081) matching same arrival_date + sku (supports multi-box SKU rows!)
+ *  2) cost_import_batch_items (0081) latest batch for the same sku
+ *  3) products.warehouse_location / products.metadata location
+ *  4) inventory.sector_code
+ */
+export async function enrichSupplyLinesWithBoxAndLocation(
+  workspaceUserId: string,
+  supplyLines: UnifiedInboundSupplyLine[],
+): Promise<void> {
+  if (supplyLines.length === 0) return
+
+  const normSkus = Array.from(
+    new Set(
+      supplyLines
+        .filter((line) => !line.boxNo || !line.palletTag || !line.location)
+        .map((line) => line.normalizedSku)
+        .filter(Boolean),
+    ),
+  )
+  if (normSkus.length === 0) return
+
+  interface CostBatchSkuMeta {
+    boxNo: string | null
+    palletTag: string | null
+    location: string | null
+  }
+  const batchMetaByDateSku = new Map<string, CostBatchSkuMeta>()
+  const batchMetaByLatestSku = new Map<string, CostBatchSkuMeta>()
+
+  // 1) Smart fallback from 0081 cost_import_batch_items + cost_import_batches
+  try {
+    const rawBatchRows = await db
+      .select({
+        batchId: costImportBatches.id,
+        arrivalDate: costImportBatches.arrivalDate,
+        batchCreatedAt: costImportBatches.createdAt,
+        lineNo: costImportBatchItems.lineNo,
+        sku: costImportBatchItems.sku,
+        boxNo: costImportBatchItems.boxNo,
+        palletTag: costImportBatchItems.palletTag,
+        location: costImportBatchItems.location,
+        quantity: costImportBatchItems.quantity,
+      })
+      .from(costImportBatchItems)
+      .innerJoin(costImportBatches, eq(costImportBatches.id, costImportBatchItems.batchId))
+      .where(
+        and(
+          eq(costImportBatchItems.userId, workspaceUserId),
+          inArray(sql`UPPER(TRIM(${costImportBatchItems.sku}))`, normSkus),
+        ),
+      )
+      .orderBy(
+        sql`${costImportBatches.arrivalDate} DESC NULLS LAST`,
+        desc(costImportBatches.createdAt),
+        asc(costImportBatchItems.lineNo),
+      )
+
+    // Group rows per (batchId, normSku) preserving batch recency order
+    const groupedOrder: Array<{
+      batchId: string
+      arrivalDate: string | null
+      normSku: string
+      rows: Array<{ boxNo: string | null; palletTag: string | null; location: string | null; qty: number }>
+    }> = []
+    const groupMap = new Map<string, (typeof groupedOrder)[number]>()
+
+    for (const row of rawBatchRows) {
+      const normSku = normalizeSkuKey(row.sku)
+      if (!normSku) continue
+      const gKey = `${row.batchId}::${normSku}`
+      let group = groupMap.get(gKey)
+      if (!group) {
+        group = {
+          batchId: row.batchId,
+          arrivalDate: row.arrivalDate ?? null,
+          normSku,
+          rows: [],
+        }
+        groupMap.set(gKey, group)
+        groupedOrder.push(group)
+      }
+      group.rows.push({
+        boxNo: row.boxNo ?? null,
+        palletTag: row.palletTag?.trim() || null,
+        location: row.location?.trim() || null,
+        qty: row.quantity ?? 0,
+      })
+    }
+
+    for (const group of groupedOrder) {
+      const mergedBoxNo = mergeBoxNoSegments(
+        group.rows.map((r) => ({ boxNo: r.boxNo, qty: r.qty })),
+      )
+      const palletTags = Array.from(
+        new Set(group.rows.map((r) => r.palletTag).filter((v): v is string => Boolean(v))),
+      )
+      const mergedPalletTag = palletTags.length > 0 ? palletTags.join(', ') : null
+      const firstLocation = group.rows.find((r) => r.location)?.location ?? null
+
+      const meta: CostBatchSkuMeta = {
+        boxNo: mergedBoxNo,
+        palletTag: mergedPalletTag,
+        location: firstLocation,
+      }
+
+      if (group.arrivalDate) {
+        const dateSkuKey = `${group.arrivalDate}::${group.normSku}`
+        if (!batchMetaByDateSku.has(dateSkuKey)) {
+          batchMetaByDateSku.set(dateSkuKey, meta)
+        }
+      }
+      if (!batchMetaByLatestSku.has(group.normSku)) {
+        batchMetaByLatestSku.set(group.normSku, meta)
+      }
+    }
+  } catch (error) {
+    if (!isOptionalTableMissingError(error)) throw error
+  }
+
+  // 2) Fallback location from products table (warehouse_location + metadata)
+  const productLocationBySku = new Map<string, string>()
+  try {
+    const prodRows = await db
+      .select({
+        internalSku: products.internalSku,
+        warehouseLocation: products.warehouseLocation,
+        metadata: products.metadata,
+      })
+      .from(products)
+      .where(
+        and(
+          eq(products.userId, workspaceUserId),
+          inArray(sql`UPPER(TRIM(${products.internalSku}))`, normSkus),
+        ),
+      )
+    for (const p of prodRows) {
+      const key = normalizeSkuKey(p.internalSku)
+      const meta = p.metadata && typeof p.metadata === 'object' ? (p.metadata as Record<string, unknown>) : {}
+      const loc =
+        (p.warehouseLocation && p.warehouseLocation.trim() && p.warehouseLocation.trim() !== '-'
+          ? p.warehouseLocation.trim()
+          : null)
+        ?? readFirstNonEmptyText(meta, [
+          'warehouseLocation',
+          'warehouse_location',
+          'pickingLocation',
+          'picking_location',
+          'location',
+          'sectorCode',
+          '창고위치',
+          '피킹위치',
+        ])
+      if (key && loc && !productLocationBySku.has(key)) {
+        productLocationBySku.set(key, loc)
+      }
+    }
+  } catch (error) {
+    if (!isOptionalTableMissingError(error)) throw error
+    // Minimal test schema without warehouse_location column: fall back to metadata only
+    try {
+      const prodMetaRows = await db
+        .select({
+          internalSku: products.internalSku,
+          metadata: products.metadata,
+        })
+        .from(products)
+        .where(
+          and(
+            eq(products.userId, workspaceUserId),
+            inArray(sql`UPPER(TRIM(${products.internalSku}))`, normSkus),
+          ),
+        )
+      for (const p of prodMetaRows) {
+        const key = normalizeSkuKey(p.internalSku)
+        const meta = p.metadata && typeof p.metadata === 'object' ? (p.metadata as Record<string, unknown>) : {}
+        const loc = readFirstNonEmptyText(meta, [
+          'warehouseLocation',
+          'warehouse_location',
+          'pickingLocation',
+          'picking_location',
+          'location',
+          'sectorCode',
+          '창고위치',
+          '피킹위치',
+        ])
+        if (key && loc && !productLocationBySku.has(key)) {
+          productLocationBySku.set(key, loc)
+        }
+      }
+    } catch (innerError) {
+      if (!isOptionalTableMissingError(innerError)) throw innerError
+    }
+  }
+
+  // 3) Fallback location from inventory.sector_code
+  const inventoryLocationBySku = new Map<string, string>()
+  try {
+    const invRows = await db
+      .select({
+        sku: inventory.sku,
+        sectorCode: sql<string | null>`MAX(NULLIF(TRIM(${inventory.sectorCode}), ''))`,
+      })
+      .from(inventory)
+      .where(
+        and(
+          eq(inventory.userId, workspaceUserId),
+          inArray(sql`UPPER(TRIM(${inventory.sku}))`, normSkus),
+        ),
+      )
+      .groupBy(inventory.sku)
+    for (const row of invRows) {
+      const key = normalizeSkuKey(row.sku)
+      const loc = row.sectorCode?.trim() || null
+      if (key && loc && loc !== '-' && !inventoryLocationBySku.has(key)) {
+        inventoryLocationBySku.set(key, loc)
+      }
+    }
+  } catch (error) {
+    if (!isOptionalTableMissingError(error)) throw error
+  }
+
+  // Apply smart fallbacks onto supplyLines
+  for (const line of supplyLines) {
+    const normSku = line.normalizedSku
+    if (!normSku) continue
+    const sameDateMeta = batchMetaByDateSku.get(`${line.expectedDate}::${normSku}`)
+    const latestMeta = batchMetaByLatestSku.get(normSku)
+
+    if (!line.boxNo) {
+      line.boxNo = sameDateMeta?.boxNo ?? latestMeta?.boxNo ?? null
+    }
+    if (!line.palletTag) {
+      line.palletTag = sameDateMeta?.palletTag ?? latestMeta?.palletTag ?? null
+    }
+    if (!line.location) {
+      line.location =
+        sameDateMeta?.location
+        ?? latestMeta?.location
+        ?? productLocationBySku.get(normSku)
+        ?? inventoryLocationBySku.get(normSku)
+        ?? null
+    }
+  }
 }
 
 // ─── 3. Order Component Expansion & Soldout Detection ─────────────────────────
@@ -1833,7 +2277,7 @@ export async function upsertUnshippedWaybills(params: {
 
 // ─── 6. FIFO Allocation & Reprint Queue View Builder ──────────────────────────
 
-function matchSupplyLinesForItem(
+export function matchSupplyLinesForItem(
   item: UnshippedReprintQueueItemPayload,
   lines: readonly UnifiedInboundSupplyLine[],
 ): UnifiedInboundSupplyLine[] {
@@ -1849,12 +2293,17 @@ function matchSupplyLinesForItem(
   }
   const normName = normalizeInboundMatchName(item.productName)
   if (normName && normName.length >= 2) {
-    return lines.filter(
-      (line) =>
+    return lines.filter((line) => {
+      // Never cross-match two different explicit SKUs (e.g. option 111723-0001 vs 111723-0002) by base name!
+      if (normSku && line.normalizedSku && line.normalizedSku !== normSku) {
+        return false
+      }
+      return (
         line.normalizedProductName === normName
         || (line.normalizedProductName.length >= 4 && line.normalizedProductName.includes(normName))
-        || (normName.length >= 4 && normName.includes(line.normalizedProductName)),
-    )
+        || (normName.length >= 4 && normName.includes(line.normalizedProductName))
+      )
+    })
   }
   return []
 }
@@ -2239,6 +2688,7 @@ export async function buildInboundReprintQueueView(
     const simulatedRemaining = targetPool.map((p) => p.remainingQty)
 
     let allItemsSatisfiedToday = rawItems.length > 0
+    let anyItemMatchedToday = false
     let anyItemHasTodayOrFutureSchedule = false
     let allMissingItemsHaveSchedule = true
 
@@ -2254,6 +2704,10 @@ export async function buildInboundReprintQueueView(
       let matchedTodayQty = 0
       let matchedSourceLabel: string | null = null
       let matchedScheduleTitle: string | null = null
+      const matchedBoxes: Array<{ boxNo: string | null; qty: number }> = []
+      const matchedPallets = new Set<string>()
+      let matchedLocation: string | null = null
+      const currentInventoryStock = item.sku ? (currentInvBySku.get(normalizeSkuKey(item.sku)) ?? 0) : 0
 
       const matchingTodayLines = matchSupplyLinesForItem(item, targetSupplyLines)
       const matchingPoolIndices = targetPool
@@ -2271,16 +2725,29 @@ export async function buildInboundReprintQueueView(
         tentativeDeductions.push({ poolIdx: idx, qty: take })
         if (!matchedSourceLabel) matchedSourceLabel = p.line.sourceLabel
         if (!matchedScheduleTitle) matchedScheduleTitle = p.line.title
+        if (p.line.boxNo) matchedBoxes.push({ boxNo: p.line.boxNo, qty: take })
+        if (p.line.palletTag) matchedPallets.add(p.line.palletTag)
+        if (!matchedLocation && p.line.location) matchedLocation = p.line.location
         matchedSourcesSet.add(p.line.sourceLabel)
         matchedSchedulesSet.add(p.line.title)
       }
+
+      if (matchedTodayQty > 0) {
+        anyItemMatchedToday = true
+      }
+
+      // Companion normal item inside a multi-item combined order:
+      // If NOT on today's inbound schedule (or still short) but existing warehouse shelf stock covers it,
+      // allow the combined order to ship today with "창고 선반 동반 피킹"!
+      const satisfiedByWarehouseStock =
+        remainingNeed > 0 && rawItems.length > 1 && currentInventoryStock >= remainingNeed
 
       // Check future schedules for any shortage (or overflow from today)
       const matchingFutureLines = matchSupplyLinesForItem(item, futureSupplyLines)
       const nextFuture = matchingFutureLines[0] ?? null
       const hadTodayScheduleAtAll = matchingTodayLines.length > 0
 
-      if (remainingNeed > 0) {
+      if (remainingNeed > 0 && !satisfiedByWarehouseStock) {
         allItemsSatisfiedToday = false
         if (nextFuture || hadTodayScheduleAtAll) {
           anyItemHasTodayOrFutureSchedule = true
@@ -2301,17 +2768,21 @@ export async function buildInboundReprintQueueView(
         optionName: item.optionName ?? null,
         quantity: needQty,
         matchedTodayQty,
-        shortageTodayQty: remainingNeed,
+        shortageTodayQty: satisfiedByWarehouseStock ? 0 : remainingNeed,
+        satisfiedByWarehouseStock,
+        matchedBoxNo: mergeBoxNoSegments(matchedBoxes),
+        matchedPalletTag: matchedPallets.size > 0 ? Array.from(matchedPallets).join(', ') : null,
+        matchedLocation,
         matchedSourceLabel,
         matchedScheduleTitle,
         nextExpectedDate: nextFuture?.expectedDate ?? null,
         nextScheduleTitle: nextFuture?.title ?? null,
         nextSourceLabel: nextFuture?.sourceLabel ?? null,
-        currentInventoryStock: item.sku ? (currentInvBySku.get(normalizeSkuKey(item.sku)) ?? 0) : 0,
+        currentInventoryStock,
       })
     }
 
-    if (allItemsSatisfiedToday) {
+    if (allItemsSatisfiedToday && anyItemMatchedToday) {
       // Commit FIFO deductions to targetPool!
       for (const ded of tentativeDeductions) {
         targetPool[ded.poolIdx].remainingQty -= ded.qty
@@ -2492,6 +2963,9 @@ export async function buildInboundReprintQueueView(
     expectedQty: p.line.expectedQty,
     allocatedQty: p.allocatedQty,
     remainingQty: p.remainingQty,
+    boxNo: p.line.boxNo,
+    palletTag: p.line.palletTag,
+    location: p.line.location,
     sourceLabel: p.line.sourceLabel,
     scheduleTitle: p.line.title,
     expectedDate: p.line.expectedDate,

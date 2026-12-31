@@ -159,7 +159,7 @@ const API_MENU_RULES: Array<[string, string[]]> = [
   ['/api/bot/trade', ['/purchasing/import-documents', '/purchasing/china-shipments', '/purchasing/inbound-board']],
   ['/api/bot/costs', ['/costs']],
   ['/api/costs/batches', ['/costs']],
-  ['/api/shipping/reprint-queue', ['/shipping/scan', '/orders', '/shipping/held']],
+  ['/api/shipping/reprint-queue', ['/shipping/scan', '/orders', '/shipping/held', '/purchasing/import-documents']],
   ['/api/cs/inquiries', ['/cs/inquiries']], ['/api/cs/claims', ['/orders/claims']],
   ['/api/cs/orders', ['/cs', '/cs/inquiries', '/orders/claims', '/orders']],
   ['/api/cs/collect', ['/cs/inquiries', '/orders/claims', '/cs']], ['/api/cs/barcode', ['/cs']],

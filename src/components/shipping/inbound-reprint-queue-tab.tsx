@@ -1,13 +1,52 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
+import { toast } from 'sonner'
 import type {
   InboundReprintQueueView,
   ReprintQueueEntryView,
 } from '@/lib/shipping/inbound-reprint-queue'
+import type {
+  InboundUnloadingPicklistSummary,
+  UnloadingPicklistSkuRow,
+} from '@/lib/shipping/inbound-unloading-picklist'
 
 interface InboundReprintQueueTabProps {
+  initialDate?: string
   onTodayCountChange?: (count: number) => void
+}
+
+interface InboundReprintQueueResponse extends InboundReprintQueueView {
+  unloadingPicklist?: UnloadingPicklistSkuRow[]
+  unloadingPicklistSummary?: InboundUnloadingPicklistSummary
+  unloadingPicklistShareText?: string
+  unloadingPicklistFilename?: string
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // Fallback below
+    }
+  }
+  if (typeof document === 'undefined') return false
+  try {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.setAttribute('readonly', '')
+    textarea.style.position = 'fixed'
+    textarea.style.top = '-9999px'
+    document.body.appendChild(textarea)
+    textarea.select()
+    const ok = document.execCommand('copy')
+    textarea.remove()
+    return ok
+  } catch {
+    return false
+  }
 }
 
 function formatKstDateTime(iso: string | null | undefined): string {
@@ -37,15 +76,21 @@ function getKstToday(): string {
   return `${y}-${m}-${d}`
 }
 
-export function InboundReprintQueueTab({ onTodayCountChange }: InboundReprintQueueTabProps) {
-  const [targetDate, setTargetDate] = useState(getKstToday)
+export function InboundReprintQueueTab({
+  initialDate,
+  onTodayCountChange,
+}: InboundReprintQueueTabProps) {
+  const [targetDate, setTargetDate] = useState(() => initialDate || getKstToday())
   const [selectedScheduleKey, setSelectedScheduleKey] = useState('')
   const [loading, setLoading] = useState(false)
-  const [data, setData] = useState<InboundReprintQueueView | null>(null)
+  const [data, setData] = useState<InboundReprintQueueResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [actionMessage, setActionMessage] = useState<string | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [exporting, setExporting] = useState(false)
+  const [picklistExporting, setPicklistExporting] = useState(false)
+  const [sharingPicklist, setSharingPicklist] = useState(false)
+  const [lastSharedText, setLastSharedText] = useState<string | null>(null)
   const [transitioning, setTransitioning] = useState(false)
   const [subTab, setSubTab] = useState<
     'today' | 'future' | 'unscheduled' | 'cancelled' | 'reprinted' | 'cancel_approval'
@@ -54,10 +99,12 @@ export function InboundReprintQueueTab({ onTodayCountChange }: InboundReprintQue
   // Manual inbound schedule form
   const [showScheduleForm, setShowScheduleForm] = useState(false)
   const [schedTitle, setSchedTitle] = useState('')
-  const [schedDate, setSchedDate] = useState(getKstToday)
+  const [schedDate, setSchedDate] = useState(() => initialDate || getKstToday())
   const [schedSku, setSchedSku] = useState('')
   const [schedProductName, setSchedProductName] = useState('')
   const [schedQty, setSchedQty] = useState('10')
+  const [schedBoxNo, setSchedBoxNo] = useState('')
+  const [schedLocation, setSchedLocation] = useState('')
   const [schedSubmitting, setSchedSubmitting] = useState(false)
 
   const loadQueue = useCallback(async () => {
@@ -67,11 +114,12 @@ export function InboundReprintQueueTab({ onTodayCountChange }: InboundReprintQue
       const sp = new URLSearchParams()
       if (targetDate) sp.set('date', targetDate)
       if (selectedScheduleKey) sp.set('scheduleKey', selectedScheduleKey)
+      sp.set('includePicklist', 'true')
       const res = await fetch(`/api/bot/shipping/reprint-queue?${sp.toString()}`, {
         method: 'GET',
         cache: 'no-store',
       })
-      const json = (await res.json()) as InboundReprintQueueView & { error?: string }
+      const json = (await res.json()) as InboundReprintQueueResponse & { error?: string }
       if (!res.ok) {
         setError(json.error || '재출력 대기열을 불러오지 못했습니다.')
         return
@@ -104,6 +152,100 @@ export function InboundReprintQueueTab({ onTodayCountChange }: InboundReprintQue
     const allIds = data.todayMatched.map((i) => i.id)
     const allSelected = allIds.length > 0 && allIds.every((id) => selectedIds.has(id))
     setSelectedIds(allSelected ? new Set() : new Set(allIds))
+  }
+
+  const handlePicklistXlsxDownload = async () => {
+    setPicklistExporting(true)
+    setError(null)
+    setActionMessage(null)
+    try {
+      const sp = new URLSearchParams()
+      if (targetDate) sp.set('date', targetDate)
+      if (selectedScheduleKey) sp.set('scheduleKey', selectedScheduleKey)
+      const res = await fetch(`/api/shipping/reprint-queue/picklist?${sp.toString()}`, {
+        method: 'GET',
+        cache: 'no-store',
+      })
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => null)) as { error?: string } | null
+        const msg = errJson?.error || '하차 즉시 분리 피킹표 생성에 실패했습니다.'
+        setError(msg)
+        toast.error(msg)
+        return
+      }
+      const blob = await res.blob()
+      const compactDate = (targetDate || getKstToday()).replace(/-/g, '')
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `하차즉시분리_피킹표_${compactDate}.xlsx`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+
+      const skuCount = res.headers.get('X-Picklist-Sku-Count') ?? '0'
+      const separateQty = res.headers.get('X-Picklist-Separate-Qty') ?? '0'
+      const orderCount = res.headers.get('X-Picklist-Order-Count') ?? '0'
+      const msg = `하차 즉시 분리 피킹표(.xlsx) 다운로드 완료 (${skuCount}종 · 총 ${separateQty}개 분리 → ${orderCount}송장 선출고 · PII 0건)`
+      setActionMessage(msg)
+      toast.success(msg)
+    } catch {
+      const msg = '하차 즉시 분리 피킹표 다운로드 중 오류가 발생했습니다.'
+      setError(msg)
+      toast.error(msg)
+    } finally {
+      setPicklistExporting(false)
+    }
+  }
+
+  const handleSharePicklistToPickle = async () => {
+    setSharingPicklist(true)
+    setError(null)
+    setActionMessage(null)
+    try {
+      const res = await fetch('/api/shipping/reprint-queue/share-picklist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          date: targetDate || undefined,
+          scheduleKey: selectedScheduleKey || undefined,
+        }),
+      })
+      const json = (await res.json().catch(() => null)) as {
+        ok?: boolean
+        error?: string
+        shareText?: string
+        webhookConfigured?: boolean
+        webhookSent?: boolean
+        summary?: InboundUnloadingPicklistSummary
+      } | null
+      if (!res.ok || !json?.ok || !json.shareText) {
+        const msg = json?.error || '피클 공유 요약 생성에 실패했습니다.'
+        setError(msg)
+        toast.error(msg)
+        return
+      }
+
+      setLastSharedText(json.shareText)
+      const copied = await copyTextToClipboard(json.shareText)
+      const webhookStatusText = json.webhookSent
+        ? '오카·피클 자동공유 웹훅 전송 완료'
+        : json.webhookConfigured
+          ? '클립보드 준비 완료 (웹훅 응답 대기)'
+          : '클립보드 바로 붙여넣기 가능'
+      const msg = copied
+        ? `피클 공유 요약이 클립보드에 복사되었습니다! (${webhookStatusText})`
+        : `피클 공유 요약이 생성되었습니다. 아래 요약 텍스트를 복사해 붙여넣으세요. (${webhookStatusText})`
+      setActionMessage(msg)
+      toast.success(msg)
+    } catch {
+      const msg = '피클 원클릭 공유 요청 중 네트워크 오류가 발생했습니다.'
+      setError(msg)
+      toast.error(msg)
+    } finally {
+      setSharingPicklist(false)
+    }
   }
 
   const handleCjReprintDownload = async () => {
@@ -209,6 +351,8 @@ export function InboundReprintQueueTab({ onTodayCountChange }: InboundReprintQue
               sku: schedSku.trim() || undefined,
               productName: schedProductName.trim() || schedSku.trim(),
               expectedQty: qty,
+              boxNo: schedBoxNo.trim() || undefined,
+              location: schedLocation.trim() || undefined,
             },
           ],
         }),
@@ -222,6 +366,8 @@ export function InboundReprintQueueTab({ onTodayCountChange }: InboundReprintQue
       setSchedSku('')
       setSchedProductName('')
       setSchedQty('10')
+      setSchedBoxNo('')
+      setSchedLocation('')
       setShowScheduleForm(false)
       setTargetDate(schedDate)
       await loadQueue()
@@ -467,7 +613,7 @@ export function InboundReprintQueueTab({ onTodayCountChange }: InboundReprintQue
       {showScheduleForm && (
         <form
           onSubmit={handleManualScheduleSubmit}
-          className="grid grid-cols-1 gap-3 rounded-xl border border-emerald-300/40 bg-emerald-950/60 p-4 text-xs sm:grid-cols-2 lg:grid-cols-6"
+          className="grid grid-cols-1 gap-3 rounded-xl border border-emerald-300/40 bg-emerald-950/60 p-4 text-xs sm:grid-cols-2 lg:grid-cols-8"
         >
           <label className="space-y-1">
             <span className="text-white/75">입고예정일 *</span>
@@ -520,6 +666,26 @@ export function InboundReprintQueueTab({ onTodayCountChange }: InboundReprintQue
               className="w-full rounded border border-white/20 bg-black/40 px-2 py-1.5 font-mono text-white"
             />
           </label>
+          <label className="space-y-1">
+            <span className="text-white/75">입고박스 번호</span>
+            <input
+              type="text"
+              value={schedBoxNo}
+              onChange={(e) => setSchedBoxNo(e.target.value)}
+              placeholder="예: #285"
+              className="w-full rounded border border-white/20 bg-black/40 px-2 py-1.5 font-mono text-white"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-white/75">창고 피킹위치</span>
+            <input
+              type="text"
+              value={schedLocation}
+              onChange={(e) => setSchedLocation(e.target.value)}
+              placeholder="예: (F2-U-1-6-5)"
+              className="w-full rounded border border-white/20 bg-black/40 px-2 py-1.5 font-mono text-white"
+            />
+          </label>
           <div className="flex items-end">
             <button
               type="submit"
@@ -539,7 +705,15 @@ export function InboundReprintQueueTab({ onTodayCountChange }: InboundReprintQue
       )}
       {actionMessage && (
         <div className="rounded-xl border border-emerald-300/60 bg-emerald-900/70 px-4 py-3 text-sm font-semibold text-emerald-100">
-          {actionMessage}
+          <div>{actionMessage}</div>
+          {lastSharedText && (
+            <pre
+              data-testid="pickle-share-preview"
+              className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-black/40 p-2.5 font-mono text-xs font-normal text-emerald-50"
+            >
+              {lastSharedText}
+            </pre>
+          )}
         </div>
       )}
 
@@ -633,6 +807,141 @@ export function InboundReprintQueueTab({ onTodayCountChange }: InboundReprintQue
         </div>
       )}
 
+      {/* Truck Unloading Immediate Separation Picklist Summary Card */}
+      {data && data.unloadingPicklist && data.unloadingPicklist.length > 0 && subTab === 'today' && (
+        <div
+          data-testid="unloading-picklist-summary-card"
+          className="rounded-2xl border-2 border-amber-300/60 bg-amber-950/35 p-4 shadow-lg"
+        >
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-black text-amber-200">
+                🚚 트럭 하차 즉시 분리 요약 표 (입고박스 #번호 · 분리수량 · 적치잔여)
+              </h3>
+              <p className="text-xs text-amber-100/80">
+                창고 선반 적치 전에 아래{' '}
+                <strong className="text-white">
+                  {data.unloadingPicklistSummary?.skuCount ?? data.unloadingPicklist.length}종{' '}
+                  {data.unloadingPicklistSummary?.totalSeparateQty ?? 0}개
+                </strong>
+                만 먼저 분리하면 미발송{' '}
+                <strong className="text-emerald-300">
+                  {data.unloadingPicklistSummary?.shippableOrderCount ?? 0}송장
+                </strong>
+                을 오늘 바로 선출고할 수 있습니다. (개인정보 PII 0건)
+              </p>
+            </div>
+            {(data.unloadingPicklistSummary?.cancelBlockedMatchingTodayCount ?? 0) > 0 && (
+              <span className="rounded-full border border-red-300/70 bg-red-600/80 px-2.5 py-1 text-xs font-extrabold text-white">
+                취소 출고금지 주의 {data.unloadingPicklistSummary?.cancelBlockedMatchingTodayCount}건 제외됨
+              </span>
+            )}
+          </div>
+          <div className="overflow-x-auto rounded-xl border border-white/15 bg-slate-950/60">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-white/15 bg-black/30 text-white/70">
+                <tr>
+                  <th className="px-3 py-2 text-center">순위</th>
+                  <th className="px-3 py-2">입고박스 #번호</th>
+                  <th className="px-3 py-2">창고 피킹위치</th>
+                  <th className="px-3 py-2">SKU</th>
+                  <th className="px-3 py-2">상품명 / 옵션</th>
+                  <th className="px-3 py-2 text-right">금일입고</th>
+                  <th className="px-3 py-2 text-right text-emerald-300">하차 분리</th>
+                  <th className="px-3 py-2 text-right">적치 잔여</th>
+                  <th className="px-3 py-2 text-right">송장수</th>
+                  <th className="px-3 py-2 text-center">수급</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {data.unloadingPicklist.map((row) => (
+                  <tr key={`pick-${row.rank}-${row.sku}`} className="hover:bg-white/5">
+                    <td className="px-3 py-2 text-center font-mono text-white/70">{row.rank}</td>
+                    <td className="whitespace-nowrap px-3 py-2">
+                      <span className="inline-flex rounded bg-amber-400/20 px-2 py-0.5 font-mono font-extrabold text-amber-200 ring-1 ring-amber-300/50">
+                        {row.boxNo ?? '미확인'}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 font-mono text-white/80">
+                      {row.location ?? '-'}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 font-mono text-sky-200">
+                      {row.sku}
+                    </td>
+                    <td className="px-3 py-2 text-white">
+                      <span data-no-translate className="font-semibold">
+                        {row.productDisplayName}
+                      </span>
+                      {row.hasCompanionNormalItems && (
+                        <span className="ml-1.5 rounded bg-sky-500/25 px-1.5 py-0.5 text-[10px] font-bold text-sky-200">
+                          합포장 동반정상
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-white/80">
+                      {row.inboundQty.toLocaleString('ko-KR')}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono font-black tabular-nums text-emerald-300">
+                      {row.separateQty.toLocaleString('ko-KR')}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-white/80">
+                      {row.remainingPutawayQty.toLocaleString('ko-KR')}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-white">
+                      {row.invoiceCount}
+                    </td>
+                    <td className="px-3 py-2 text-center">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                          row.supplyStatus === '충족'
+                            ? 'bg-emerald-500/25 text-emerald-200'
+                            : 'bg-red-500/30 text-red-100'
+                        }`}
+                      >
+                        {row.supplyStatus}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              {data.unloadingPicklistSummary && (
+                <tfoot className="border-t border-white/20 bg-white/10 font-extrabold text-white">
+                  <tr>
+                    <td className="px-3 py-2 text-center">합계</td>
+                    <td className="px-3 py-2 text-amber-200">
+                      {data.unloadingPicklistSummary.skuCount}종
+                    </td>
+                    <td className="px-3 py-2 text-white/60">-</td>
+                    <td className="px-3 py-2 text-white/60">-</td>
+                    <td className="px-3 py-2 text-white/85">
+                      즉시출고 {data.unloadingPicklistSummary.shippableOrderCount}송장
+                      {data.unloadingPicklistSummary.companionNormalLineCount > 0
+                        ? ` · 동반정상 ${data.unloadingPicklistSummary.companionNormalLineCount}건 창고선반 피킹`
+                        : ''}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      {data.unloadingPicklistSummary.totalInboundQty.toLocaleString('ko-KR')}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-emerald-300">
+                      {data.unloadingPicklistSummary.totalSeparateQty.toLocaleString('ko-KR')}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      {data.unloadingPicklistSummary.totalRemainingPutawayQty.toLocaleString('ko-KR')}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      {data.unloadingPicklistSummary.shippableOrderCount}
+                    </td>
+                    <td className="px-3 py-2 text-center text-emerald-200">
+                      {data.unloadingPicklistSummary.allSufficient ? '100%' : '확인'}
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Today's Inbound Supply Strip */}
       {data && data.todaySupplyBySku.length > 0 && subTab === 'today' && (
         <div className="rounded-xl border border-white/15 bg-slate-950/40 p-3 text-xs">
@@ -647,6 +956,16 @@ export function InboundReprintQueueTab({ onTodayCountChange }: InboundReprintQue
               >
                 <span className="font-mono font-bold text-sky-200">{sup.sku}</span>{' '}
                 <span className="text-white">{sup.productName}</span>
+                {sup.boxNo && (
+                  <span className="ml-1.5 rounded bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-200">
+                    박스 {sup.boxNo}
+                  </span>
+                )}
+                {sup.location && (
+                  <span className="ml-1 rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-white/75">
+                    {sup.location}
+                  </span>
+                )}
                 <span className="mx-1.5 text-white/40">|</span>
                 <span className="text-emerald-300">
                   입고 {sup.expectedQty} / 배정 {sup.allocatedQty} / 잔여 {sup.remainingQty}
@@ -674,6 +993,26 @@ export function InboundReprintQueueTab({ onTodayCountChange }: InboundReprintQue
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="picklist-xlsx-download-btn"
+                  onClick={() => void handlePicklistXlsxDownload()}
+                  disabled={picklistExporting}
+                  className="rounded-xl bg-amber-300 px-4 py-2.5 text-sm font-black text-slate-950 shadow hover:bg-amber-200 disabled:opacity-45"
+                >
+                  {picklistExporting
+                    ? '피킹표 생성 중...'
+                    : '📦 하차 즉시 분리 피킹표(.xlsx)'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="picklist-pickle-share-btn"
+                  onClick={() => void handleSharePicklistToPickle()}
+                  disabled={sharingPicklist}
+                  className="rounded-xl bg-violet-300 px-4 py-2.5 text-sm font-black text-slate-950 shadow hover:bg-violet-200 disabled:opacity-45"
+                >
+                  {sharingPicklist ? '공유 준비 중...' : '📲 피클 원클릭 공유'}
+                </button>
                 <button
                   type="button"
                   data-testid="cj-reprint-download-btn"

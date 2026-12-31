@@ -217,6 +217,7 @@ export default function ScanPage() {
   const scannedRef = useRef<Set<string>>(new Set())
 
   const [mode, setMode] = useState<ScanMode>('logistics')
+  const [initialReprintDate, setInitialReprintDate] = useState<string | undefined>(undefined)
   const [inputValue, setInputValue] = useState('')
   const [result, setResult] = useState<ScanResult | null>(null)
   const [queue, setQueue] = useState<ScanQueueItem[]>([])
@@ -310,6 +311,21 @@ export default function ScanPage() {
   useEffect(() => {
     void loadReprintCount()
   }, [loadReprintCount])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const sp = new URLSearchParams(window.location.search)
+    const tab = (sp.get('tab') || sp.get('mode') || '').trim().toLowerCase()
+    const dateParam = sp.get('date')?.trim()
+    if (dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam)) {
+      setInitialReprintDate(dateParam)
+    }
+    if (tab === 'reprint_queue' || tab === 'reprint' || tab === 'picklist') {
+      setMode('reprint_queue')
+    } else if (tab === 'office_recall' || tab === 'recall') {
+      setMode('office_recall')
+    }
+  }, [])
 
   useEffect(() => {
     refocus()
@@ -1816,7 +1832,10 @@ export default function ScanPage() {
           MODE 3: 미발송 입고대기 · 재출력 대기열 (전산 재고 반영 전 FIFO)
           ═══════════════════════════════════════════════════════════════════ */}
       {mode === 'reprint_queue' && (
-        <InboundReprintQueueTab onTodayCountChange={setTodayReprintMatchCount} />
+        <InboundReprintQueueTab
+          initialDate={initialReprintDate}
+          onTodayCountChange={setTodayReprintMatchCount}
+        />
       )}
     </div>
   )

@@ -22,20 +22,56 @@ export interface OrcaWaybillCancelRecalledPayload {
   recalledAt: string
 }
 
-export async function notifyOrcaWaybillCancelRecalled(
-  payload: OrcaWaybillCancelRecalledPayload,
-): Promise<boolean> {
+export interface OrcaInboundPicklistShareItem {
+  rank: number
+  sku: string
+  productDisplayName: string
+  location: string | null
+  boxNo: string | null
+  palletTag: string | null
+  inboundQty: number
+  separateQty: number
+  remainingPutawayQty: number
+  invoiceCount: number
+  supplyStatus: string
+}
+
+export interface OrcaInboundPicklistSharePayload {
+  event: 'inbound.picklist_share_requested'
+  targetDate: string
+  selectedScheduleKey: string | null
+  requestedBy: string
+  requestedAt: string
+  summary: {
+    skuCount: number
+    totalInboundQty: number
+    totalSeparateQty: number
+    totalRemainingPutawayQty: number
+    shippableOrderCount: number
+    companionNormalLineCount: number
+    nextVesselSkuCount: number
+    nextVesselQty: number
+    cancelBlockedCount: number
+    cancelBlockedMatchingTodayCount: number
+    allSufficient: boolean
+  }
+  unloadingPicklist: OrcaInboundPicklistShareItem[]
+  cancelBlockedMatchingTodayCount: number
+  shareText: string
+}
+
+async function postOrcaWebhook(payload: unknown): Promise<{ configured: boolean; sent: boolean }> {
   const rawUrl = process.env.ORCA_INQUIRY_WEBHOOK_URL?.trim()
-  if (!rawUrl) return false
+  if (!rawUrl) return { configured: false, sent: false }
 
   let parsedUrl: URL
   try {
     parsedUrl = new URL(rawUrl)
   } catch {
-    return false
+    return { configured: false, sent: false }
   }
   if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-    return false
+    return { configured: false, sent: false }
   }
 
   try {
@@ -45,8 +81,21 @@ export async function notifyOrcaWaybillCancelRecalled(
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(4000),
     })
-    return res.ok
+    return { configured: true, sent: res.ok }
   } catch {
-    return false
+    return { configured: true, sent: false }
   }
+}
+
+export async function notifyOrcaWaybillCancelRecalled(
+  payload: OrcaWaybillCancelRecalledPayload,
+): Promise<boolean> {
+  const result = await postOrcaWebhook(payload)
+  return result.sent
+}
+
+export async function notifyOrcaInboundPicklistShareRequested(
+  payload: OrcaInboundPicklistSharePayload,
+): Promise<{ configured: boolean; sent: boolean }> {
+  return postOrcaWebhook(payload)
 }

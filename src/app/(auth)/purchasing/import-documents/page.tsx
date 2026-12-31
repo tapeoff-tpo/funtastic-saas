@@ -11,6 +11,7 @@ import { listTradeShipments } from '@/lib/trade/trade-shipments'
 import { isUnipassConfigured } from '@/lib/trade/unipass'
 import { ImportDocumentsWorkspace } from './import-documents-workspace'
 import { TradeShipmentsPipelineBoard } from './trade-shipments-pipeline-board'
+import { InboundPicklistQuickActions } from '@/components/shipping/inbound-picklist-quick-actions'
 
 export const metadata: Metadata = { title: '무역서류 · 통관·배차 현황' }
 
@@ -94,7 +95,10 @@ export default async function ImportDocumentsPage({
           </Link>
         </nav>
       </div>
-      <HistoricalTradeLink page="import-documents" />
+      <div className="flex flex-wrap items-center gap-2">
+        <InboundPicklistQuickActions />
+        <HistoricalTradeLink page="import-documents" />
+      </div>
     </div>
 
     {activeView === 'pipeline' ? (

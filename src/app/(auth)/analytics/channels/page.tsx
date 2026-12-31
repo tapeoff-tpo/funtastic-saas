@@ -46,6 +46,21 @@ export default async function ChannelAnalyticsPage({ searchParams }: PageProps) 
         <nav aria-label="매출 분석 보기" className="flex flex-wrap gap-2"><FilterLink href={viewHref('/analytics/channels', period)} active>채널별</FilterLink><FilterLink href={viewHref('/analytics/products', period)}>상품별</FilterLink><FilterLink href="/analytics/clearance">재고정리 운영</FilterLink><FilterLink href="/analytics/short-meeting">숏미팅</FilterLink></nav>
       </header>
 
+      <div className="flex flex-col gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="text-sm font-semibold text-indigo-950">📊 월별 매출보고 · 손익 분석 대시보드</p>
+          <p className="text-xs text-indigo-800/80">
+            19개 시트 부가세·수수료·원가·배송/박스비 손익 산식, 2025~2026 추이, 2026년 12월 최종 마감 분석을 한눈에 확인합니다.
+          </p>
+        </div>
+        <Link
+          href="/analytics/sales-report"
+          className="inline-flex h-9 shrink-0 items-center justify-center rounded-md bg-indigo-600 px-4 text-sm font-medium text-white hover:bg-indigo-700"
+        >
+          월별 매출보고 바로가기
+        </Link>
+      </div>
+
       <AnalyticsPeriodSelector path="/analytics/channels" period={period} />
 
       <section className="grid gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(320px,0.65fr)]">

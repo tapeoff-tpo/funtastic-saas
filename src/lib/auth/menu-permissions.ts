@@ -35,6 +35,7 @@ export const MENU_PERMISSION_GROUPS = [
     ['/operations/detail-pages', '상세페이지 제작'], ['/operations/deal-calendar', '딜 캘린더'],
   ] },
   { title: '매출분석', items: [
+    ['/analytics/sales-report', '월별 매출보고'],
     ['/analytics', '매출분석'], ['/analytics/data-uploads', '자료 업로드'], ['/analytics/clearance', '재고정리 운영'], ['/analytics/settlements', '정산 캘린더'],
     ['/analytics/rocket-outbound', '로켓배송/대량 매출'], ['/analytics/short-meeting', '숏미팅'],
     ['/analytics/sabangnet-review', '사방넷 검수'],
@@ -116,6 +117,9 @@ export function canAccessPage(access: MenuAccess, href: string): boolean {
   if (matches(path, '/purchasing/shipment-cost-analysis')) {
     return canUseMenu(access, '/purchasing/shipment-cost-analysis') || canUseMenu(access, '/purchasing/shipment-costs')
   }
+  if (matches(path, '/analytics/sales-report')) {
+    return canUseMenu(access, '/analytics/sales-report') || canUseMenu(access, '/analytics')
+  }
   if (path === PRODUCT_OPERATIONS_PATH) return PRODUCT_OPERATIONS_TABS.some((tab) => tab.menus.some((menu) => canUseMenu(access, menu)))
   if (['/', '/access-denied', '/settings', '/settings/account', '/settings/menu', '/change-password', '/manifest.webmanifest', '/favicon.ico', '/window.svg', '/vercel.svg', '/next.svg', '/globe.svg', '/file.svg'].includes(path)) return true
   if (matches(path, '/downloads')) {
@@ -158,6 +162,8 @@ const API_MENU_RULES: Array<[string, string[]]> = [
   ['/api/bot/shipping/reprint-queue', ['/shipping/scan', '/orders', '/shipping/held']],
   ['/api/bot/trade', ['/purchasing/import-documents', '/purchasing/china-shipments', '/purchasing/inbound-board']],
   ['/api/bot/costs', ['/costs']],
+  ['/api/bot/analytics', ['/analytics', '/analytics/sales-report']],
+  ['/api/analytics/sales-report', ['/analytics', '/analytics/sales-report']],
   ['/api/costs/batches', ['/costs']],
   ['/api/shipping/reprint-queue', ['/shipping/scan', '/orders', '/shipping/held']],
   ['/api/cs/inquiries', ['/cs/inquiries']], ['/api/cs/claims', ['/orders/claims']],

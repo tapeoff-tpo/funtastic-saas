@@ -206,9 +206,8 @@ describe('/orders/claims redesigned 25-mall control tower', () => {
       expect.objectContaining({ claimStatus: 'open' }),
     )
 
-    // 2. Unified 4-tab workspace switcher
-    const switcher = screen.getByTestId('cs-workspace-switcher')
-    expect(within(switcher).getByRole('link', { name: /클레임 관리/ })).toHaveAttribute('aria-current', 'page')
+    // 2. No redundant top workspace switcher (sidebar + top Keep-Alive tabs handle switching)
+    expect(screen.queryByTestId('cs-workspace-switcher')).not.toBeInTheDocument()
 
     // 3. 4 traffic-light urgent alert banner cards with one-click filter hrefs
     expect(screen.getByTestId('urgent-card-issue-hold')).toHaveAttribute('href', '/orders/claims?urgent=issue_hold')

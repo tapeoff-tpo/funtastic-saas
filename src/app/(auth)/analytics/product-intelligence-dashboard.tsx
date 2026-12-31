@@ -5,7 +5,6 @@ import {
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
-  Building2,
   Download,
   Flame,
   Loader2,
@@ -20,7 +19,6 @@ import {
   Warehouse,
   X,
 } from 'lucide-react'
-import { AnalyticsHubNav } from '@/components/analytics/analytics-hub-nav'
 import { formatUnitCostSourceLabel } from '@/lib/analytics/product-intelligence-formulas'
 import type {
   BestProductRow,
@@ -299,9 +297,6 @@ export function ProductIntelligenceDashboard({
 
   return (
     <div className="space-y-5">
-      {/* Shared Top Switcher Navigation Bar */}
-      <AnalyticsHubNav active="intelligence" />
-
       {/* Header + Smart Period & Entity Controls */}
       <section className="rounded-xl border bg-card p-4 shadow-xs">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -375,13 +370,16 @@ export function ProductIntelligenceDashboard({
             })}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="사업자 구분 필터">
-            <Building2 className="mr-0.5 size-4 text-muted-foreground" />
+          <div
+            className="inline-flex items-center rounded-lg border bg-muted/40 p-0.5 text-xs font-semibold"
+            role="tablist"
+            aria-label="사업자 선택"
+          >
             {(
               [
-                { key: 'all', label: '종합 전체' },
-                { key: 'tapeoff', label: '테이포프 (법인)' },
-                { key: 'belload', label: '벨로드 (개인)' },
+                { key: 'all', label: '종합' },
+                { key: 'tapeoff', label: '테이포프' },
+                { key: 'belload', label: '벨로드' },
               ] as const
             ).map((ent) => {
               const active = entity === ent.key
@@ -392,10 +390,14 @@ export function ProductIntelligenceDashboard({
                   role="tab"
                   aria-selected={active}
                   onClick={() => handleEntityChange(ent.key)}
-                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  className={`rounded-md px-2.5 py-1 transition-colors ${
                     active
-                      ? 'border-slate-900 bg-slate-900 text-white'
-                      : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
+                      ? ent.key === 'tapeoff'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : ent.key === 'belload'
+                          ? 'bg-teal-600 text-white shadow-xs'
+                          : 'bg-background text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {ent.label}

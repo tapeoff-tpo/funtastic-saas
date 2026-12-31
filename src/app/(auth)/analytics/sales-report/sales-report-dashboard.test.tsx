@@ -5,6 +5,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { SalesReportDashboard } from './sales-report-dashboard'
 import type { SalesReportDetailResponse } from '@/lib/analytics/sales-report-types'
 
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
+}))
+
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
@@ -488,14 +492,37 @@ function makeFixture(): SalesReportDetailResponse {
 }
 
 describe('SalesReportDashboard UI', () => {
-  it('renders executive KPIs, dual snapshot switcher, 3-group breakdown, and SKU margin tab', () => {
+  it('renders executive KPIs (4 balanced cards), title outside control box, no progress card or snapshot switcher, and SKU margin tab', () => {
     render(<SalesReportDashboard initialData={makeFixture()} />)
 
-    expect(screen.getByText('월별 매출보고 · 손익 분석 대시보드')).toBeInTheDocument()
+    const heading = screen.getByRole('heading', { name: '월별 매출보고 · 손익 분석 대시보드' })
+    expect(heading).toBeInTheDocument()
+    // Title & compact 1-line subtitle live outside the slim control <header> box
+    expect(heading.closest('header')).toBeNull()
+    const subtitle = screen.getByTestId('sales-report-subtitle')
+    expect(subtitle).toHaveTextContent('최종 마감 통합 분석')
+    expect(subtitle).toHaveTextContent('2026-12-01 ~ 2026-12-31')
+    expect(subtitle.closest('header')).toBeNull()
+
+    // Removed clutter UI must not appear
+    expect(screen.queryByText(/당월 진행률/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/스냅샷 전환 비교/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/사업자 구분 필터/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/2026년 12월 확정 보고본/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/12\/25 엑셀 확정분/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/연말 6일 매출 증가폭/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/무료배송 · 센터입고 물류비 적자 Top 경보/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/배송비 적자·무배 잠식 채널만 보기/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/무배잠식/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/센터물류/)).not.toBeInTheDocument()
+
+    // Balanced 4-card KPI grid
+    const kpiSection = screen.getByLabelText('핵심 경영 KPI')
+    expect(kpiSection.className).toContain('xl:grid-cols-4')
+    expect(kpiSection.children).toHaveLength(4)
+
     expect(screen.getAllByText('1.97억').length).toBeGreaterThanOrEqual(1)
     expect(screen.getAllByText('31.96%').length).toBeGreaterThanOrEqual(2)
-    expect(screen.getByText(/12\/25 엑셀 확정분 \+ 12\/26~12\/31 연말 6일 추가분 정밀 결합 완료/)).toBeInTheDocument()
-    expect(screen.getByText(/2026년 12월 확정 보고본/)).toBeInTheDocument()
 
     // Switch to SKU contribution & margin grade tab
     fireEvent.click(screen.getByRole('tab', { name: /품목별 기여도·마진 등급/ }))
@@ -507,37 +534,49 @@ describe('SalesReportDashboard UI', () => {
     expect(screen.getByText('저마진 점검 테스트 상품')).toBeInTheDocument()
     expect(screen.queryByText('푸어드 손잡이형 쌀통2kg')).not.toBeInTheDocument()
 
-    // Open Excel upload modal
-    fireEvent.click(screen.getByRole('button', { name: /엑셀\(\(보고\) 양식\) 업로드/ }))
-    expect(screen.getByRole('dialog', { name: '엑셀 매출보고 업로드' })).toBeInTheDocument()
+    // No redundant top hub nav bar
+    expect(screen.queryByRole('navigation', { name: '매출 · 상품 분석 전환' })).not.toBeInTheDocument()
+
+    // Open unified manual data & bulk sales upload modal
+    fireEvent.click(screen.getByRole('button', { name: /자료 · 대량매출 업로드/ }))
+    expect(screen.getByRole('dialog', { name: '자료 · 매출 업로드' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: /로켓·대량매출 · 수기 자료 업로드/ }))
+    expect(screen.getByRole('link', { name: /사방넷·배송비·수수료 수기 자료 업로드/ })).toHaveAttribute(
+      'href',
+      '/analytics/data-uploads',
+    )
+    expect(screen.getByRole('link', { name: /로켓·대량 매출 등록 이력 보기/ })).toHaveAttribute(
+      'href',
+      '/analytics/rocket-outbound',
+    )
   })
 
-  it('switches business entity tabs (All / Tapeoff / Belload) and filters shipping deficit channels', () => {
+  it('switches compact business entity tabs (종합 / 테이포프 / 벨로드) and renders clean shipping P&L without deficit alert clutter', () => {
     render(<SalesReportDashboard initialData={makeFixture()} />)
 
-    // Shipping P&L Bridge & Erosion Alerts render on initial load
-    expect(screen.getByText('배송비 손익 브릿지 (Shipping P&L Bridge)')).toBeInTheDocument()
-    expect(screen.getByText(/무료배송 · 센터입고 물류비 적자 Top 경보/)).toBeInTheDocument()
-    expect(screen.getByText('센터입고 물류비 부담')).toBeInTheDocument()
-    expect(screen.getByText(/무배 택배비 잠식 주의/)).toBeInTheDocument()
+    // Compact 3-segment entity toggle inside single control bar
+    expect(screen.getByRole('tab', { name: '종합' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: '테이포프' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '벨로드' })).toBeInTheDocument()
 
-    // Switch to Belload (개인) tab -> KPIs and channel table immediately update to Belload only
-    fireEvent.click(screen.getByRole('tab', { name: /③ 벨로드 \(개인\)/ }))
+    // Shipping P&L Bridge renders cleanly without deficit alert clutter
+    expect(screen.getByText('배송비 손익 브릿지 (Shipping P&L Bridge)')).toBeInTheDocument()
+    expect(screen.queryByText(/무료배송 · 센터입고 물류비 적자 Top 경보/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/센터입고 물류비 부담/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/무배 택배비 잠식 주의/)).not.toBeInTheDocument()
+
+    // Switch to 벨로드 tab -> KPIs and channel table immediately update to Belload only
+    fireEvent.click(screen.getByRole('tab', { name: '벨로드' }))
     expect(screen.getByTestId('kpi-total-sales')).toHaveTextContent('575만')
     expect(screen.getAllByText('스마트스토어_생활살림').length).toBeGreaterThanOrEqual(1)
     expect(screen.queryByText('펀타스틱 B2B')).not.toBeInTheDocument()
     expect(screen.queryByText('에이블리')).not.toBeInTheDocument()
 
-    // Switch to Tapeoff (법인) tab -> Tapeoff channels visible, Belload hidden
-    fireEvent.click(screen.getByRole('tab', { name: /② 테이포프 \(법인\)/ }))
+    // Switch to 테이포프 tab -> Tapeoff channels visible, Belload hidden
+    fireEvent.click(screen.getByRole('tab', { name: '테이포프' }))
     expect(screen.getAllByText('에이블리').length).toBeGreaterThanOrEqual(1)
     expect(screen.queryByText('스마트스토어_생활살림')).not.toBeInTheDocument()
-
-    // Click one-click shipping deficit filter chip -> hides surplus 펀타스틱 B2B from table
-    fireEvent.click(screen.getByRole('button', { name: /배송비 적자·무배 잠식 채널만 보기/ }))
-    expect(screen.getAllByText('에이블리').length).toBeGreaterThanOrEqual(1)
     expect(screen.getAllByText('쿠팡 로켓배송(신)').length).toBeGreaterThanOrEqual(1)
-    expect(screen.queryByText('admin')).not.toBeInTheDocument()
   })
 
   it('switches to 2026 annual cumulative mode via API and displays annual entity share & active months', async () => {
@@ -623,6 +662,8 @@ describe('SalesReportDashboard UI', () => {
       expect(screen.getByText(/2026년 연간\(1~12월\) 사업자별 실적 구성/)).toBeInTheDocument()
       expect(screen.getByText('활동 개월수')).toBeInTheDocument()
       expect(screen.getByTestId('kpi-total-sales')).toHaveTextContent('27.66억')
+      expect(screen.getByLabelText('핵심 경영 KPI').children).toHaveLength(4)
+      expect(screen.queryByText(/연간 집계 커버리지/)).not.toBeInTheDocument()
     })
   })
 
@@ -661,7 +702,7 @@ describe('SalesReportDashboard UI', () => {
     assertTableColumnsMatch(container, 12)
 
     // 2) Belload entity filter (still 12 cols)
-    fireEvent.click(screen.getByRole('tab', { name: /벨로드 \(개인\)/ }))
+    fireEvent.click(screen.getByRole('tab', { name: '벨로드' }))
     assertTableColumnsMatch(container, 12)
 
     // 3) SKU contribution tab (9 cols)

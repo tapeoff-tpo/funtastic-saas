@@ -1,10 +1,9 @@
 'use client'
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { ArrowUp, ChevronsRight, Menu, X } from 'lucide-react'
 import { Sidebar } from './sidebar'
-import { TabBar } from './tab-bar'
 import { getRouteLabel, NavStateProvider } from './nav-state'
 import { PurchasingLanguageSwitcher } from '@/components/purchasing-language-switcher'
 import { MenuAccessProvider } from './menu-access-provider'
@@ -29,13 +28,12 @@ export function AppShell({
   dbStorageHealth,
 }: AppShellProps) {
   const pathname = usePathname()
+  const is1688TrackingPopup = pathname === '/purchasing/orders/1688-tracking-run'
   const activeMenu = menuForPage(pathname)
   const readOnly = activeMenu && isMenuReadOnly(menuAccess, activeMenu)
-  const is1688TrackingPopup = pathname === '/purchasing/orders/1688-tracking-run'
   const mainRef = useRef<HTMLElement>(null)
-  const scrollPositions = useRef(new Map<string, number>())
-  const [scrollExceededByPath, setScrollExceededByPath] = useState<Record<string, boolean>>({})
-  const showScrollTop = Boolean(scrollExceededByPath[pathname])
+  const [scrollExceededPath, setScrollExceededPath] = useState<string | null>(null)
+  const showScrollTop = scrollExceededPath === pathname
   const [mobileMenuPath, setMobileMenuPath] = useState<string | null>(null)
   const mobileMenuOpen = mobileMenuPath === pathname
   const [collapsed, setCollapsed] = useState(() => {
@@ -46,12 +44,6 @@ export function AppShell({
       return false
     }
   })
-
-  useLayoutEffect(() => {
-    if (mainRef.current) {
-      mainRef.current.scrollTop = scrollPositions.current.get(pathname) ?? 0
-    }
-  }, [pathname])
 
   function toggleCollapsed() {
     setCollapsed((prev) => {
@@ -119,20 +111,14 @@ export function AppShell({
             {/* 메뉴 버튼과 같은 폭의 빈 자리로 제목을 항상 화면 가운데에 맞춘다. */}
             <span aria-hidden="true" className="h-10 w-10" />
           </header>
-          <div className="hidden md:block">
-            <TabBar />
-          </div>
           <main
             ref={mainRef}
             onScroll={(event) => {
-              const position = event.currentTarget.scrollTop
-              scrollPositions.current.set(pathname, position)
-              const exceeded = position > 300
-              setScrollExceededByPath((current) =>
-                Boolean(current[pathname]) === exceeded
-                  ? current
-                  : { ...current, [pathname]: exceeded },
-              )
+              const exceeded = event.currentTarget.scrollTop > 300
+              setScrollExceededPath((current) => {
+                const next = exceeded ? pathname : null
+                return current === next ? current : next
+              })
             }}
             className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-gray-50 p-3 pb-[calc(5rem+env(safe-area-inset-bottom))] sm:p-4 sm:pb-[calc(5rem+env(safe-area-inset-bottom))] md:p-6 md:pb-24"
           >

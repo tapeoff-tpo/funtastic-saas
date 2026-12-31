@@ -1,9 +1,8 @@
 'use client'
 
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import Link from 'next/link'
 import {
-  Activity,
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
@@ -16,23 +15,19 @@ import {
   FileSpreadsheet,
   Layers,
   Loader2,
-  Package,
   RefreshCw,
   Search,
-  Sparkles,
   TrendingUp,
   Upload,
   X,
 } from 'lucide-react'
-import { AnalyticsHubNav } from '@/components/analytics/analytics-hub-nav'
+import { ChannelSalesActions } from '../rocket-outbound/channel-sales-actions'
 import {
-  classifyChannelShippingAlert,
   computeEntityBreakdown,
   computeGroupSubtotalsAndTotal,
   computeShippingPnlMetrics,
   filterChannelsByEntity,
   getChannelRowNetShippingPnl,
-  getChannelShippingAlerts,
   normalizeOwnerEntity,
   safeDiv,
 } from '@/lib/analytics/sales-report-formulas'
@@ -57,7 +52,6 @@ type ChannelSortKey =
   | 'expectedSettlement'
   | 'grossProfit'
   | 'grossProfitRate'
-  | 'shippingDeficit'
 type SkuGradeFilter = 'all' | 'top_sa' | 'bc' | 'alert'
 type SkuSortKey = 'sales' | 'profit' | 'profitRateAsc' | 'quantity'
 
@@ -149,22 +143,22 @@ const ENTITY_META: Record<
   { tabLabel: string; shortLabel: string; badgeClass: string; activeTabClass: string }
 > = {
   all: {
-    tabLabel: '① 종합 전체 (테이포프+벨로드)',
-    shortLabel: '종합 전체',
+    tabLabel: '종합',
+    shortLabel: '종합',
     badgeClass: 'bg-slate-100 text-slate-800 border-slate-200',
-    activeTabClass: 'border-indigo-600 bg-indigo-600 text-white shadow-xs',
+    activeTabClass: 'bg-background text-foreground shadow-xs',
   },
   tapeoff: {
-    tabLabel: '② 테이포프 (법인)',
-    shortLabel: '테이포프 (법인)',
+    tabLabel: '테이포프',
+    shortLabel: '테이포프',
     badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
-    activeTabClass: 'border-indigo-700 bg-indigo-700 text-white shadow-xs',
+    activeTabClass: 'bg-indigo-600 text-white shadow-xs',
   },
   belload: {
-    tabLabel: '③ 벨로드 (개인)',
-    shortLabel: '벨로드 (개인)',
+    tabLabel: '벨로드',
+    shortLabel: '벨로드',
     badgeClass: 'bg-teal-50 text-teal-700 border-teal-200',
-    activeTabClass: 'border-teal-600 bg-teal-600 text-white shadow-xs',
+    activeTabClass: 'bg-teal-600 text-white shadow-xs',
   },
 }
 
@@ -189,13 +183,11 @@ export function SalesReportDashboard({
   const [activeTab, setActiveTab] = useState<DashboardTab>('all')
   const [channelSort, setChannelSort] = useState<ChannelSortKey>('confirmedSales')
   const [hideZeroSites, setHideZeroSites] = useState(true)
-  const [onlyShippingDeficit, setOnlyShippingDeficit] = useState(false)
   const [collapsedGroups, setCollapsedGroups] = useState<Record<SalesChannelGroup, boolean>>({
     B2B: false,
     SPECIAL: false,
     B2C: false,
   })
-  const channelSectionRef = useRef<HTMLElement | null>(null)
 
   // SKU tab state
   const [skuFilter, setSkuFilter] = useState<SkuGradeFilter>('all')
@@ -204,6 +196,9 @@ export function SalesReportDashboard({
 
   // Upload modal state
   const [showUploadModal, setShowUploadModal] = useState(false)
+  const [uploadModalTab, setUploadModalTab] = useState<'excel_report' | 'channel_sales'>(
+    'excel_report',
+  )
   const [uploadFile, setUploadFile] = useState<File | null>(null)
   const [uploadIncludeHistory, setUploadIncludeHistory] = useState(false)
   const [uploading, setUploading] = useState(false)
@@ -446,18 +441,11 @@ export function SalesReportDashboard({
     }
   }, [data, activeEntity, entityChannels])
 
-  // Shipping P&L Bridge metrics + Margin Erosion Alerts for selected entity & period
+  // Shipping P&L Bridge metrics for selected entity & period
   const viewShippingPnl = useMemo(() => {
     if (!viewGrandTotal) return null
     return computeShippingPnlMetrics(viewGrandTotal)
   }, [viewGrandTotal])
-
-  const viewShippingAlerts = useMemo(
-    () => getChannelShippingAlerts(entityChannels),
-    [entityChannels],
-  )
-
-  const shippingDeficitChannelCount = viewShippingAlerts.length
 
   const sortedChannelsByGroup = useMemo(() => {
     const grouped: Record<SalesChannelGroup, SalesReportChannelRowInput[]> = {
@@ -475,8 +463,6 @@ export function SalesReportDashboard({
           return b.grossProfitKrw - a.grossProfitKrw
         case 'grossProfitRate':
           return b.grossProfitRate - a.grossProfitRate
-        case 'shippingDeficit':
-          return getChannelRowNetShippingPnl(a) - getChannelRowNetShippingPnl(b)
         default:
           return b.confirmedSalesKrw - a.confirmedSalesKrw
       }
@@ -486,17 +472,13 @@ export function SalesReportDashboard({
       if (hideZeroSites && row.confirmedSalesKrw <= 0 && (row.prevMonthSalesKrw ?? 0) <= 0) {
         continue
       }
-      if (onlyShippingDeficit) {
-        const alert = classifyChannelShippingAlert(row)
-        if (alert.alertType === 'none') continue
-      }
       grouped[row.channelGroup].push(row)
     }
     grouped.B2B.sort(sortFn)
     grouped.SPECIAL.sort(sortFn)
     grouped.B2C.sort(sortFn)
     return grouped
-  }, [data, entityChannels, channelSort, hideZeroSites, onlyShippingDeficit])
+  }, [data, entityChannels, channelSort, hideZeroSites])
 
   const hiddenZeroCount = useMemo(() => {
     return entityChannels.filter(
@@ -554,23 +536,6 @@ export function SalesReportDashboard({
     return list
   }, [data, skuFilter, skuSearch, skuSort])
 
-  const combinedDelta =
-    !isAnnual && activeEntity === 'all'
-      ? ((snapshot?.metadata?.combinedDelta ?? null) as {
-          baseSnapshotKey?: string
-          basePeriodEnd?: string
-          baseConfirmedSalesKrw?: number
-          baseGrossProfitKrw?: number
-          addedConfirmedSalesKrw?: number
-          addedGrossProfitKrw?: number
-          addedOrdersCount?: number
-          dedupedCount?: number
-          cancelledExcludedCount?: number
-          nasOnlyOrdersCount?: number
-          saasOrdersCount?: number
-        } | null)
-      : null
-
   if (!data || !snapshot || !viewGroupSubtotals || !viewGrandTotal || !viewShippingPnl) {
     return (
       <div className="space-y-6">
@@ -614,9 +579,6 @@ export function SalesReportDashboard({
     viewGrandTotal.generalSalesKrw +
     viewGrandTotal.alwaysEventSalesKrw +
     viewGrandTotal.eventSalesKrw
-  const kpiProjectedSales = useSnapshotDirectly
-    ? snapshot.projectedMonthSalesKrw
-    : viewGrandTotal.projectedMonthSalesKrw
   const kpiExpectedSettlement = useSnapshotDirectly
     ? snapshot.expectedSettlementKrw
     : viewGrandTotal.expectedSettlementKrw
@@ -699,31 +661,19 @@ export function SalesReportDashboard({
     setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }))
   }
 
-  function handleToggleDeficitFromAlert() {
-    setOnlyShippingDeficit((prev) => {
-      const next = !prev
-      if (next) {
-        if (activeTab === 'skus') setActiveTab('all')
-        setChannelSort('shippingDeficit')
-        channelSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      }
-      return next
-    })
-  }
-
   function renderUploadModal() {
     return (
       <div
         className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
         role="dialog"
         aria-modal="true"
-        aria-label="엑셀 매출보고 업로드"
+        aria-label="자료 · 매출 업로드"
       >
-        <div className="w-full max-w-lg rounded-xl border bg-background p-6 shadow-xl">
+        <div className="w-full max-w-xl rounded-xl border bg-background p-6 shadow-xl">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <FileSpreadsheet className="size-5 text-primary" />
-              <h2 className="text-lg font-semibold">엑셀((보고) 양식) 업로드 동기화</h2>
+              <h2 className="text-lg font-semibold">자료 · 매출 수기 업로드</h2>
             </div>
             <button
               type="button"
@@ -737,68 +687,139 @@ export function SalesReportDashboard({
               <X className="size-4" />
             </button>
           </div>
-          <p className="mt-2 text-xs text-muted-foreground">
-            NAS 19개 시트 `(보고) YYYY.MM.DD_YYYY.MM.DD.xlsx` 파일을 업로드하면 서버에서 매출보고·
-            부가세 보정·품목별 기여도 산식을 자동 파싱해 스냅샷을 갱신합니다. 고객 개인정보는 절대
-            저장되지 않습니다.
-          </p>
-          <form onSubmit={handleExcelUpload} className="mt-4 space-y-4">
-            <div className="rounded-lg border border-dashed p-4">
-              <input
-                type="file"
-                accept=".xlsx,.xlsm"
-                onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
-                className="block w-full text-sm file:mr-3 file:rounded-md file:border-0 file:bg-primary file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-primary-foreground hover:file:bg-primary/90"
-              />
-              {uploadFile && (
-                <p className="mt-2 text-xs text-muted-foreground">
-                  선택된 파일:{' '}
-                  <span className="font-medium text-foreground">{uploadFile.name}</span>
-                </p>
-              )}
-            </div>
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={uploadIncludeHistory}
-                onChange={(e) => setUploadIncludeHistory(e.target.checked)}
-                className="size-4 rounded border"
-              />
-              <span>`(참고)월별 매출` 시트의 월별 역사 매출 추이도 함께 동기화</span>
-            </label>
-            {uploadError && (
-              <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                {uploadError}
-              </div>
-            )}
-            {uploadSuccess && (
-              <div className="flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
-                <CheckCircle2 className="size-4 shrink-0" />
-                <span>{uploadSuccess}</span>
-              </div>
-            )}
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowUploadModal(false)}
-                className="h-9 rounded-md border px-4 text-sm font-medium hover:bg-muted"
-              >
-                닫기
-              </button>
-              <button
-                type="submit"
-                disabled={uploading || !uploadFile}
-                className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-              >
-                {uploading ? (
-                  <Loader2 className="size-4 animate-spin" />
-                ) : (
-                  <Upload className="size-4" />
+
+          <div
+            className="mt-4 inline-flex w-full rounded-lg border bg-muted/40 p-0.5 text-xs font-semibold"
+            role="tablist"
+            aria-label="업로드 자료 유형"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={uploadModalTab === 'excel_report'}
+              onClick={() => setUploadModalTab('excel_report')}
+              className={`flex-1 rounded-md px-3 py-1.5 transition-colors ${
+                uploadModalTab === 'excel_report'
+                  ? 'bg-background text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              (보고) 매출정리 엑셀 동기화
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={uploadModalTab === 'channel_sales'}
+              onClick={() => setUploadModalTab('channel_sales')}
+              className={`flex-1 rounded-md px-3 py-1.5 transition-colors ${
+                uploadModalTab === 'channel_sales'
+                  ? 'bg-background text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              로켓·대량매출 · 수기 자료 업로드
+            </button>
+          </div>
+
+          {uploadModalTab === 'excel_report' ? (
+            <>
+              <p className="mt-3 text-xs text-muted-foreground">
+                NAS 19개 시트 `(보고) YYYY.MM.DD_YYYY.MM.DD.xlsx` 파일을 업로드하면 서버에서 매출보고·
+                부가세 보정·품목별 기여도 산식을 자동 파싱해 스냅샷을 갱신합니다. 고객 개인정보는 절대
+                저장되지 않습니다.
+              </p>
+              <form onSubmit={handleExcelUpload} className="mt-4 space-y-4">
+                <div className="rounded-lg border border-dashed p-4">
+                  <input
+                    type="file"
+                    accept=".xlsx,.xlsm"
+                    onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+                    className="block w-full text-sm file:mr-3 file:rounded-md file:border-0 file:bg-primary file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-primary-foreground hover:file:bg-primary/90"
+                  />
+                  {uploadFile && (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      선택된 파일:{' '}
+                      <span className="font-medium text-foreground">{uploadFile.name}</span>
+                    </p>
+                  )}
+                </div>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={uploadIncludeHistory}
+                    onChange={(e) => setUploadIncludeHistory(e.target.checked)}
+                    className="size-4 rounded border"
+                  />
+                  <span>`(참고)월별 매출` 시트의 월별 역사 매출 추이도 함께 동기화</span>
+                </label>
+                {uploadError && (
+                  <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                    {uploadError}
+                  </div>
                 )}
-                {uploading ? '19개 시트 분석 중...' : '업로드 및 동기화'}
-              </button>
+                {uploadSuccess && (
+                  <div className="flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                    <CheckCircle2 className="size-4 shrink-0" />
+                    <span>{uploadSuccess}</span>
+                  </div>
+                )}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowUploadModal(false)}
+                    className="h-9 rounded-md border px-4 text-sm font-medium hover:bg-muted"
+                  >
+                    닫기
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={uploading || !uploadFile}
+                    className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                  >
+                    {uploading ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : (
+                      <Upload className="size-4" />
+                    )}
+                    {uploading ? '19개 시트 분석 중...' : '업로드 및 동기화'}
+                  </button>
+                </div>
+              </form>
+            </>
+          ) : (
+            <div className="mt-4 space-y-4">
+              <p className="text-xs text-muted-foreground">
+                자동화 봇 없이 수기로 로켓배송·대량매출 파일을 등록하거나 사방넷·배송비 수기 자료
+                업로드 화면으로 바로 이동할 수 있습니다.
+              </p>
+              <ChannelSalesActions />
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    href="/analytics/data-uploads"
+                    onClick={() => setShowUploadModal(false)}
+                    className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 font-medium text-foreground hover:bg-muted"
+                  >
+                    사방넷·배송비·수수료 수기 자료 업로드 ↗
+                  </Link>
+                  <Link
+                    href="/analytics/rocket-outbound"
+                    onClick={() => setShowUploadModal(false)}
+                    className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 font-medium text-foreground hover:bg-muted"
+                  >
+                    로켓·대량 매출 등록 이력 보기 ↗
+                  </Link>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowUploadModal(false)}
+                  className="h-8 rounded-md border px-3 text-xs font-medium hover:bg-muted"
+                >
+                  닫기
+                </button>
+              </div>
             </div>
-          </form>
+          )}
         </div>
       </div>
     )
@@ -806,55 +827,48 @@ export function SalesReportDashboard({
 
   return (
     <div className="space-y-6 pb-10">
-      <AnalyticsHubNav active="sales-report" />
-      {/* 1. Top Header & Period Mode + Business Entity Filter Control Bar */}
-      <header className="rounded-xl border bg-card p-4 shadow-xs sm:p-5">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <BarChart3 className="size-5 text-primary" />
-              <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
-                월별 매출보고 · 손익 분석 대시보드
-              </h1>
-              <span
-                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${
-                  isAnnual
-                    ? 'border-violet-200 bg-violet-50 text-violet-700'
-                    : snapshot.snapshotType === 'final_combined'
-                      ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                      : snapshot.snapshotType === 'live_aggregate'
-                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                        : 'border-slate-200 bg-slate-50 text-slate-700'
-                }`}
-              >
-                {isAnnual
-                  ? `${reportYear} 연간 누계 (${includedMonthsCount}개월)`
-                  : snapshot.snapshotType === 'final_combined'
-                    ? '최종 마감 통합 분석'
-                    : snapshot.snapshotType === 'live_aggregate'
-                      ? 'SaaS 실시간 집계'
-                      : '엑셀 확정 보고본'}
-              </span>
-              {activeEntity !== 'all' && (
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${ENTITY_META[activeEntity].badgeClass}`}
-                >
-                  <Building2 className="size-3" />
-                  {ENTITY_META[activeEntity].shortLabel} 필터 적용 중
-                </span>
-              )}
-              {loadingSwitch && <Loader2 className="size-4 animate-spin text-primary" />}
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground sm:text-sm">
-              {snapshot.title} · 집계기간 {snapshot.periodStart} ~ {snapshot.periodEnd} (기준일{' '}
-              {snapshot.asOfDate})
-            </p>
-          </div>
+      {/* 1. Page Title + Compact 1-Line Subtitle (Outside & Above Control Box) */}
+      <div className="space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <BarChart3 className="size-5 text-primary" />
+          <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
+            월별 매출보고 · 손익 분석 대시보드
+          </h1>
+          {activeEntity !== 'all' && (
+            <span
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${ENTITY_META[activeEntity].badgeClass}`}
+            >
+              <Building2 className="size-3" />
+              {ENTITY_META[activeEntity].shortLabel}
+            </span>
+          )}
+          {loadingSwitch && <Loader2 className="size-4 animate-spin text-primary" />}
+        </div>
+        <p
+          data-testid="sales-report-subtitle"
+          className="truncate text-[11px] text-slate-500 sm:text-xs"
+        >
+          <span className="font-semibold text-slate-600">
+            {isAnnual
+              ? `${reportYear} 연간 누계 (${includedMonthsCount}개월)`
+              : snapshot.snapshotType === 'final_combined'
+                ? '최종 마감 통합 분석'
+                : snapshot.snapshotType === 'live_aggregate'
+                  ? 'SaaS 실시간 집계'
+                  : '엑셀 확정 보고본'}
+          </span>{' '}
+          · {snapshot.title} · 집계기간 {snapshot.periodStart} ~ {snapshot.periodEnd} (기준일{' '}
+          {snapshot.asOfDate})
+        </p>
+      </div>
 
+      {/* Slim Single-Row Control Box */}
+      <header className="rounded-xl border bg-card px-3.5 py-2.5 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             {/* Period Mode Toggle: Single Month vs 2026 Annual */}
             <div
-              className="inline-flex items-center rounded-lg border bg-muted/40 p-0.5 text-xs font-semibold"
+              className="inline-flex h-9 items-center rounded-lg border bg-muted/40 p-0.5 text-xs font-semibold"
               role="group"
               aria-label="조회 기간 모드 전환"
             >
@@ -864,7 +878,7 @@ export function SalesReportDashboard({
                 onClick={() => {
                   if (isAnnual) loadSnapshot(lastMonthlyMonth)
                 }}
-                className={`rounded-md px-3 py-1.5 transition-colors ${
+                className={`rounded-md px-2.5 py-1 transition-colors ${
                   !isAnnual
                     ? 'bg-background text-foreground shadow-xs'
                     : 'text-muted-foreground hover:text-foreground'
@@ -878,7 +892,7 @@ export function SalesReportDashboard({
                 onClick={() => {
                   if (!isAnnual) loadAnnualReport('2026')
                 }}
-                className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 transition-colors ${
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors ${
                   isAnnual
                     ? 'bg-indigo-600 text-white shadow-xs'
                     : 'text-muted-foreground hover:text-foreground'
@@ -894,7 +908,7 @@ export function SalesReportDashboard({
                 aria-label="조회 연월 선택"
                 value={snapshot.reportMonth}
                 onChange={(e) => loadSnapshot(e.target.value)}
-                className="h-9 rounded-md border bg-background px-3 text-sm font-medium"
+                className="h-9 rounded-md border bg-background px-2.5 text-xs font-medium sm:text-sm"
               >
                 {data.availableMonths.map((ym) => (
                   <option key={ym} value={ym}>
@@ -904,51 +918,14 @@ export function SalesReportDashboard({
               </select>
             )}
 
-            <button
-              type="button"
-              onClick={() => setShowUploadModal(true)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md border bg-background px-3 text-xs font-medium hover:bg-muted sm:text-sm"
-            >
-              <Upload className="size-4 text-primary" />
-              엑셀((보고) 양식) 업로드
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setShowLiveModal(true)
-                runLiveAggregate(false)
-              }}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90 sm:text-sm"
-            >
-              <RefreshCw className="size-4" />
-              SaaS 실시간 자동 집계
-            </button>
-
-            <Link
-              href="/analytics"
-              className="inline-flex h-9 items-center rounded-md border px-3 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
-            >
-              상품 · 재고 판매분석
-            </Link>
-          </div>
-        </div>
-
-        {/* Business Entity One-Click Filter Tabs (Top Priority Control) */}
-        <div className="mt-4 border-t pt-3.5">
-          <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
-              <Building2 className="size-4 text-indigo-600" />
-              <span>사업자 구분 필터:</span>
-            </div>
+            {/* Compact 3-Segment Business Entity Toggle */}
             <div
-              className="grid flex-1 gap-2 sm:grid-cols-3 lg:max-w-3xl"
+              className="inline-flex h-9 items-center rounded-lg border bg-muted/40 p-0.5 text-xs font-semibold"
               role="tablist"
-              aria-label="사업자 구분 원클릭 필터"
+              aria-label="사업자 선택"
             >
               {(['all', 'tapeoff', 'belload'] as const).map((entityKey) => {
                 const active = activeEntity === entityKey
-                const summary = entitySummary?.[entityKey]
                 const meta = ENTITY_META[entityKey]
                 return (
                   <button
@@ -957,73 +934,45 @@ export function SalesReportDashboard({
                     role="tab"
                     aria-selected={active}
                     onClick={() => handleSelectEntity(entityKey)}
-                    className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-all ${
+                    className={`rounded-md px-2.5 py-1 transition-colors ${
                       active
                         ? meta.activeTabClass
-                        : 'border-border bg-background text-foreground hover:bg-muted/60'
+                        : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-bold">{meta.tabLabel}</div>
-                      <div
-                        className={`mt-0.5 text-[11px] tabular-nums ${
-                          active ? 'text-white/85' : 'text-muted-foreground'
-                        }`}
-                      >
-                        {summary
-                          ? `활성 ${summary.activeChannelCount}개 채널 · 이익률 ${formatPct(summary.grossProfitRate, 1)}`
-                          : ''}
-                      </div>
-                    </div>
-                    {summary && (
-                      <div className="shrink-0 text-right tabular-nums">
-                        <div className="text-sm font-extrabold">
-                          {formatEok(summary.confirmedSalesKrw)}
-                        </div>
-                        {entityKey !== 'all' && (
-                          <div
-                            className={`text-[10px] font-semibold ${
-                              active ? 'text-white/80' : 'text-muted-foreground'
-                            }`}
-                          >
-                            비중 {formatPct(summary.salesShare, 1)}
-                          </div>
-                        )}
-                      </div>
-                    )}
+                    {meta.tabLabel}
                   </button>
                 )
               })}
             </div>
           </div>
-        </div>
 
-        {/* One-click Snapshot Switcher (single-month mode only) */}
-        {!isAnnual && data.availableSnapshotsForMonth.length > 1 && (
-          <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t pt-3">
-            <span className="text-xs font-medium text-muted-foreground">스냅샷 전환 비교:</span>
-            {data.availableSnapshotsForMonth.map((snap) => {
-              const active = snap.snapshotKey === snapshot.snapshotKey
-              return (
-                <button
-                  key={snap.snapshotKey}
-                  type="button"
-                  onClick={() => loadSnapshot(snap.reportMonth, snap.snapshotKey)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                    active
-                      ? 'border-primary bg-primary text-primary-foreground shadow-xs'
-                      : 'border-border bg-background text-foreground hover:bg-muted'
-                  }`}
-                >
-                  <span>{snap.title}</span>
-                  <span className={active ? 'text-primary-foreground/80' : 'text-muted-foreground'}>
-                    ({formatEok(snap.confirmedSalesKrw)})
-                  </span>
-                </button>
-              )
-            })}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setUploadModalTab('excel_report')
+                setShowUploadModal(true)
+              }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border bg-background px-3 text-xs font-medium hover:bg-muted"
+            >
+              <Upload className="size-3.5 text-primary" />
+              자료 · 대량매출 업로드
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowLiveModal(true)
+                runLiveAggregate(false)
+              }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+            >
+              <RefreshCw className="size-3.5" />
+              SaaS 실시간 자동 집계
+            </button>
           </div>
-        )}
+        </div>
       </header>
 
       {/* Annual Entity Share Summary Banner (Annual Mode) */}
@@ -1092,46 +1041,8 @@ export function SalesReportDashboard({
         </section>
       )}
 
-      {/* Combined Dec 12/25 -> 12/31 Reconciliation Banner */}
-      {combinedDelta && (
-        <section className="rounded-xl border border-indigo-200 bg-gradient-to-r from-indigo-50/80 via-background to-emerald-50/60 p-4">
-          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-            <div className="flex items-start gap-2.5">
-              <Sparkles className="mt-0.5 size-5 shrink-0 text-indigo-600" />
-              <div>
-                <div className="text-sm font-semibold text-indigo-950">
-                  12/25 엑셀 확정분 + 12/26~12/31 연말 6일 추가분 정밀 결합 완료
-                </div>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  12/01~12/25 확정 {formatWon(combinedDelta.baseConfirmedSalesKrw ?? 0)} +
-                  12/26~12/31 추가 {formatWon(combinedDelta.addedConfirmedSalesKrw ?? 0)} (SaaS{' '}
-                  {krwFmt.format(combinedDelta.saasOrdersCount ?? 0)}건 + NAS 주문수집 보완{' '}
-                  {krwFmt.format(combinedDelta.nasOnlyOrdersCount ?? 0)}건 · 중복{' '}
-                  {krwFmt.format(combinedDelta.dedupedCount ?? 0)}건 / 취소{' '}
-                  {krwFmt.format(combinedDelta.cancelledExcludedCount ?? 0)}건 제거)
-                </p>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-3 text-xs">
-              <div className="rounded-lg border bg-background px-3 py-1.5 text-right">
-                <div className="text-[11px] text-muted-foreground">연말 6일 매출 증가폭</div>
-                <div className="font-bold text-indigo-700 tabular-nums">
-                  +{formatWon(combinedDelta.addedConfirmedSalesKrw ?? 0)}
-                </div>
-              </div>
-              <div className="rounded-lg border bg-background px-3 py-1.5 text-right">
-                <div className="text-[11px] text-muted-foreground">연말 6일 이익 증가폭</div>
-                <div className="font-bold text-emerald-700 tabular-nums">
-                  +{formatWon(combinedDelta.addedGrossProfitKrw ?? 0)}
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* 2. Executive Summary KPI Band (5 Cards — 100% entity & period reactive) */}
-      <section className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-5" aria-label="핵심 경영 KPI">
+      {/* 2. Executive Summary KPI Band (4 Balanced Cards — 100% entity & period reactive) */}
+      <section className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4" aria-label="핵심 경영 KPI">
         {/* Card 1: Confirmed / Final Sales */}
         <div className="rounded-xl border bg-card p-4 shadow-xs">
           <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
@@ -1356,103 +1267,13 @@ export function SalesReportDashboard({
             </div>
           </div>
         )}
-
-        {/* Card 5: Month Progress (Monthly) OR Annual Coverage (Annual) */}
-        <div className="rounded-xl border bg-card p-4 shadow-xs">
-          <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
-            <span>{isAnnual ? `${reportYear} 연간 집계 커버리지` : '당월 진행률 (일반 · 로켓)'}</span>
-            <Activity className="size-4 text-amber-600" />
-          </div>
-          {isAnnual ? (
-            <div className="mt-2.5 space-y-2.5">
-              <div>
-                <div className="flex items-center justify-between text-xs tabular-nums">
-                  <span className="font-medium">월별 마감 반영</span>
-                  <span className="font-bold text-indigo-700">{includedMonthsCount}/12개월</span>
-                </div>
-                <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-muted">
-                  <div
-                    className="h-full rounded-full bg-indigo-600"
-                    style={{ width: `${Math.min(100, (includedMonthsCount / 12) * 100)}%` }}
-                  />
-                </div>
-              </div>
-              <div className="space-y-1 border-t pt-2 text-[11px] text-muted-foreground tabular-nums">
-                <div className="flex items-center justify-between">
-                  <span>활성 판매 채널</span>
-                  <span className="font-semibold text-foreground">
-                    {entitySummary?.[activeEntity]?.activeChannelCount ?? 0}개 사이트
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span>연간 누적 출고 SKU</span>
-                  <span className="font-semibold text-foreground">
-                    {krwFmt.format(data.skuSummary.activeSkus)}종
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span>배송비 적자 주의 채널</span>
-                  <span className="font-semibold text-rose-600">
-                    {shippingDeficitChannelCount}개 채널
-                  </span>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="mt-2.5 space-y-3">
-              <div>
-                <div className="flex items-center justify-between text-xs tabular-nums">
-                  <span className="font-medium">일반 일수 진행률</span>
-                  <span className="font-bold text-indigo-700">
-                    {snapshot.progressDays}/{snapshot.monthTotalDays}일 (
-                    {formatPct(snapshot.generalProgressRate)})
-                  </span>
-                </div>
-                <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-muted">
-                  <div
-                    className="h-full rounded-full bg-indigo-600"
-                    style={{
-                      width: `${Math.min(100, Math.max(0, snapshot.generalProgressRate * 100))}%`,
-                    }}
-                  />
-                </div>
-              </div>
-              <div>
-                <div className="flex items-center justify-between text-xs tabular-nums">
-                  <span className="font-medium">쿠팡 로켓 정산 회차</span>
-                  <span className="font-bold text-amber-700">
-                    {snapshot.coupangRocketRoundsDone}/{snapshot.coupangRocketRoundsTotal}회 (
-                    {formatPct(snapshot.coupangProgressRate)})
-                  </span>
-                </div>
-                <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-muted">
-                  <div
-                    className="h-full rounded-full bg-amber-500"
-                    style={{
-                      width: `${Math.min(100, Math.max(0, snapshot.coupangProgressRate * 100))}%`,
-                    }}
-                  />
-                </div>
-              </div>
-              <div className="flex items-center justify-between border-t pt-1.5 text-[11px] text-muted-foreground tabular-nums">
-                <span>당월 마감 예상</span>
-                <span className="font-semibold text-foreground">
-                  {formatEok(kpiProjectedSales)}
-                </span>
-              </div>
-            </div>
-          )}
-        </div>
       </section>
 
-      {/* 3. Shipping P&L Bridge & Free-Shipping Margin Erosion Alert Section */}
+      {/* 3. Shipping P&L Bridge Section */}
       <ShippingPnlSection
         metrics={viewShippingPnl}
-        alerts={viewShippingAlerts}
         entityLabel={ENTITY_META[activeEntity].shortLabel}
         periodLabel={periodLabel}
-        onlyDeficitActive={onlyShippingDeficit}
-        onToggleDeficitFilter={handleToggleDeficitFromAlert}
       />
 
       {/* 4. Visual Charts & 3-Channel Mix Section */}
@@ -1664,7 +1485,7 @@ export function SalesReportDashboard({
       </section>
 
       {/* 5. Interactive Channel P&L & SKU Contribution Tabs */}
-      <section ref={channelSectionRef} className="rounded-xl border bg-card shadow-xs">
+      <section className="rounded-xl border bg-card shadow-xs">
         <div className="flex flex-col gap-3 border-b p-4 xl:flex-row xl:items-center xl:justify-between">
           {/* Tab Buttons */}
           <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="매출 손익 상세 탭">
@@ -1709,26 +1530,6 @@ export function SalesReportDashboard({
           {/* Right Controls for Channel vs SKU Tab */}
           {activeTab !== 'skus' ? (
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                aria-pressed={onlyShippingDeficit}
-                onClick={() => {
-                  setOnlyShippingDeficit((prev) => {
-                    const next = !prev
-                    if (next) setChannelSort('shippingDeficit')
-                    return next
-                  })
-                }}
-                className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                  onlyShippingDeficit
-                    ? 'border-rose-600 bg-rose-600 text-white'
-                    : 'border-amber-300 bg-amber-50/70 text-amber-900 hover:bg-amber-100'
-                }`}
-              >
-                <AlertTriangle className="size-3.5" />
-                <span>배송비 적자·무배 잠식 채널만 보기 ({shippingDeficitChannelCount})</span>
-              </button>
-
               <div className="flex flex-wrap items-center rounded-lg border bg-background p-0.5 text-xs">
                 {(
                   [
@@ -1736,7 +1537,6 @@ export function SalesReportDashboard({
                     ['expectedSettlement', '예상정산금순'],
                     ['grossProfit', '매출총이익순'],
                     ['grossProfitRate', '이익률순'],
-                    ['shippingDeficit', '배송비 적자순'],
                   ] as Array<[ChannelSortKey, string]>
                 ).map(([k, label]) => (
                   <button
@@ -1853,7 +1653,6 @@ export function SalesReportDashboard({
                 {visibleGroups.map((group) => {
                   const rows = sortedChannelsByGroup[group]
                   const sub = viewGroupSubtotals[group]
-                  if (onlyShippingDeficit && rows.length === 0) return null
                   const collapsed = collapsedGroups[group]
                   return (
                     <ChannelGroupBlock
@@ -1868,20 +1667,8 @@ export function SalesReportDashboard({
                   )
                 })}
 
-                {onlyShippingDeficit &&
-                  visibleGroups.every((g) => sortedChannelsByGroup[g].length === 0) && (
-                    <tr>
-                      <td
-                        colSpan={CHANNEL_TABLE_COL_COUNT}
-                        className="px-4 py-10 text-center text-muted-foreground"
-                      >
-                        선택된 조건에서 배송비 적자·무배 잠식 채널이 없습니다.
-                      </td>
-                    </tr>
-                  )}
-
                 {/* Grand Total Row */}
-                {activeTab === 'all' && !onlyShippingDeficit && (
+                {activeTab === 'all' && (
                   <tr className="border-t-2 border-indigo-300 bg-indigo-50/70 font-bold dark:bg-indigo-950/30">
                     <td className="sticky left-0 z-10 border-r bg-indigo-50 px-3 py-3 text-left align-middle text-sm text-indigo-950 whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)] dark:bg-indigo-950 dark:text-indigo-100">
                       전체 합계 ({ENTITY_META[activeEntity].shortLabel})
@@ -2261,8 +2048,7 @@ function ChannelGroupBlock({
           const salesNoShip =
             row.generalSalesKrw + row.alwaysEventSalesKrw + row.eventSalesKrw
           const entityKey = normalizeOwnerEntity(row)
-          const alert = classifyChannelShippingAlert(row)
-          const netShip = alert.netShippingPnlKrw
+          const netShip = getChannelRowNetShippingPnl(row)
           const ratioValue = row.vsRecent3mRatio ?? row.vsPrevMonthRatio
           const ratioIs3m = row.vsRecent3mRatio != null && row.vsRecent3mRatio > 0
 
@@ -2291,18 +2077,6 @@ function ChannelGroupBlock({
                   {row.excludedFromSubtotal && (
                     <span className="shrink-0 rounded border border-amber-200 bg-amber-50 px-1 py-0.2 text-[10px] text-amber-700 whitespace-nowrap">
                       소계제외
-                    </span>
-                  )}
-                  {alert.alertType === 'center_inbound' && (
-                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-blue-200 bg-blue-50 px-1.5 py-0.2 text-[10px] font-semibold text-blue-700 whitespace-nowrap">
-                      <Package className="size-2.5" />
-                      센터물류
-                    </span>
-                  )}
-                  {alert.alertType === 'free_shipping_erosion' && (
-                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-rose-200 bg-rose-50 px-1.5 py-0.2 text-[10px] font-semibold text-rose-700 whitespace-nowrap">
-                      <AlertTriangle className="size-2.5" />
-                      무배잠식 {(alert.erosionRate * 100).toFixed(1)}%
                     </span>
                   )}
                 </div>
@@ -2360,11 +2134,6 @@ function ChannelGroupBlock({
                 >
                   {formatSignedWon(netShip)}
                 </div>
-                {netShip < 0 && alert.erosionRate > 0 && (
-                  <div className="text-[10px] text-rose-600/80">
-                    잠식 {(alert.erosionRate * 100).toFixed(1)}%
-                  </div>
-                )}
               </td>
               <td className="px-2.5 py-2.5 text-right align-middle tabular-nums whitespace-nowrap">
                 <div className="font-semibold text-foreground">

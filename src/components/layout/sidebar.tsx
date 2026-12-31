@@ -13,7 +13,7 @@ import {
   PackageX,
   Warehouse,
   BarChart3,
-  Store,
+  Settings,
   Users,
   LogOut,
   ChevronsLeft,
@@ -124,13 +124,6 @@ const orderRelatedGroups: NavGroup[] = [
       { href: '/inventory/adjustments', label: '입출고관리', icon: ArrowRightLeft },
     ],
   },
-  {
-    id: 'settings',
-    title: '설정',
-    items: [
-      { href: '/settings/marketplaces', label: '마켓연동', icon: Store },
-    ],
-  },
 ]
 
 const operationsWorkId = 'operations-work'
@@ -138,12 +131,20 @@ const operationsWorkItems = [
   { href: '/purchasing/inbound-board', label: '게시판', icon: ClipboardList },
   { href: '/outbound-reflection', label: '출고반영', icon: FileSpreadsheet },
   { href: '/purchasing/deposits', label: '입금·세금계산서', icon: CreditCard },
+  { href: '/operations/ai-accounts', label: 'AI 계정공유', icon: Bot },
+  { href: '/purchasing/quotes', label: '견적서', icon: FileSpreadsheet },
+  { href: '/operations/clients', label: '거래처 정보', icon: Users },
 ]
+
+const SETTINGS_ACCESS_PATHS = [
+  '/settings/market-settings',
+  '/settings/marketplaces',
+  '/settings/company',
+] as const
 
 export const navSections: NavSection[] = [
   {
     id: 'order-related',
-    title: '주문관련',
     groups: orderRelatedGroups,
     items: orderRelatedGroups.flatMap((group) => group.items),
   },
@@ -199,10 +200,7 @@ export const navSections: NavSection[] = [
       { href: '/analytics/sales-report', label: '매출 · 손익 보고', icon: BarChart3 },
       { href: '/analytics', label: '상품 · 재고 판매분석', icon: TrendingUp },
       { href: '/marketing/calendar', label: '마케팅 캘린더', icon: CalendarDays },
-      { href: '/analytics/data-uploads', label: '자료 업로드', icon: FileSpreadsheet },
-      { href: '/settings/market-settings', label: '설정', icon: Store },
       { href: '/analytics/settlements', label: '정산 캘린더', icon: CalendarDays },
-      { href: '/analytics/rocket-outbound', label: '로켓배송/대량 매출', icon: FileSpreadsheet },
       { href: '/analytics/short-meeting', label: '숏미팅', icon: ClipboardList },
     ],
   },
@@ -210,15 +208,6 @@ export const navSections: NavSection[] = [
     id: operationsWorkId,
     title: '운영',
     items: operationsWorkItems,
-  },
-  {
-    id: 'operations',
-    title: '설정',
-    items: [
-      { href: '/operations/ai-accounts', label: 'AI 계정공유', icon: Bot },
-      { href: '/purchasing/quotes', label: '견적서', icon: FileSpreadsheet },
-      { href: '/operations/clients', label: '거래처 정보', icon: Users },
-    ],
   },
   {
     id: 'admin',
@@ -465,7 +454,7 @@ export function Sidebar({ onCollapse, onNavigate, mobile = false, initialMenuOrd
         <MenuLink
           href={item.href}
           draggable={false}
-          onClick={() => onNavigate?.()}
+          onClick={onNavigate}
           className={`flex min-w-0 flex-1 items-center font-medium ${
             mobile
               ? 'min-h-11 gap-3 px-3 py-2 text-sm'
@@ -555,13 +544,13 @@ export function Sidebar({ onCollapse, onNavigate, mobile = false, initialMenuOrd
           </div>
         )}
 
-        {sortableSections.map((section) => {
+        {sortableSections.map((section, sectionIndex) => {
           const sectionIsActive = isSectionActive(section)
           const sectionIsOpen = section.collapsible
             ? openSections[section.id] ?? (sectionIsActive || !section.defaultCollapsed)
             : true
           return (
-          <div key={section.id} className="mt-2">
+          <div key={section.id} className={sectionIndex === 0 && !section.title ? '' : 'mt-2'}>
             {section.title && <div
               {...dropHandlers(sectionPosition(section))}
               className={`group flex items-center rounded ${dropTarget === section.id ? 'ring-1 ring-inset ring-sky-400' : ''}`}
@@ -599,16 +588,33 @@ export function Sidebar({ onCollapse, onNavigate, mobile = false, initialMenuOrd
         })}
       </nav>
 
-      <div className={`border-t border-gray-800 ${mobile ? 'px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3' : 'px-2 py-1.5'}`}>
-        <form action={signOut}>
+      <div className={`flex items-center justify-between gap-1 border-t border-gray-800 ${mobile ? 'px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3' : 'px-2 py-1.5'}`}>
+        <form action={signOut} className="min-w-0 flex-1">
           <button
             type="submit"
             className={`flex w-full items-center gap-2 rounded font-medium text-gray-400 transition-colors hover:bg-gray-800 hover:text-white ${mobile ? 'min-h-11 px-3 py-2 text-sm' : 'px-2 py-1 text-xs'}`}
           >
-          <LogOut className={mobile ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
-          로그아웃
+            <LogOut className={mobile ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
+            로그아웃
           </button>
         </form>
+        {SETTINGS_ACCESS_PATHS.some((path) => canAccessPage(access, path)) && (
+          <MenuLink
+            href="/settings"
+            onClick={onNavigate}
+            aria-label="설정"
+            title="설정"
+            className={`flex shrink-0 items-center justify-center rounded transition-colors ${
+              mobile ? 'h-11 w-11' : 'h-7 w-7'
+            } ${
+              pathname.startsWith('/settings')
+                ? 'bg-gray-800 text-white'
+                : 'text-gray-400 hover:bg-gray-800 hover:text-white'
+            }`}
+          >
+            <Settings className={mobile ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
+          </MenuLink>
+        )}
       </div>
     </aside>
   )

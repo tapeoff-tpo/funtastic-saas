@@ -79,25 +79,21 @@ describe('sidebar menu order', () => {
     ])
   })
 
-  it('groups order-related menus under middle categories', () => {
+  it('groups order-related menus under middle categories without duplicate parent title or settings clutter', () => {
     const orderRelated = navSections.find((section) => section.id === 'order-related')
 
-    expect(orderRelated?.title).toBe('주문관련')
+    expect(orderRelated?.title).toBeUndefined()
     expect(orderRelated?.groups?.map((group) => group.title)).toEqual([
       '주문',
       'CS',
       '출고작업',
       '사방넷 검수',
       '상품',
-      '설정',
     ])
     expect(orderRelated?.groups?.find((group) => group.title === '주문')?.items.map((item) => item.label)).toEqual([
       '전체 주문',
       '주문 수집',
       '미발송 관리',
-    ])
-    expect(orderRelated?.groups?.find((group) => group.title === '설정')?.items.map((item) => item.label)).toEqual([
-      '마켓연동',
     ])
   })
 })

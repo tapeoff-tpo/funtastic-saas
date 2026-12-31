@@ -266,9 +266,11 @@ describe('ProductIntelligenceDashboard UI', () => {
     render(<ProductIntelligenceDashboard initialData={MOCK_DATA} />)
 
     expect(screen.queryByText(/집계 연결 중입니다/)).not.toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /매출 · 손익 보고/ })).toHaveAttribute('href', '/analytics/sales-report')
-    expect(screen.getByRole('link', { name: /상품 · 재고 판매분석/ })).toHaveAttribute('href', '/analytics')
-    expect(screen.getByRole('link', { name: /판매가 테이블/ })).toHaveAttribute('href', '/analytics/price-table')
+    expect(screen.queryByText(/사업자 구분 필터/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: '매출 · 상품 분석 전환' })).not.toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '종합' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: '테이포프' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '벨로드' })).toBeInTheDocument()
 
     expect(screen.getByText('206,917,508원')).toBeInTheDocument()
     expect(screen.getByText('65,818,305원')).toBeInTheDocument()

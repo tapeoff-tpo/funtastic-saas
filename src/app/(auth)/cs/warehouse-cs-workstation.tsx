@@ -23,7 +23,6 @@ import {
   Smartphone,
   Truck,
 } from 'lucide-react'
-import { CsWorkspaceSwitcher } from '@/components/cs/cs-workspace-switcher'
 import { ClaimMediaViewer, type ClaimMediaItem } from '@/components/cs/claim-media-viewer'
 import {
   ClaimPipelineStepper,
@@ -869,41 +868,47 @@ export function WarehouseCsWorkstation({
 
   return (
     <div className="space-y-3 pb-8">
-      {/* 1. Unified Slim Workspace Switcher */}
-      <CsWorkspaceSwitcher
-        active="cs"
-        badges={{ cs: kpiCounts.issueHold > 0 ? kpiCounts.issueHold : undefined }}
-        rightSlot={
-          <>
-            <Link
-              href="/mobile/inspection"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-            >
-              <Smartphone className="h-3.5 w-3.5 text-slate-500" />
-              모바일 검수
-            </Link>
-            {showManualRegistration && (
-              <button
-                type="button"
-                onClick={() => setShowManualModal((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                수기 CS 등록
-              </button>
-            )}
+      {/* Compact Workstation Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
+            상품검수 · CS 워크스테이션
+          </h1>
+          {kpiCounts.issueHold > 0 && (
+            <span className="rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-extrabold text-white tabular-nums">
+              보류 {kpiCounts.issueHold}건
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Link
+            href="/mobile/inspection"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+          >
+            <Smartphone className="h-3.5 w-3.5 text-slate-500" />
+            모바일 검수
+          </Link>
+          {showManualRegistration && (
             <button
               type="button"
-              onClick={() => void handleRefresh()}
-              disabled={refreshing}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              onClick={() => setShowManualModal((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              새로고침
+              <Plus className="h-3.5 w-3.5" />
+              수기 CS 등록
             </button>
-          </>
-        }
-      />
+          )}
+          <button
+            type="button"
+            onClick={() => void handleRefresh()}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            새로고침
+          </button>
+        </div>
+      </div>
 
       {/* Collapsible Manual CS Registration */}
       {showManualRegistration && showManualModal && (

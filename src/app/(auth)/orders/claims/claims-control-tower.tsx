@@ -21,7 +21,6 @@ import {
   Truck,
   X,
 } from 'lucide-react'
-import { CsWorkspaceSwitcher } from '@/components/cs/cs-workspace-switcher'
 import { ClaimMediaViewer, type ClaimMediaItem } from '@/components/cs/claim-media-viewer'
 import {
   ClaimPipelineStepper,
@@ -479,17 +478,25 @@ export function ClaimsControlTower({
 
   return (
     <div className="space-y-4 pb-10">
-      {/* 1. Unified Slim Workspace Switcher */}
-      <CsWorkspaceSwitcher
-        active="claims"
-        badges={{
-          claims:
-            urgentCounts.issueHold + urgentCounts.unrecalledCancel > 0
-              ? urgentCounts.issueHold + urgentCounts.unrecalledCancel
-              : undefined,
-        }}
-        rightSlot={
-          <>
+      {/* 1. Top Traffic-Light Alert Banner Center (4 Urgent Categories — One-Click Filter Jump!) */}
+      <section
+        aria-label="긴급 확인 필요 클레임 알람 배너 센터"
+        data-testid="claims-urgent-banner-center"
+        className="rounded-xl border border-slate-200 bg-gradient-to-b from-slate-50/90 to-white p-3.5 shadow-xs"
+      >
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-red-100 text-red-700">
+              <ShieldAlert className="h-4 w-4" />
+            </span>
+            <h1 className="text-sm font-extrabold text-slate-900">
+              🚨 긴급 확인 필요 클레임 컨트롤 타워
+            </h1>
+            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+              25개 쇼핑몰 통합 · 카드 클릭 시 해당 목록 즉시 필터
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
             {showManualRegistration && (
               <button
                 type="button"
@@ -510,51 +517,29 @@ export function ClaimsControlTower({
                 일괄 안전 등록
               </button>
             )}
-          </>
-        }
-      />
-
-      {showManualRegistration && showManualPanel && (
-        <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
-          <ManualRegistration source="claim" defaultType={activeFilters.claimType} />
-        </div>
-      )}
-      {canEditClaims && showBatchPanel && (
-        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-          <BotBatchIngestPanel
-            defaultEntityType="claim"
-            title="클레임 JSON / CSV 일괄 안전 등록"
-          />
-        </div>
-      )}
-
-      {/* 2. Top Traffic-Light Alert Banner Center (4 Urgent Categories — One-Click Filter Jump!) */}
-      <section
-        aria-label="긴급 확인 필요 클레임 알람 배너 센터"
-        data-testid="claims-urgent-banner-center"
-        className="rounded-xl border border-slate-200 bg-gradient-to-b from-slate-50/90 to-white p-3.5 shadow-xs"
-      >
-        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-red-100 text-red-700">
-              <ShieldAlert className="h-4 w-4" />
-            </span>
-            <h1 className="text-sm font-extrabold text-slate-900">
-              🚨 긴급 확인 필요 클레임 컨트롤 타워
-            </h1>
-            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-              25개 쇼핑몰 통합 · 카드 클릭 시 해당 목록 즉시 필터
-            </span>
+            {activeFilters.urgent && (
+              <Link
+                href="/orders/claims"
+                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                긴급 필터 해제 ×
+              </Link>
+            )}
           </div>
-          {activeFilters.urgent && (
-            <Link
-              href="/orders/claims"
-              className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50"
-            >
-              긴급 필터 해제 ×
-            </Link>
-          )}
         </div>
+        {showManualRegistration && showManualPanel && (
+          <div className="mb-3 rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
+            <ManualRegistration source="claim" defaultType={activeFilters.claimType} />
+          </div>
+        )}
+        {canEditClaims && showBatchPanel && (
+          <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+            <BotBatchIngestPanel
+              defaultEntityType="claim"
+              title="클레임 JSON / CSV 일괄 안전 등록"
+            />
+          </div>
+        )}
 
         <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-4">
           {/* Card 1: 🚨 물류 문제발견 보류건 */}

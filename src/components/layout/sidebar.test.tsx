@@ -44,15 +44,21 @@ describe('Sidebar navigation prefetch', () => {
   })
 })
 
-it('places order-related always expanded at the top and consolidates analytics without duplicate destinations', async () => {
+it('places order-related always expanded at the top without duplicate grey headers and consolidates analytics', async () => {
   const { navSections } = await import('./sidebar')
   expect(navSections[0]?.id).toBe('order-related')
+  expect(navSections[0]?.title).toBeUndefined()
   expect(navSections[0]?.collapsible).toBeFalsy()
   expect(navSections[0]?.defaultCollapsed).toBeFalsy()
 
   const routes = navSections.flatMap(section => section.items.map(item => item.href))
   expect(routes).not.toContain('/analytics/overview')
   expect(routes).not.toContain('/analytics/channels')
+  expect(routes).not.toContain('/analytics/data-uploads')
+  expect(routes).not.toContain('/analytics/rocket-outbound')
+  expect(routes).not.toContain('/settings/market-settings')
+  expect(routes).not.toContain('/settings/marketplaces')
+  expect(navSections.some((section) => section.title === '설정')).toBe(false)
   expect(routes).toContain('/analytics/sales-report')
   expect(routes).toContain('/analytics')
 
@@ -61,9 +67,9 @@ it('places order-related always expanded at the top and consolidates analytics w
   expect(new Set(routes).size).toBe(routes.length)
 })
 
-it('puts both operational links in the new group even with an older saved order', async () => {
+it('puts operational links in 운영 and renders settings as a compact bottom-left gear icon', async () => {
   loadOrder.mockResolvedValueOnce({
-    version: 5,
+    version: 6,
     sections: ['inventory-flow', 'operations'],
     items: {
       'inventory-flow': ['/outbound-reflection'],
@@ -73,10 +79,13 @@ it('puts both operational links in the new group even with an older saved order'
   render(<Sidebar />)
 
   const operations = await screen.findByRole('button', { name: '운영 순서 변경' })
-  const settings = screen.getAllByText('설정', { selector: 'p' }).at(-1)!
   expect(operations.parentElement?.parentElement).toContainElement(screen.getByRole('link', { name: '게시판' }))
   expect(operations.parentElement?.parentElement).toContainElement(screen.getByRole('link', { name: '출고반영' }))
-  expect(settings.parentElement?.parentElement).toContainElement(screen.getByRole('link', { name: 'AI 계정공유' }))
+  expect(operations.parentElement?.parentElement).toContainElement(screen.getByRole('link', { name: 'AI 계정공유' }))
+  expect(screen.queryByText('주문관련')).not.toBeInTheDocument()
+  expect(screen.queryByText('자료 업로드')).not.toBeInTheDocument()
+  expect(screen.queryByText('로켓배송/대량 매출')).not.toBeInTheDocument()
+  expect(screen.getByRole('link', { name: '설정' })).toHaveAttribute('href', '/settings')
 })
 
 it('drags a menu item within its category and saves the new account order', async () => {
@@ -161,7 +170,7 @@ it('moves China stock into purchasing by dropping it on the category title and r
 it('uses SSR initialMenuOrder without calling /api/settings/menu-order on mount and still reacts to client menu-order updates', async () => {
   loadOrder.mockClear()
   const ssrOrder: SidebarMenuOrder = {
-    version: 5,
+    version: 6,
     sections: ['purchasing', 'product-preparation'],
     items: {
       purchasing: ['/purchasing/orders', '/purchasing/purchases'],

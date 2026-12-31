@@ -28,6 +28,7 @@ describe('permission-aware navigation', () => {
     expect(screen.queryByText('품목')).not.toBeInTheDocument()
     expect(screen.queryByText('계정관리')).not.toBeInTheDocument()
     expect(screen.queryByText('매출분석')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '설정' })).not.toBeInTheDocument()
     rerender(<Sidebar mobile />)
     expect(screen.queryByText('품목')).not.toBeInTheDocument()
   })

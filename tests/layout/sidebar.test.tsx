@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { Sidebar } from '@/components/layout/sidebar'
 
 let pathname = '/orders'
@@ -35,25 +35,19 @@ vi.mock('@/components/layout/sidebar-menu-order', async () => {
 })
 
 describe('Sidebar', () => {
-  it('lets users close an active collapsible section', () => {
+  it('always displays order-related items expanded at the top without a collapse arrow', () => {
     pathname = '/orders'
     render(<Sidebar />)
 
     expect(screen.getByText('전체 주문')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: '주문관련' }))
-
-    expect(screen.queryByText('전체 주문')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '주문관련' })).not.toBeInTheDocument()
   })
 
-  it('opens a collapsed order-related section', () => {
+  it('keeps order-related items visible even when on dashboard and places settings as a footer gear icon', () => {
     pathname = '/dashboard'
     render(<Sidebar />)
 
-    expect(screen.queryByText('전체 주문')).not.toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: '주문관련' }))
-
     expect(screen.getByText('전체 주문')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '설정' })).toHaveAttribute('href', '/settings')
   })
 })

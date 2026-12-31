@@ -1,6 +1,6 @@
 import React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 const mocks = vi.hoisted(() => ({
   getCurrentUser: vi.fn(),
@@ -398,12 +398,9 @@ describe('/cs redesigned warehouse inspection workstation', () => {
       expect.objectContaining({ claimTypes: ['return', 'exchange'] }),
     )
 
-    // 1. Unified 4-tab switcher
-    const switcher = screen.getByTestId('cs-workspace-switcher')
-    expect(within(switcher).getByRole('link', { name: /상품검수\/CS/ })).toHaveAttribute('href', '/cs')
-    expect(within(switcher).getByRole('link', { name: /클레임 관리/ })).toHaveAttribute('href', '/orders/claims')
-    expect(within(switcher).getByRole('link', { name: /문의 관리/ })).toHaveAttribute('href', '/cs/inquiries')
-    expect(within(switcher).getByRole('link', { name: /회수송장 스캔·폐기/ })).toHaveAttribute('href', '/shipping/office-recall')
+    // 1. No redundant top workspace switcher (sidebar + top Keep-Alive tabs handle switching)
+    expect(screen.queryByTestId('cs-workspace-switcher')).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '상품검수 · CS 워크스테이션' })).toBeInTheDocument()
 
     // 2. Urgent problem alert banner + 5 KPI cards (default: 물류 입고·검수 대기)
     expect(screen.getByTestId('cs-problem-alert-banner')).toHaveTextContent('자동승인 보류 1건')

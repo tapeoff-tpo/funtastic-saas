@@ -12,10 +12,6 @@ vi.mock('./sidebar', () => ({
   Sidebar: () => <aside data-testid="sidebar">사이드바</aside>,
 }))
 
-vi.mock('./tab-bar', () => ({
-  TabBar: () => <nav data-testid="tab-bar">탭</nav>,
-}))
-
 vi.mock('./nav-state', () => ({
   getRouteLabel: () => '대시보드',
   NavStateProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -26,15 +22,15 @@ vi.mock('@/components/purchasing-language-switcher', () => ({
 }))
 
 describe('AppShell', () => {
-  it('places all authenticated app chrome and route content inside the app translation boundary', () => {
+  it('places all authenticated app chrome and route content inside the app translation boundary without a top open-tabs bar', () => {
     render(<AppShell><p>페이지 내용</p></AppShell>)
 
     const boundary = document.querySelector('[data-app-translate]')
 
     expect(boundary).toBeInTheDocument()
     expect(boundary).toContainElement(screen.getByTestId('sidebar'))
-    expect(boundary).toContainElement(screen.getByTestId('tab-bar'))
     expect(boundary).toContainElement(screen.getByTestId('language-switcher'))
     expect(boundary).toContainElement(screen.getByText('페이지 내용'))
+    expect(screen.queryByRole('region', { name: '열린 메뉴 탭 바' })).not.toBeInTheDocument()
   })
 })

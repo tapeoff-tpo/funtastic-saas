@@ -1,10 +1,7 @@
 'use client'
 
-import { AlertTriangle, ArrowRight, Package, Truck } from 'lucide-react'
-import type {
-  SalesChannelShippingAlert,
-  SalesShippingPnlMetrics,
-} from '@/lib/analytics/sales-report-types'
+import { ArrowRight, Truck } from 'lucide-react'
+import type { SalesShippingPnlMetrics } from '@/lib/analytics/sales-report-types'
 
 const krwFmt = new Intl.NumberFormat('ko-KR')
 
@@ -41,29 +38,21 @@ function formatPct(ratio: number, digits = 2): string {
 
 export function ShippingPnlSection({
   metrics,
-  alerts,
   entityLabel,
   periodLabel,
-  onlyDeficitActive,
-  onToggleDeficitFilter,
 }: {
   metrics: SalesShippingPnlMetrics
-  alerts: SalesChannelShippingAlert[]
   entityLabel: string
   periodLabel: string
-  onlyDeficitActive: boolean
-  onToggleDeficitFilter: () => void
 }) {
   const isSurplus = metrics.netShippingPnlKrw >= 0
   const marginDiffSign =
     metrics.marginDiffPctPoints > 0 ? '+' : metrics.marginDiffPctPoints < 0 ? '' : ''
-  const erosionAlerts = alerts.filter((a) => a.alertType === 'free_shipping_erosion')
-  const topAlerts = alerts.slice(0, 6)
 
   return (
     <section
       className="space-y-4"
-      aria-label="배송비 손익 정밀 해부 및 무료배송 마진 잠식 경보"
+      aria-label="배송비 손익 정밀 해부"
     >
       {/* Top Row: Shipping P&L Bridge (8 cols) + Margin Illusion Comparison (4 cols) */}
       <div className="grid gap-4 xl:grid-cols-12">
@@ -250,126 +239,6 @@ export function ShippingPnlSection({
           </div>
         </div>
       </div>
-
-      {/* Bottom Row: Free-Shipping / Center-Inbound Margin Erosion Top Alerts */}
-      {alerts.length > 0 && (
-        <div
-          className="rounded-xl border border-amber-200 bg-gradient-to-r from-amber-50/70 via-background to-rose-50/50 p-4 shadow-xs"
-          aria-label="무료배송 및 센터입고 물류비 적자 경보"
-        >
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-start gap-2.5">
-              <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-600" />
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-bold text-foreground">
-                    무료배송 · 센터입고 물류비 적자 Top 경보 ({alerts.length}개 채널)
-                  </h3>
-                  {erosionAlerts.length > 0 && (
-                    <span className="rounded-full border border-rose-200 bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-700">
-                      무배 잠식 ≥10% 집중주의 {erosionAlerts.length}개
-                    </span>
-                  )}
-                </div>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  배송비 순손익 적자 또는 순수 상품매출 대비 물류비 잠식 비중이 큰 채널을 자동
-                  선별했습니다.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onToggleDeficitFilter}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                onlyDeficitActive
-                  ? 'border-rose-600 bg-rose-600 text-white'
-                  : 'border-amber-300 bg-background text-amber-900 hover:bg-amber-100/70'
-              }`}
-            >
-              <AlertTriangle className="size-3.5" />
-              {onlyDeficitActive
-                ? '배송비 적자 채널 필터 해제'
-                : `적자 채널 ${alerts.length}개만 표에서 보기`}
-            </button>
-          </div>
-
-          <div className="mt-3 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-            {topAlerts.map((alert) => {
-              const isCenter = alert.alertType === 'center_inbound'
-              const isErosion = alert.alertType === 'free_shipping_erosion'
-              return (
-                <div
-                  key={alert.channelKey}
-                  className="flex flex-col justify-between rounded-lg border bg-background/95 p-3 text-xs shadow-2xs"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                              alert.ownerEntity === 'belload'
-                                ? 'bg-teal-100 text-teal-800'
-                                : 'bg-indigo-100 text-indigo-800'
-                            }`}
-                          >
-                            {alert.ownerEntity === 'belload' ? '벨로드' : '테이포프'}
-                          </span>
-                          <span className="truncate font-bold text-foreground" title={alert.siteName}>
-                            {alert.siteName}
-                          </span>
-                        </div>
-                        <div className="mt-1.5">
-                          <span
-                            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold ${
-                              isCenter
-                                ? 'border-blue-200 bg-blue-50 text-blue-700'
-                                : isErosion
-                                  ? 'border-rose-200 bg-rose-50 text-rose-700'
-                                  : 'border-amber-200 bg-amber-50 text-amber-800'
-                            }`}
-                          >
-                            {isCenter ? (
-                              <Package className="size-3" />
-                            ) : (
-                              <AlertTriangle className="size-3" />
-                            )}
-                            {alert.badgeLabel}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="shrink-0 text-right tabular-nums">
-                        <div className="text-sm font-extrabold text-rose-600">
-                          {formatCompactSigned(alert.netShippingPnlKrw)}
-                        </div>
-                        <div className="text-[10px] text-muted-foreground">
-                          {formatSignedWon(alert.netShippingPnlKrw)}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="mt-2 flex items-center justify-between border-t pt-1.5 text-[11px] text-muted-foreground tabular-nums">
-                      <span>상품매출 {formatCompactSigned(alert.pureProductSalesKrw).replace(/^\+/, '')}</span>
-                      <span>
-                        상품 {formatPct(alert.profitRateExclShipping, 1)} → 총{' '}
-                        <strong className="text-foreground">
-                          {formatPct(alert.grossProfitRate, 1)}
-                        </strong>
-                      </span>
-                    </div>
-                  </div>
-
-                  {alert.actionHint && (
-                    <div className="mt-2 rounded bg-muted/40 px-2 py-1 text-[10px] text-muted-foreground">
-                      {alert.actionHint}
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      )}
     </section>
   )
 }

@@ -5,7 +5,6 @@ import {
   cancelledWaybillRecalls,
   claims,
   inquiries,
-  inventory,
   orderMemos,
   orders,
   shipments,
@@ -50,6 +49,7 @@ import {
   type OrcaOfficeWaybillWebhookPayload,
   type OrcaWaybillRemainingNormalItem,
 } from '@/lib/shipping/orca-waybill-webhook'
+import { loadSkuWarehouseEnrichment } from '@/lib/cs/claims-enrichment'
 
 export type { CancelFollowupStatus, OfficeRecallCategory }
 
@@ -903,29 +903,16 @@ async function loadWarehouseInventoryMeta(
   if (uniqueSkus.length === 0) return result
 
   try {
-    const rows = await db
-      .select({
-        sku: inventory.sku,
-        availableStock: inventory.availableStock,
-        warehouseZone: inventory.warehouseZone,
-        sectorCode: inventory.sectorCode,
+    const enriched = await loadSkuWarehouseEnrichment(workspaceUserId, { skus: uniqueSkus })
+    for (const [key, info] of enriched.bySku.entries()) {
+      const formattedLocation =
+        info.primaryZone && info.warehouseLocation && info.warehouseLocation !== info.primaryZone && !info.warehouseLocation.includes(info.primaryZone)
+          ? `${info.primaryZone} · ${info.warehouseLocation}`
+          : info.warehouseLocation ?? info.primaryZone ?? null
+      result.set(key, {
+        availableStock: info.availableStock ?? 0,
+        location: formattedLocation,
       })
-      .from(inventory)
-      .where(and(eq(inventory.userId, workspaceUserId), inArray(inventory.sku, uniqueSkus)))
-
-    for (const r of rows) {
-      const key = normalizeSkuKey(r.sku)
-      const prev = result.get(key)
-      const loc = [r.warehouseZone, r.sectorCode].filter(Boolean).join(' · ') || null
-      if (prev) {
-        prev.availableStock += Number(r.availableStock ?? 0)
-        if (!prev.location && loc) prev.location = loc
-      } else {
-        result.set(key, {
-          availableStock: Number(r.availableStock ?? 0),
-          location: loc,
-        })
-      }
     }
   } catch (error) {
     if (!isOptionalTableMissingError(error)) throw error
@@ -1164,6 +1151,7 @@ export async function scanOfficeRecallWaybill(params: {
   forcedCategory?: OfficeRecallCategory | 'auto' | null
   memo?: string | null
   sourceMode?: 'office_recall' | 'warehouse_return_scan'
+  claimId?: string | null
 }): Promise<{ httpStatus: number; payload: OfficeRecallScanResponse | { error: string } }> {
   const rawInput = params.rawTrackingNumber.trim()
   const normalizedInput = normalizeTrackingNumber(rawInput)
@@ -1267,12 +1255,86 @@ export async function scanOfficeRecallWaybill(params: {
     matchedRows,
   )
 
+  let explicitClaimFallback: {
+    id: string
+    orderId: string | null
+    marketplaceId: string
+    marketplaceOrderId: string | null
+    productName: string | null
+    optionName: string | null
+    sku: string | null
+    quantity: number
+    claimType: ExchangeReturnClaimType
+    reason: string | null
+    rawData: Record<string, unknown> | null
+  } | null = null
+
+  if (params.claimId && UUID_RE.test(params.claimId.trim())) {
+    try {
+      const [explicitClaim] = await db
+        .select({
+          id: claims.id,
+          orderId: claims.orderId,
+          marketplaceId: claims.marketplaceId,
+          claimType: claims.claimType,
+          claimStatus: claims.claimStatus,
+          reason: claims.reason,
+          rawData: claims.rawData,
+        })
+        .from(claims)
+        .where(
+          and(
+            eq(claims.userId, params.workspaceUserId),
+            eq(claims.id, params.claimId.trim()),
+          ),
+        )
+        .limit(1)
+
+      if (explicitClaim) {
+        const raw = (explicitClaim.rawData as Record<string, unknown> | null) ?? null
+        candidateClaims = [
+          {
+            id: explicitClaim.id,
+            orderId: explicitClaim.orderId,
+            marketplaceId: explicitClaim.marketplaceId,
+            claimType: explicitClaim.claimType,
+            claimStatus: explicitClaim.claimStatus,
+            reason: explicitClaim.reason,
+            rawData: raw,
+          },
+          ...candidateClaims.filter((c) => c.id !== explicitClaim.id),
+        ]
+        explicitClaimFallback = {
+          id: explicitClaim.id,
+          orderId: explicitClaim.orderId,
+          marketplaceId: explicitClaim.marketplaceId,
+          marketplaceOrderId: readRawString(raw, ['marketplaceOrderId', 'orderNo']),
+          productName: readRawString(raw, ['productName', 'productTitle', 'itemTitle', 'goods_name']),
+          optionName: readRawString(raw, ['optionName', 'optionText', 'option_text']),
+          sku: readRawString(raw, ['sku', 'internalSku']),
+          quantity: Math.max(1, Number(raw?.quantity ?? 1) || 1),
+          claimType: explicitClaim.claimType === 'exchange' ? 'exchange' : 'return',
+          reason: explicitClaim.reason ?? readRawString(raw, ['originalReason', 'originalText', 'reason']),
+          rawData: raw,
+        }
+      }
+    } catch (error) {
+      if (!isOptionalTableMissingError(error)) throw error
+    }
+  }
+
   const csContext = await findClaimsAndInquiriesContext({
     workspaceUserId: params.workspaceUserId,
     normalizedTrackingNumber: resolvedNormalized,
     matchedRows,
     candidateClaims,
   })
+  if (explicitClaimFallback?.orderId && UUID_RE.test(explicitClaimFallback.orderId)) {
+    const knownOrderIds = new Set(matchedRows.map((r) => r.orderId))
+    if (!knownOrderIds.has(explicitClaimFallback.orderId) && !csContext.extraOrderIds.includes(explicitClaimFallback.orderId)) {
+      csContext.extraOrderIds.push(explicitClaimFallback.orderId)
+    }
+  }
 
   // If a return waybill matched a claim/inquiry with an orderId that wasn't in shipments, load that order!
   if (csContext.extraOrderIds.length > 0) {
@@ -1537,6 +1599,18 @@ export async function scanOfficeRecallWaybill(params: {
       availableStock: inv?.availableStock ?? null,
       warehouseLocation: inv?.location ?? null,
     })
+  } else if (explicitClaimFallback && (explicitClaimFallback.productName || explicitClaimFallback.sku)) {
+    const inv = explicitClaimFallback.sku
+      ? invMetaBySku.get(normalizeSkuKey(explicitClaimFallback.sku))
+      : undefined
+    itemDetails.push({
+      sku: explicitClaimFallback.sku,
+      productName: explicitClaimFallback.productName ?? explicitClaimFallback.sku ?? '-',
+      optionName: explicitClaimFallback.optionName,
+      quantity: explicitClaimFallback.quantity,
+      availableStock: inv?.availableStock ?? null,
+      warehouseLocation: inv?.location ?? null,
+    })
   }
 
   const remainingNormalItems: OrcaWaybillRemainingNormalItem[] = []
@@ -1687,14 +1761,22 @@ export async function scanOfficeRecallWaybill(params: {
   }
 
   const extMarketplaceId =
-    existingRecall?.externalMarketplaceId ?? primaryMatchedRow?.marketplaceId ?? null
+    existingRecall?.externalMarketplaceId
+    ?? primaryMatchedRow?.marketplaceId
+    ?? explicitClaimFallback?.marketplaceId
+    ?? null
   const extMarketplaceOrderId =
-    existingRecall?.externalMarketplaceOrderId ?? primaryMatchedRow?.marketplaceOrderId ?? null
+    existingRecall?.externalMarketplaceOrderId
+    ?? primaryMatchedRow?.marketplaceOrderId
+    ?? explicitClaimFallback?.marketplaceOrderId
+    ?? null
   const extOrderId =
     existingRecall?.externalOrderId
     ?? (primaryMatchedRow?.orderId && UUID_RE.test(primaryMatchedRow.orderId)
       ? primaryMatchedRow.orderId
-      : null)
+      : explicitClaimFallback?.orderId && UUID_RE.test(explicitClaimFallback.orderId)
+        ? explicitClaimFallback.orderId
+        : null)
   const extSku = existingRecall?.externalSku ?? itemDetails[0]?.sku ?? null
   const extProductName = existingRecall?.externalProductName ?? itemDetails[0]?.productName ?? null
   const extOptionName = existingRecall?.externalOptionName ?? itemDetails[0]?.optionName ?? null

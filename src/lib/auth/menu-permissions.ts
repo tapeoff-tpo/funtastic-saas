@@ -156,6 +156,7 @@ const API_MENU_RULES: Array<[string, string[]]> = [
   ['/api/bot/shipping/unshipped-waybills', ['/shipping/scan', '/orders', '/shipping/held']],
   ['/api/bot/shipping/inbound-schedules', ['/shipping/scan', '/orders', '/purchasing/inbound-board']],
   ['/api/bot/shipping/reprint-queue', ['/shipping/scan', '/orders', '/shipping/held']],
+  ['/api/bot/trade', ['/purchasing/import-documents', '/purchasing/china-shipments', '/purchasing/inbound-board']],
   ['/api/shipping/reprint-queue', ['/shipping/scan', '/orders', '/shipping/held']],
   ['/api/cs/inquiries', ['/cs/inquiries']], ['/api/cs/claims', ['/orders/claims']],
   ['/api/cs/orders', ['/cs', '/cs/inquiries', '/orders/claims', '/orders']],

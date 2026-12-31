@@ -140,6 +140,36 @@ describe('request menu authorization', () => {
     const allowedSessionRes = await proxy(request(path, 'GET'))
     expect(allowedSessionRes.headers.get('x-middleware-next')).toBe('1')
   })
+  it('exempts /api/bot/trade(/*) from login redirect for bot-token and unauthenticated callers while enforcing trade menu permissions for session cookies', async () => {
+    for (const path of [
+      '/api/bot/trade/shipments',
+      '/api/bot/trade/shipments/WH-261231-001/dispatch-result',
+      '/api/bot/trade/shipments/WH-261231-001/unipass-sync',
+    ]) {
+      const noCookieRes = await proxy(new NextRequest(`https://app.example${path}`, { method: 'POST' }))
+      expect(noCookieRes.headers.get('x-middleware-next')).toBe('1')
+      expect(noCookieRes.headers.get('location')).toBeNull()
+
+      const botTokenRes = await proxy(
+        new NextRequest(`https://app.example${path}`, {
+          method: 'POST',
+          headers: { authorization: 'Bearer bot-secret' },
+        }),
+      )
+      expect(botTokenRes.headers.get('x-middleware-next')).toBe('1')
+      expect(botTokenRes.headers.get('location')).toBeNull()
+    }
+    expect(mocks.user).not.toHaveBeenCalled()
+
+    // Session cookie with /purchasing/china-shipments is allowed
+    const allowedSessionRes = await proxy(request('/api/bot/trade/shipments', 'GET'))
+    expect(allowedSessionRes.headers.get('x-middleware-next')).toBe('1')
+
+    // Session cookie without trade menu permission is blocked with 403
+    mocks.access.mockResolvedValueOnce({ superAdmin: false, allowedMenus: ['/orders'] })
+    const forbiddenSessionRes = await proxy(request('/api/bot/trade/shipments', 'POST'))
+    expect(forbiddenSessionRes.status).toBe(403)
+  })
   it('clears any residual proxy snapshot cookie when visiting /login', async () => {
     const req = new NextRequest('https://app.example/login', {
       headers: { cookie: 'funtastic_session=revoked; funtastic_proxy_session=stale.sig' },

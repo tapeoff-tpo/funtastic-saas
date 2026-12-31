@@ -2864,3 +2864,105 @@ export const figmaBridgeCommands = pgTable(
     index('figma_bridge_commands_user_created_idx').on(table.userId, table.createdAt),
   ],
 )
+
+export interface TradeFreight24OrderEntry {
+  orderId: string
+  strategy?: string | null
+  tonnage?: string | null
+  vehicleType?: string | null
+  status: 'registered' | 'adopted' | 'assigned' | 'cancelled' | 'cancelled_competing' | 'completed'
+  fareKrw?: number | null
+  cancelReason?: string | null
+  updatedAt?: string | null
+}
+
+export const tradeShipments = pgTable(
+  'trade_shipments',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id').notNull(),
+    chinaOutboundShipmentId: uuid('china_outbound_shipment_id').references(
+      () => chinaOutboundShipments.id,
+      { onDelete: 'set null' },
+    ),
+    shipmentCode: varchar('shipment_code', { length: 120 }),
+    title: text('title').notNull().default(''),
+    blNumber: varchar('bl_number', { length: 120 }),
+    normalizedBlNumber: varchar('normalized_bl_number', { length: 120 }),
+    departureDate: date('departure_date'),
+    expectedArrivalDate: date('expected_arrival_date'),
+    cartonCount: integer('carton_count'),
+    cbm: numeric('cbm', { precision: 12, scale: 3 }),
+    grossWeightKg: numeric('gross_weight_kg', { precision: 12, scale: 3 }),
+    loadingType: varchar('loading_type', { length: 30 }).notNull().default('pallet'),
+    forwarderName: varchar('forwarder_name', { length: 200 }),
+    originPort: varchar('origin_port', { length: 120 }),
+    destinationPort: varchar('destination_port', { length: 120 }),
+    customsStatus: varchar('customs_status', { length: 30 }).notNull().default('pending'),
+    customsClearedAt: timestamp('customs_cleared_at', { withTimezone: true }),
+    cargoMtNo: varchar('cargo_mt_no', { length: 120 }),
+    customsProgressSummary: text('customs_progress_summary'),
+    customsSyncedAt: timestamp('customs_synced_at', { withTimezone: true }),
+    customsRawPayload: jsonb('customs_raw_payload').$type<Record<string, unknown> | null>(),
+    dispatchStatus: varchar('dispatch_status', { length: 30 }).notNull().default('none'),
+    freight24OrderIds: jsonb('freight24_order_ids')
+      .$type<TradeFreight24OrderEntry[]>()
+      .notNull()
+      .default([]),
+    confirmedVehicleType: varchar('confirmed_vehicle_type', { length: 120 }),
+    confirmedTonnage: varchar('confirmed_tonnage', { length: 80 }),
+    initialFareKrw: integer('initial_fare_krw'),
+    agreedFareKrw: integer('agreed_fare_krw'),
+    driverName: varchar('driver_name', { length: 120 }),
+    vehicleNumber: varchar('vehicle_number', { length: 80 }),
+    driverPhoneMasked: varchar('driver_phone_masked', { length: 60 }),
+    pickleCallStatus: varchar('pickle_call_status', { length: 30 }).notNull().default('none'),
+    bulkManualConfirmed: boolean('bulk_manual_confirmed'),
+    pickupLocation: varchar('pickup_location', { length: 200 }).notNull().default('인천 항동7가'),
+    pickupEta: timestamp('pickup_eta', { withTimezone: true }),
+    arrivalLocation: varchar('arrival_location', { length: 200 }).notNull().default('광주 직동창고'),
+    arrivalEta: timestamp('arrival_eta', { withTimezone: true }),
+    callSummary: text('call_summary'),
+    pickleCalledAt: timestamp('pickle_called_at', { withTimezone: true }),
+    memo: text('memo'),
+    source: varchar('source', { length: 40 }).notNull().default('manual'),
+    updatedBy: varchar('updated_by', { length: 120 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('trade_shipments_user_bl_uniq')
+      .on(table.userId, table.normalizedBlNumber)
+      .where(sql`${table.normalizedBlNumber} IS NOT NULL AND ${table.normalizedBlNumber} <> ''`),
+    uniqueIndex('trade_shipments_user_china_shipment_uniq')
+      .on(table.userId, table.chinaOutboundShipmentId)
+      .where(sql`${table.chinaOutboundShipmentId} IS NOT NULL`),
+    uniqueIndex('trade_shipments_user_code_uniq')
+      .on(table.userId, table.shipmentCode)
+      .where(sql`${table.shipmentCode} IS NOT NULL AND ${table.shipmentCode} <> ''`),
+    index('trade_shipments_user_pipeline_idx').on(
+      table.userId,
+      table.customsStatus,
+      table.dispatchStatus,
+      table.expectedArrivalDate,
+      table.updatedAt,
+    ),
+    check('trade_shipments_loading_type_check', sql`${table.loadingType} IN ('bulk_manual', 'pallet')`),
+    check(
+      'trade_shipments_customs_status_check',
+      sql`${table.customsStatus} IN ('pending', 'in_clearance', 'cleared', 'hold')`,
+    ),
+    check(
+      'trade_shipments_dispatch_status_check',
+      sql`${table.dispatchStatus} IN ('none', 'quoted', 'registered', 'assigned', 'driver_confirmed', 'cancelled', 'completed')`,
+    ),
+    check(
+      'trade_shipments_pickle_call_status_check',
+      sql`${table.pickleCallStatus} IN ('none', 'pending', 'calling', 'completed', 'no_answer', 'declined', 'failed')`,
+    ),
+    check(
+      'trade_shipments_source_check',
+      sql`${table.source} IN ('manual', 'bot', 'china_outbound', 'unipass')`,
+    ),
+  ],
+)

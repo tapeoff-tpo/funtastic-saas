@@ -295,4 +295,144 @@ describe('ScanPage — Korean TTS "오류입니다" hard-block & Office 2-stage 
       ),
     )
   })
+
+  it('renders Sabangnet & Mall cancel follow-up status badges and lets office staff mark completion manually', async () => {
+    let completedList: Array<Record<string, unknown>> = [
+      {
+        trackingNumber: '602367773612',
+        normalizedTrackingNumber: '602367773612',
+        carrierName: 'CJ대한통운',
+        recallType: 'external_preprint',
+        recallTypeLabel: '선출력 취소',
+        recallCategory: 'cancel',
+        cancelApprovalReady: true,
+        recallStatus: 'recalled_and_discarded',
+        blockReasonCode: 'CANCELLED_ORDER_BLOCKED',
+        isPartialCancelCombined: false,
+        logisticsBlockedAt: '2026-12-31T01:00:00.000Z',
+        logisticsBlockedCount: 1,
+        recalledAt: '2026-12-31T01:10:00.000Z',
+        recalledBy: 'u-1',
+        recalledByLabel: '사무실담당자',
+        sabangnetCancelStatus: 'pending',
+        sabangnetCancelledAt: null,
+        sabangnetCancelError: null,
+        mallCancelStatus: 'failed',
+        mallCancelApprovedAt: null,
+        mallCancelError: '몰 세션 만료',
+        cjCancelStatus: 'pending',
+        cjCancelledAt: null,
+        cancelFollowupError: '쇼핑몰: 몰 세션 만료',
+        cancelFollowupNote: null,
+        cancelFollowupUpdatedBy: null,
+        cancelFollowupUpdatedAt: null,
+        blockedOrders: [
+          {
+            orderId: 'external:602367773612',
+            shipmentId: 'external:602367773612',
+            marketplaceId: 'ownerclan',
+            marketplaceName: '오너클랜',
+            marketplaceOrderId: '2026123008453958480A',
+            recipientName: '',
+            orderStatus: 'cancel_requested',
+            isHeld: true,
+            holdReason: '선출력 취소요청',
+            marketplaceStatus: '취소요청',
+            uploadStatus: 'pending',
+            shippedAt: null,
+            blockCategory: 'cancel_requested',
+            blockReason: '선출력 취소요청',
+            items: [
+              {
+                orderItemId: 'ext-item-1',
+                marketplaceItemId: null,
+                productName: '컬린디 마사지 괄사 2종 SET',
+                optionText: null,
+                quantity: 3,
+                sku: null,
+              },
+            ],
+          },
+        ],
+        remainingNormalOrders: [],
+        latestActivityAt: '2026-12-31T01:10:00.000Z',
+      },
+    ]
+
+    const cancelResultCalls: Array<Record<string, unknown>> = []
+
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/shipping/scan' && (!init?.method || init.method === 'GET')) {
+        return new Response(
+          JSON.stringify({ shipments: [], todayCount: 0, readyPendingCount: 0 }),
+          { status: 200 },
+        )
+      }
+      if (url === '/api/bot/shipping/reprint-queue') {
+        return new Response(JSON.stringify({ counts: { todayMatched: 0 } }), { status: 200 })
+      }
+      if (url === '/api/shipping/scan/recall' && (!init?.method || init.method === 'GET')) {
+        return new Response(
+          JSON.stringify({ pendingCount: 0, pending: [], completed: completedList }),
+          { status: 200 },
+        )
+      }
+      if (url === '/api/bot/shipping/blocked-waybills/cancel-result' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
+        cancelResultCalls.push(body)
+        if (body.sabangnetCancelStatus === 'completed') {
+          completedList = completedList.map((row) => ({
+            ...row,
+            sabangnetCancelStatus: 'completed',
+            sabangnetCancelledAt: '2026-12-31T01:20:00.000Z',
+          }))
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            results: [
+              {
+                status: 'updated',
+                followup: {
+                  sabangnetCancelStatus: 'completed',
+                  sabangnetCancelledAt: '2026-12-31T01:20:00.000Z',
+                  sabangnetCancelError: null,
+                  mallCancelStatus: 'failed',
+                  mallCancelApprovedAt: null,
+                  mallCancelError: '몰 세션 만료',
+                  cjCancelStatus: 'pending',
+                  cjCancelledAt: null,
+                  cancelFollowupError: '쇼핑몰: 몰 세션 만료',
+                  cancelFollowupNote: null,
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    render(<ScanPage />)
+
+    fireEvent.click(screen.getByRole('tab', { name: /사무실 .*회수·폐기 스캔/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /최근 회수·폐기 완료/ }))
+
+    const followupCell = await screen.findByTestId('followup-cell-602367773612')
+    expect(followupCell).toHaveTextContent('사방넷 취소:')
+    expect(followupCell).toHaveTextContent('대기')
+    expect(followupCell).toHaveTextContent('쇼핑몰 취소승인:')
+    expect(followupCell).toHaveTextContent('실패')
+    expect(followupCell).toHaveTextContent('몰 세션 만료')
+
+    fireEvent.click(screen.getByRole('button', { name: '사방넷 취소 완료' }))
+
+    await waitFor(() => expect(cancelResultCalls).toHaveLength(1))
+    expect(cancelResultCalls[0]).toEqual({
+      trackingNumber: '602367773612',
+      sabangnetCancelStatus: 'completed',
+    })
+    await waitFor(() => expect(screen.getByTestId('followup-cell-602367773612')).toHaveTextContent('완료'))
+  })
 })

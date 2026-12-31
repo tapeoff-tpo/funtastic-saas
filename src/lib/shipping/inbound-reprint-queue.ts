@@ -131,6 +131,16 @@ export interface CancelApprovalReadyItem {
   orderNumbers: string[]
   productSummary: string
   isPartialCancelCombined: boolean
+  sabangnetCancelStatus: 'pending' | 'completed' | 'failed' | 'not_applicable'
+  sabangnetCancelledAt: string | null
+  sabangnetCancelError: string | null
+  mallCancelStatus: 'pending' | 'completed' | 'failed' | 'not_applicable'
+  mallCancelApprovedAt: string | null
+  mallCancelError: string | null
+  cjCancelStatus: 'pending' | 'completed' | 'failed' | 'not_applicable'
+  cjCancelledAt: string | null
+  cancelFollowupError: string | null
+  cancelFollowupNote: string | null
 }
 
 export interface InboundReprintQueueView {
@@ -1851,7 +1861,7 @@ function matchSupplyLinesForItem(
 
 export async function buildInboundReprintQueueView(
   workspaceUserId: string,
-  options: { targetDate?: string | null; scheduleKey?: string | null } = {},
+  options: { targetDate?: string | null; scheduleKey?: string | null; followupFilter?: 'pending' | 'all' } = {},
 ): Promise<InboundReprintQueueView> {
   const targetDate = normalizeIsoDate(options.targetDate ?? null) ?? getKstTodayDateString()
   const selectedScheduleKey = options.scheduleKey?.trim() || null
@@ -2011,6 +2021,38 @@ export async function buildInboundReprintQueueView(
           .flatMap((o) => (o.items ?? []).map((it) => `${it.productName ?? ''} ×${it.quantity ?? 1}`))
           .filter(Boolean)
           .join(', ')
+        const sabangnetCancelStatus =
+          rec.sabangnetCancelStatus === 'completed'
+          || rec.sabangnetCancelStatus === 'failed'
+          || rec.sabangnetCancelStatus === 'not_applicable'
+            ? rec.sabangnetCancelStatus
+            : 'pending'
+        const mallCancelStatus =
+          rec.mallCancelStatus === 'completed'
+          || rec.mallCancelStatus === 'failed'
+          || rec.mallCancelStatus === 'not_applicable'
+            ? rec.mallCancelStatus
+            : 'pending'
+        const cjCancelStatus =
+          rec.cjCancelStatus === 'completed'
+          || rec.cjCancelStatus === 'failed'
+          || rec.cjCancelStatus === 'not_applicable'
+            ? rec.cjCancelStatus
+            : 'pending'
+
+        if (options.followupFilter === 'pending') {
+          const sabDone = sabangnetCancelStatus === 'completed' || sabangnetCancelStatus === 'not_applicable'
+          const mallDone = mallCancelStatus === 'completed' || mallCancelStatus === 'not_applicable'
+          if (sabDone && mallDone) continue
+        }
+
+        const sabErr = rec.sabangnetCancelError?.trim() || null
+        const mallErr = rec.mallCancelError?.trim() || null
+        const combinedFollowupError =
+          rec.cancelFollowupError?.trim()
+          || [sabErr, mallErr].filter(Boolean).join(' / ')
+          || null
+
         cancelApprovalReady.push({
           trackingNumber: rec.trackingNumber,
           normalizedTrackingNumber: rec.normalizedTrackingNumber,
@@ -2031,6 +2073,16 @@ export async function buildInboundReprintQueueView(
                 : [],
           productSummary: prodSummary || rec.externalProductName || '-',
           isPartialCancelCombined: rec.recallCategory === 'partial_cancel',
+          sabangnetCancelStatus,
+          sabangnetCancelledAt: rec.sabangnetCancelledAt ? rec.sabangnetCancelledAt.toISOString() : null,
+          sabangnetCancelError: sabErr,
+          mallCancelStatus,
+          mallCancelApprovedAt: rec.mallCancelApprovedAt ? rec.mallCancelApprovedAt.toISOString() : null,
+          mallCancelError: mallErr,
+          cjCancelStatus,
+          cjCancelledAt: rec.cjCancelledAt ? rec.cjCancelledAt.toISOString() : null,
+          cancelFollowupError: combinedFollowupError,
+          cancelFollowupNote: rec.cancelFollowupNote?.trim() || null,
         })
       }
     }

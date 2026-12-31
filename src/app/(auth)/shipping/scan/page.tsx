@@ -9,6 +9,7 @@ import {
   unlockScanAudio,
 } from '@/lib/shipping/scan-audio'
 import type {
+  CancelFollowupStatus,
   CancelledWaybillRecallListItem,
   OfficeRecallScanResult,
   WaybillBlockErrorCode,
@@ -95,6 +96,46 @@ function formatKstTime(iso: string | null | undefined, withDate = false): string
     minute: '2-digit',
     hour12: false,
   }).format(d)
+}
+
+function CancelFollowupBadge({
+  label,
+  status,
+  at,
+  error,
+}: {
+  label: string
+  status?: CancelFollowupStatus
+  at?: string | null
+  error?: string | null
+}) {
+  const effective: CancelFollowupStatus = status ?? 'pending'
+  const statusText =
+    effective === 'completed'
+      ? `완료${at ? ` (${formatKstTime(at)})` : ''}`
+      : effective === 'failed'
+        ? '실패'
+        : effective === 'not_applicable'
+          ? '해당없음'
+          : '대기'
+  const styleClass =
+    effective === 'completed'
+      ? 'border-emerald-300/60 bg-emerald-500/25 text-emerald-100'
+      : effective === 'failed'
+        ? 'border-red-300/70 bg-red-600/40 text-red-100'
+        : effective === 'not_applicable'
+          ? 'border-white/20 bg-white/10 text-white/60'
+          : 'border-amber-300/60 bg-amber-500/25 text-amber-100'
+
+  return (
+    <span
+      title={error ? `${label} 실패 사유: ${error}` : undefined}
+      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-bold ${styleClass}`}
+    >
+      <span>{label}:</span>
+      <span>{statusText}</span>
+    </span>
+  )
 }
 
 function OrderItemsList({ orders }: { orders: WaybillOrderSummary[] }) {
@@ -211,6 +252,8 @@ export default function ScanPage() {
   const [manualQuantity, setManualQuantity] = useState('1')
   const [manualCancelStatus, setManualCancelStatus] = useState<'cancel_requested' | 'cancelled'>('cancel_requested')
   const [manualReason, setManualReason] = useState('사방넷 선출력 취소송장 — 사무실 회수 대상')
+  const [followupUpdatingKey, setFollowupUpdatingKey] = useState<string | null>(null)
+  const [followupActionError, setFollowupActionError] = useState<string | null>(null)
 
   const syncQueue = useCallback((next: ScanQueueItem[]) => {
     queueRef.current = next
@@ -581,6 +624,79 @@ export default function ScanPage() {
       void submitOfficeRecallScan(officeInputValue)
     }
   }
+
+  const handleMarkCancelFollowupComplete = useCallback(
+    async (trackingNumber: string, channel: 'sabangnet' | 'mall') => {
+      unlockScanAudio()
+      const norm = normalizeTrackingNumber(trackingNumber)
+      const actionKey = `${norm}:${channel}`
+      if (followupUpdatingKey) return
+      setFollowupUpdatingKey(actionKey)
+      setFollowupActionError(null)
+      try {
+        const body =
+          channel === 'sabangnet'
+            ? { trackingNumber, sabangnetCancelStatus: 'completed' }
+            : { trackingNumber, mallCancelStatus: 'completed' }
+        const res = await fetch('/api/bot/shipping/blocked-waybills/cancel-result', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+        const json = (await res.json()) as {
+          ok?: boolean
+          error?: string
+          results?: Array<{
+            message?: string
+            followup?: {
+              sabangnetCancelStatus: CancelFollowupStatus
+              sabangnetCancelledAt: string | null
+              sabangnetCancelError: string | null
+              mallCancelStatus: CancelFollowupStatus
+              mallCancelApprovedAt: string | null
+              mallCancelError: string | null
+              cjCancelStatus: CancelFollowupStatus
+              cjCancelledAt: string | null
+              cancelFollowupError: string | null
+              cancelFollowupNote: string | null
+            } | null
+          }>
+        }
+        if (!res.ok || !json.ok) {
+          setFollowupActionError(
+            json.error || json.results?.[0]?.message || '후속 취소 상태 업데이트에 실패했습니다.',
+          )
+          return
+        }
+        const updatedFollowup = json.results?.[0]?.followup
+        if (updatedFollowup) {
+          setOfficeResult((prev) =>
+            prev && prev.normalizedTrackingNumber === norm
+              ? {
+                  ...prev,
+                  sabangnetCancelStatus: updatedFollowup.sabangnetCancelStatus,
+                  sabangnetCancelledAt: updatedFollowup.sabangnetCancelledAt,
+                  sabangnetCancelError: updatedFollowup.sabangnetCancelError,
+                  mallCancelStatus: updatedFollowup.mallCancelStatus,
+                  mallCancelApprovedAt: updatedFollowup.mallCancelApprovedAt,
+                  mallCancelError: updatedFollowup.mallCancelError,
+                  cjCancelStatus: updatedFollowup.cjCancelStatus,
+                  cjCancelledAt: updatedFollowup.cjCancelledAt,
+                  cancelFollowupError: updatedFollowup.cancelFollowupError,
+                  cancelFollowupNote: updatedFollowup.cancelFollowupNote,
+                }
+              : prev,
+          )
+        }
+        await loadRecalls()
+      } catch {
+        setFollowupActionError('후속 취소 상태 업데이트 중 네트워크 오류가 발생했습니다.')
+      } finally {
+        setFollowupUpdatingKey(null)
+      }
+    },
+    [followupUpdatingKey, loadRecalls],
+  )
 
   const handleManualPreprintSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
@@ -1141,6 +1257,57 @@ export default function ScanPage() {
                   <p className="mt-1.5 text-sm font-semibold text-white/95">{officeResult.message}</p>
                 )}
 
+                {(officeResult.outcome === 'recalled_full'
+                  || officeResult.outcome === 'recalled_partial_combined'
+                  || (officeResult.outcome === 'already_recalled' && officeResult.cancelApprovalReady)) && (
+                  <div
+                    data-testid="office-result-followup-badges"
+                    className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-white/25 bg-black/25 px-3 py-2"
+                  >
+                    <CancelFollowupBadge
+                      label="사방넷 취소"
+                      status={officeResult.sabangnetCancelStatus}
+                      at={officeResult.sabangnetCancelledAt}
+                      error={officeResult.sabangnetCancelError}
+                    />
+                    <CancelFollowupBadge
+                      label="쇼핑몰 취소승인"
+                      status={officeResult.mallCancelStatus}
+                      at={officeResult.mallCancelApprovedAt}
+                      error={officeResult.mallCancelError}
+                    />
+                    {officeResult.sabangnetCancelStatus !== 'completed' && (
+                      <button
+                        type="button"
+                        disabled={Boolean(followupUpdatingKey)}
+                        onClick={() =>
+                          void handleMarkCancelFollowupComplete(officeResult.trackingNumber, 'sabangnet')
+                        }
+                        className="rounded-md bg-white/90 px-2.5 py-1 text-[11px] font-extrabold text-slate-900 hover:bg-white disabled:opacity-50"
+                      >
+                        사방넷 취소 완료
+                      </button>
+                    )}
+                    {officeResult.mallCancelStatus !== 'completed' && (
+                      <button
+                        type="button"
+                        disabled={Boolean(followupUpdatingKey)}
+                        onClick={() =>
+                          void handleMarkCancelFollowupComplete(officeResult.trackingNumber, 'mall')
+                        }
+                        className="rounded-md bg-emerald-300 px-2.5 py-1 text-[11px] font-extrabold text-slate-950 hover:bg-emerald-200 disabled:opacity-50"
+                      >
+                        쇼핑몰 취소 완료
+                      </button>
+                    )}
+                    {officeResult.cancelFollowupError && (
+                      <span className="w-full text-[11px] font-semibold text-red-200">
+                        오류: {officeResult.cancelFollowupError}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {officeResult.outcome === 'recalled_soldout_unshipped' && (
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     {officeResult.matchedInboundEta && (
@@ -1491,6 +1658,11 @@ export default function ScanPage() {
               </div>
             ) : (
               <div className="overflow-x-auto">
+                {followupActionError && (
+                  <div className="mb-3 rounded-lg border border-red-400/50 bg-red-950/60 px-3 py-2 text-xs font-semibold text-red-200">
+                    {followupActionError}
+                  </div>
+                )}
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-white/15 text-xs text-white/60">
                     <tr>
@@ -1499,60 +1671,139 @@ export default function ScanPage() {
                       <th className="px-3 py-2.5">취소 주문 · 상품</th>
                       <th className="px-3 py-2.5">물류 차단스캔</th>
                       <th className="px-3 py-2.5">회수·폐기 완료</th>
+                      <th className="px-3 py-2.5">사방넷 · 쇼핑몰 후속 취소</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/10">
-                    {completedRecalls.map((row) => (
-                      <tr key={row.normalizedTrackingNumber} className="hover:bg-white/5">
-                        <td className="whitespace-nowrap px-3 py-3 font-mono font-bold text-emerald-300">
-                          {row.trackingNumber}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-3 text-xs">
-                          <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 font-semibold text-emerald-200">
-                            {row.recallTypeLabel}
-                          </span>
-                        </td>
-                        <td className="px-3 py-3 text-xs">
-                          {row.blockedOrders.map((ord) => (
-                            <div key={ord.orderId} className="mb-1">
-                              <span className="font-semibold">{ord.marketplaceName}</span>{' '}
-                              <span className="font-mono text-white/70">
-                                {ord.marketplaceOrderId}
-                              </span>
-                              {ord.items.map((item) => (
-                                <div key={item.orderItemId} className="text-white/80">
-                                  <span data-no-translate>{item.productName}</span>
-                                  {item.optionText ? ` (${item.optionText})` : ''} ×{item.quantity}
+                    {completedRecalls.map((row) => {
+                      const isCancelRow =
+                        row.recallCategory !== 'soldout_unshipped'
+                        && (row.cancelApprovalReady
+                          || row.recallCategory === 'cancel'
+                          || row.recallCategory === 'partial_cancel')
+                      const sabKey = `${row.normalizedTrackingNumber}:sabangnet`
+                      const mallKey = `${row.normalizedTrackingNumber}:mall`
+                      return (
+                        <tr key={row.normalizedTrackingNumber} className="hover:bg-white/5">
+                          <td className="whitespace-nowrap px-3 py-3 font-mono font-bold text-emerald-300">
+                            {row.trackingNumber}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-3 text-xs">
+                            <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 font-semibold text-emerald-200">
+                              {row.recallTypeLabel}
+                            </span>
+                          </td>
+                          <td className="px-3 py-3 text-xs">
+                            {row.blockedOrders.map((ord) => (
+                              <div key={ord.orderId} className="mb-1">
+                                <span className="font-semibold">{ord.marketplaceName}</span>{' '}
+                                <span className="font-mono text-white/70">
+                                  {ord.marketplaceOrderId}
+                                </span>
+                                {ord.items.map((item) => (
+                                  <div key={item.orderItemId} className="text-white/80">
+                                    <span data-no-translate>{item.productName}</span>
+                                    {item.optionText ? ` (${item.optionText})` : ''} ×{item.quantity}
+                                  </div>
+                                ))}
+                              </div>
+                            ))}
+                            {row.remainingNormalOrders.length > 0 && (
+                              <div className="mt-1 text-[11px] text-amber-200">
+                                잔여 정상 품목:{' '}
+                                {row.remainingNormalOrders
+                                  .flatMap((o) =>
+                                    o.items.map((i) => `${i.productName} ×${i.quantity}`),
+                                  )
+                                  .join(', ')}
+                              </div>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-3 text-xs text-white/75">
+                            {row.logisticsBlockedAt
+                              ? `물류 차단스캔 ${formatKstTime(row.logisticsBlockedAt, true)}`
+                              : '물류 미스캔'}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-3 text-xs">
+                            <div className="font-semibold text-emerald-300">
+                              회수·폐기 완료 ({formatKstTime(row.recalledAt, true)})
+                            </div>
+                            {row.recalledByLabel && (
+                              <div className="text-white/60">{row.recalledByLabel}</div>
+                            )}
+                          </td>
+                          <td className="px-3 py-3 text-xs">
+                            {isCancelRow ? (
+                              <div
+                                data-testid={`followup-cell-${row.normalizedTrackingNumber}`}
+                                className="space-y-1.5"
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <CancelFollowupBadge
+                                    label="사방넷 취소"
+                                    status={row.sabangnetCancelStatus}
+                                    at={row.sabangnetCancelledAt}
+                                    error={row.sabangnetCancelError}
+                                  />
+                                  <CancelFollowupBadge
+                                    label="쇼핑몰 취소승인"
+                                    status={row.mallCancelStatus}
+                                    at={row.mallCancelApprovedAt}
+                                    error={row.mallCancelError}
+                                  />
                                 </div>
-                              ))}
-                            </div>
-                          ))}
-                          {row.remainingNormalOrders.length > 0 && (
-                            <div className="mt-1 text-[11px] text-amber-200">
-                              잔여 정상 품목:{' '}
-                              {row.remainingNormalOrders
-                                .flatMap((o) =>
-                                  o.items.map((i) => `${i.productName} ×${i.quantity}`),
-                                )
-                                .join(', ')}
-                            </div>
-                          )}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-3 text-xs text-white/75">
-                          {row.logisticsBlockedAt
-                            ? `물류 차단스캔 ${formatKstTime(row.logisticsBlockedAt, true)}`
-                            : '물류 미스캔'}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-3 text-xs">
-                          <div className="font-semibold text-emerald-300">
-                            회수·폐기 완료 ({formatKstTime(row.recalledAt, true)})
-                          </div>
-                          {row.recalledByLabel && (
-                            <div className="text-white/60">{row.recalledByLabel}</div>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                                {row.cancelFollowupError && (
+                                  <div className="text-[11px] font-medium text-red-300">
+                                    사유: {row.cancelFollowupError}
+                                  </div>
+                                )}
+                                {(row.sabangnetCancelStatus !== 'completed'
+                                  || row.mallCancelStatus !== 'completed') && (
+                                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                    {row.sabangnetCancelStatus !== 'completed' && (
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(followupUpdatingKey)}
+                                        onClick={() =>
+                                          void handleMarkCancelFollowupComplete(
+                                            row.trackingNumber,
+                                            'sabangnet',
+                                          )
+                                        }
+                                        className="rounded border border-white/25 bg-white/10 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-white/20 disabled:opacity-50"
+                                      >
+                                        {followupUpdatingKey === sabKey
+                                          ? '저장 중...'
+                                          : '사방넷 취소 완료'}
+                                      </button>
+                                    )}
+                                    {row.mallCancelStatus !== 'completed' && (
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(followupUpdatingKey)}
+                                        onClick={() =>
+                                          void handleMarkCancelFollowupComplete(
+                                            row.trackingNumber,
+                                            'mall',
+                                          )
+                                        }
+                                        className="rounded border border-emerald-400/50 bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-100 hover:bg-emerald-500/35 disabled:opacity-50"
+                                      >
+                                        {followupUpdatingKey === mallKey
+                                          ? '저장 중...'
+                                          : '쇼핑몰 취소 완료'}
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-white/50">품절·미발송 (재출력 대기)</span>
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>

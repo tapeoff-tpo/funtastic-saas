@@ -255,7 +255,7 @@ beforeAll(async () => {
     VALUES ('${STAFF_USER_ID}', 'office@funtastic.kr', 'admin', '사무실담당자');
   `)
 
-  // Execute the EXACT sequential production migrations (0075 -> 0076 -> 0077 -> 0078)
+  // Execute the EXACT sequential production migrations (0075 -> 0076 -> 0077 -> 0078 -> 0079)
   // so every real PostgreSQL CHECK constraint, UNIQUE index, and column matches Aiven 1:1!
   const migrationsDir = path.join(process.cwd(), 'src/lib/db/migrations')
   for (const filename of [
@@ -263,6 +263,7 @@ beforeAll(async () => {
     '0076_external_blocked_waybills.sql',
     '0077_unshipped_reprint_and_inbound_schedules.sql',
     '0078_expand_waybill_recall_checks.sql',
+    '0079_waybill_cancel_followup_status.sql',
   ]) {
     await pg.exec(fs.readFileSync(path.join(migrationsDir, filename), 'utf8'))
   }

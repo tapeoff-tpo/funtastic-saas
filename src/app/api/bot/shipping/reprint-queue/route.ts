@@ -39,11 +39,14 @@ export async function GET(req: NextRequest) {
 
   const targetDate = req.nextUrl.searchParams.get('date')?.trim() || null
   const scheduleKey = req.nextUrl.searchParams.get('scheduleKey')?.trim() || null
+  const rawFollowup = req.nextUrl.searchParams.get('followup')?.trim().toLowerCase()
+  const followupFilter = rawFollowup === 'pending' ? 'pending' : 'all'
 
   try {
     const view = await buildInboundReprintQueueView(workspaceUserId, {
       targetDate,
       scheduleKey,
+      followupFilter,
     })
     return NextResponse.json({ ok: true, ...view }, { status: 200, headers: NO_STORE })
   } catch (error) {

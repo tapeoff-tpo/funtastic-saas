@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PGlite } from '@electric-sql/pglite'
 import { drizzle } from 'drizzle-orm/pglite'
@@ -151,6 +153,12 @@ beforeAll(async () => {
       UNIQUE (user_id, normalized_tracking_number)
     );
   `)
+  await client.exec(
+    fs.readFileSync(
+      path.join(process.cwd(), 'src/lib/db/migrations/0079_waybill_cancel_followup_status.sql'),
+      'utf8',
+    ),
+  )
   mocks.db = drizzle(client)
 })
 

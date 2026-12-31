@@ -68,8 +68,10 @@ export async function GET(req: NextRequest) {
   const rawStatus = req.nextUrl.searchParams.get('status')?.trim()
   const statusFilter =
     rawStatus === 'pending' || rawStatus === 'recalled_and_discarded' ? rawStatus : 'all'
+  const rawFollowup = req.nextUrl.searchParams.get('followup')?.trim().toLowerCase()
+  const followupFilter = rawFollowup === 'pending' ? 'pending' : 'all'
 
-  const data = await listExternalBlockedWaybills(workspaceUserId, statusFilter)
+  const data = await listExternalBlockedWaybills(workspaceUserId, statusFilter, followupFilter)
   return NextResponse.json({ ok: true, ...data }, { status: 200, headers: NO_STORE })
 }
 

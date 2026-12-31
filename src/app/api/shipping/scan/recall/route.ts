@@ -23,7 +23,7 @@ export const revalidate = 0
 
 const NO_STORE = { 'Cache-Control': 'no-store, max-age=0' }
 
-export async function GET() {
+export async function GET(req?: NextRequest) {
   const supabase = await createClient()
   const {
     data: { user },
@@ -32,8 +32,11 @@ export async function GET() {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE })
   }
 
+  const rawFollowup = req?.nextUrl?.searchParams.get('followup')?.trim().toLowerCase()
+  const followupFilter = rawFollowup === 'pending' ? 'pending' : 'all'
+
   const workspaceUserId = await getWorkspaceUserId(user.id)
-  const data = await listCancelledWaybillRecalls(workspaceUserId)
+  const data = await listCancelledWaybillRecalls(workspaceUserId, { followupFilter })
 
   return NextResponse.json(data, { status: 200, headers: NO_STORE })
 }

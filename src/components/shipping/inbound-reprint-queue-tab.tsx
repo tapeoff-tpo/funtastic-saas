@@ -768,6 +768,7 @@ export function InboundReprintQueueTab({ onTodayCountChange }: InboundReprintQue
                       <th className="px-3 py-2.5">주문번호</th>
                       <th className="px-3 py-2.5">상품 내역</th>
                       <th className="px-3 py-2.5">회수·폐기 확인</th>
+                      <th className="px-3 py-2.5">사방넷 · 쇼핑몰 후속 취소</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/10 text-xs">
@@ -786,6 +787,51 @@ export function InboundReprintQueueTab({ onTodayCountChange }: InboundReprintQue
                         <td className="whitespace-nowrap px-3 py-3 text-emerald-300">
                           취소 승인 가능 ({formatKstDateTime(item.recalledAt)}
                           {item.recalledByLabel ? ` · ${item.recalledByLabel}` : ''})
+                        </td>
+                        <td className="px-3 py-3">
+                          <div className="flex flex-wrap gap-1.5">
+                            <span
+                              className={`rounded border px-2 py-0.5 text-[11px] font-bold ${
+                                item.sabangnetCancelStatus === 'completed'
+                                  ? 'border-emerald-300/60 bg-emerald-500/25 text-emerald-100'
+                                  : item.sabangnetCancelStatus === 'failed'
+                                    ? 'border-red-300/70 bg-red-600/40 text-red-100'
+                                    : 'border-amber-300/60 bg-amber-500/25 text-amber-100'
+                              }`}
+                            >
+                              사방넷 취소:{' '}
+                              {item.sabangnetCancelStatus === 'completed'
+                                ? `완료${item.sabangnetCancelledAt ? ` (${formatKstDateTime(item.sabangnetCancelledAt)})` : ''}`
+                                : item.sabangnetCancelStatus === 'failed'
+                                  ? '실패'
+                                  : item.sabangnetCancelStatus === 'not_applicable'
+                                    ? '해당없음'
+                                    : '대기'}
+                            </span>
+                            <span
+                              className={`rounded border px-2 py-0.5 text-[11px] font-bold ${
+                                item.mallCancelStatus === 'completed'
+                                  ? 'border-emerald-300/60 bg-emerald-500/25 text-emerald-100'
+                                  : item.mallCancelStatus === 'failed'
+                                    ? 'border-red-300/70 bg-red-600/40 text-red-100'
+                                    : 'border-amber-300/60 bg-amber-500/25 text-amber-100'
+                              }`}
+                            >
+                              쇼핑몰 취소승인:{' '}
+                              {item.mallCancelStatus === 'completed'
+                                ? `완료${item.mallCancelApprovedAt ? ` (${formatKstDateTime(item.mallCancelApprovedAt)})` : ''}`
+                                : item.mallCancelStatus === 'failed'
+                                  ? '실패'
+                                  : item.mallCancelStatus === 'not_applicable'
+                                    ? '해당없음'
+                                    : '대기'}
+                            </span>
+                          </div>
+                          {item.cancelFollowupError && (
+                            <div className="mt-1 text-[11px] text-red-300">
+                              사유: {item.cancelFollowupError}
+                            </div>
+                          )}
                         </td>
                       </tr>
                     ))}

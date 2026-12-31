@@ -287,9 +287,12 @@ function EventForm({ opening = false, unavailable = false, onPreviewSave, outsta
       setReceipt({ usd: String(parsed.usd), cnyAfterBankFee: String(parsed.cnyAfterBankFee), chinaFeeCny: String(parsed.chinaFeeCny) })
       if (!feePercent) setFeePercent('3')
       setReceiptNeedsReview(true)
-      setReceiptMessage(parsed.amountsAgree
+      const koreanMessage = parsed.amountsAgree
         ? '사진에서 읽은 값입니다. 송금증과 계산 결과를 확인해 주세요.'
-        : '송금증의 원화 금액 글자가 불명확해 USD × 송금환율로 채웠습니다. 원화 금액을 확인해 주세요.')
+        : '송금증의 원화 금액 글자가 불명확해 USD × 송금환율로 채웠습니다. 원화 금액을 확인해 주세요.'
+      setReceiptMessage(parsed.chinaAmountRounded
+        ? `중국 정산표의 위안 단위 금액을 그대로 읽었습니다. ${koreanMessage}`
+        : koreanMessage)
     } catch (error) {
       setReceiptMessage(error instanceof Error ? error.message : '사진을 읽지 못했습니다. 금액을 직접 입력해 주세요.')
     } finally {

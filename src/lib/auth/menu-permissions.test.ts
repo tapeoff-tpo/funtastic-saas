@@ -258,3 +258,27 @@ it('maps /purchasing/quarantine page and quarantine APIs cleanly', () => {
   expect(canAccessApi(ordersOnly, '/api/bot/quarantine/sync', 'GET')).toBe(false)
   expect(canAccessApi(ordersOnly, '/api/purchasing/quarantine/certifications', 'POST')).toBe(false)
 })
+
+it('maps /marketing/calendar page and bot/web marketing calendar APIs cleanly', () => {
+  const editable = { superAdmin: false, allowedMenus: ['/marketing/calendar'] }
+  const readOnly = {
+    superAdmin: false,
+    allowedMenus: ['/marketing/calendar'],
+    readOnlyMenus: ['/marketing/calendar'],
+  }
+  const ordersOnly = { superAdmin: false, allowedMenus: ['/orders'] }
+
+  expect(canAccessPage(editable, '/marketing/calendar')).toBe(true)
+  expect(canAccessPage(ordersOnly, '/marketing/calendar')).toBe(false)
+
+  for (const apiPath of ['/api/marketing/calendar', '/api/bot/marketing/calendar']) {
+    for (const method of ['GET', 'POST', 'PATCH', 'DELETE']) {
+      expect(canAccessApi(editable, apiPath, method)).toBe(true)
+      expect(canAccessApi(ordersOnly, apiPath, method)).toBe(false)
+    }
+    expect(canAccessApi(readOnly, apiPath, 'GET')).toBe(true)
+    expect(canAccessApi(readOnly, apiPath, 'POST')).toBe(false)
+    expect(canAccessApi(readOnly, apiPath, 'PATCH')).toBe(false)
+    expect(canAccessApi(readOnly, apiPath, 'DELETE')).toBe(false)
+  }
+})

@@ -3450,3 +3450,52 @@ export const quarantineUnipassNonMfds = pgTable(
     index('quarantine_unipass_non_mfds_user_org_idx').on(table.userId, table.orgNm),
   ],
 )
+
+// ─── Marketing Calendar Events (0086) ────────────────────────────
+
+export const marketingCalendarEvents = pgTable(
+  'marketing_calendar_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id').notNull(),
+    externalKey: text('external_key'),
+    title: text('title').notNull(),
+    channel: text('channel').notNull(),
+    channelCode: text('channel_code').notNull().default('other'),
+    eventType: text('event_type').notNull().default('기획전'),
+    startDate: date('start_date').notNull(),
+    endDate: date('end_date').notNull(),
+    status: text('status').notNull().default('scheduled'),
+    sellerBurdenText: text('seller_burden_text'),
+    marginGuardrailText: text('margin_guardrail_text'),
+    participatingSkuCount: integer('participating_sku_count'),
+    participatingSkusSummary: text('participating_skus_summary'),
+    externalEventId: text('external_event_id'),
+    description: text('description'),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+    createdBy: text('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('marketing_calendar_events_user_external_key_uniq').on(
+      table.userId,
+      table.externalKey,
+    ),
+    index('marketing_calendar_events_user_date_range_idx').on(
+      table.userId,
+      table.startDate,
+      table.endDate,
+    ),
+    index('marketing_calendar_events_user_channel_idx').on(table.userId, table.channelCode),
+    index('marketing_calendar_events_user_status_idx').on(table.userId, table.status),
+    check(
+      'marketing_calendar_events_date_range_check',
+      sql`${table.endDate} >= ${table.startDate}`,
+    ),
+    check(
+      'marketing_calendar_events_sku_count_check',
+      sql`${table.participatingSkuCount} IS NULL OR ${table.participatingSkuCount} >= 0`,
+    ),
+  ],
+)

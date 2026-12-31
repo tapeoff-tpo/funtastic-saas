@@ -188,6 +188,7 @@ export const navSections: NavSection[] = [
     title: '매출분석',
     items: [
       { href: '/analytics/sales-report', label: '월별 매출보고', icon: BarChart3 },
+      { href: '/marketing/calendar', label: '마케팅 캘린더', icon: CalendarDays },
       { href: '/analytics/overview', label: '대시보드', icon: BarChart3 },
       { href: '/analytics/channels', label: '매출분석', icon: BarChart3 },
       { href: '/analytics/data-uploads', label: '자료 업로드', icon: FileSpreadsheet },

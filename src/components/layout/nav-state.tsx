@@ -66,6 +66,8 @@ const ROUTE_LABELS: Record<string, string> = {
   '/inventory': '재고관리',
   '/inventory/adjustments': '입출고관리',
   '/analytics': '매출분석',
+  '/analytics/sales-report': '월별 매출보고',
+  '/marketing/calendar': '마케팅 캘린더',
   '/analytics/price-table': '판매가 테이블',
   '/analytics/sabangnet-review': '사방넷 검수',
   '/outbound-reflection': '출고반영',

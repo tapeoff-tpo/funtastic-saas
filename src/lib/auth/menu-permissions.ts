@@ -37,6 +37,7 @@ export const MENU_PERMISSION_GROUPS = [
   ] },
   { title: '매출분석', items: [
     ['/analytics/sales-report', '월별 매출보고'],
+    ['/marketing/calendar', '마케팅 캘린더'],
     ['/analytics', '매출분석'], ['/analytics/data-uploads', '자료 업로드'], ['/analytics/clearance', '재고정리 운영'], ['/analytics/settlements', '정산 캘린더'],
     ['/analytics/rocket-outbound', '로켓배송/대량 매출'], ['/analytics/short-meeting', '숏미팅'],
     ['/analytics/sabangnet-review', '사방넷 검수'],
@@ -166,6 +167,8 @@ const API_MENU_RULES: Array<[string, string[]]> = [
   ['/api/purchasing/quarantine', ['/purchasing/quarantine', '/purchasing/import-documents']],
   ['/api/bot/costs', ['/costs']],
   ['/api/bot/analytics', ['/analytics', '/analytics/sales-report']],
+  ['/api/bot/marketing', ['/marketing/calendar']],
+  ['/api/marketing/calendar', ['/marketing/calendar']],
   ['/api/analytics/sales-report', ['/analytics', '/analytics/sales-report']],
   ['/api/costs/batches', ['/costs']],
   ['/api/shipping/reprint-queue', ['/shipping/scan', '/orders', '/shipping/held', '/purchasing/import-documents']],

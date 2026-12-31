@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import Link from 'next/link'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import type { MarketplaceSalesRow } from '@/lib/analytics/sales-dashboard'
@@ -49,6 +50,10 @@ export default async function AnalyticsOverviewPage({ searchParams }: { searchPa
 
   return <div className="space-y-5 text-center">
     <header className="flex flex-wrap items-end justify-between gap-3"><h1 className="text-xl font-bold">매출 대시보드</h1><form className="flex items-end gap-2"><label className="grid gap-1 text-xs text-muted-foreground">조회 월<input type="month" name="month" defaultValue={month} className="h-9 rounded border bg-background px-2 text-sm text-foreground" /></label><button type="submit" className="h-9 rounded border px-4 text-sm">조회</button></form></header>
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 text-left">
+      <p className="text-xs font-medium text-indigo-950">📊 19개 시트 매출보고·손익(부가세 보정·품목별 기여도·12월 마감 분석) 대시보드가 연동되었습니다.</p>
+      <Link href="/analytics/sales-report" className="inline-flex h-8 items-center rounded-md bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-700">월별 매출보고 바로가기</Link>
+    </div>
     <p className="border-l-2 border-amber-500 px-3 py-2 text-sm text-muted-foreground">출고반영 및 로켓·대량 매출 기준입니다. 예상 매출과 이익은 보고파일 기준 집계 연결 중입니다.</p>
     {source === null && <div role="alert" className="border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">매출 자료를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.</div>}
     <SalesSummary sales={source === null ? null : totals.sales} paidShippingFee={source === null ? null : totals.paidShippingFee} />

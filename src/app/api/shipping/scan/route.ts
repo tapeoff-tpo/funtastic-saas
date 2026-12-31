@@ -2,23 +2,33 @@
  * GET / POST /api/shipping/scan
  *
  * 바코드 스캔 캐시 조회 및 스캔 처리 (KST Asia/Seoul 기준).
- * 운송장번호로 shipments 조회 → 정상/중복(기출고 포함)/비정상 판정.
+ * 운송장번호로 동일 송장 묶음(합포장 포함) 전체 주문·클레임을 전수 검사하여
+ * 취소·취소요청·출고보류·활성 취소클레임·부분취소 합포장 건을 서버/트랜잭션 차원에서 100% 차단합니다.
  *
+ * - 취소/보류/부분취소 합포장 차단: HTTP 409 + blocked=true + errorCode + ttsText='오류입니다' + 물류 차단시각 기록.
+ *   상태 전이(shippedAt/uploadStatus/orders.status) 및 재고 차감 0건.
  * - 기출고(orders.status IN shipped/delivering/delivered) 또는 전송완료(upload_status IN uploaded/confirmed):
  *   DB 상태를 절대 다운그레이드하지 않고 duplicate + alreadyShipped=true 반환.
- * - 정상: shippedAt 기록, uploadStatus = 'pending', orders.status preparing -> ready 승격.
+ * - 정상: 트랜잭션 잠금 재검증 후 shippedAt 기록, uploadStatus='pending', orders.status preparing -> ready 승격.
  * - 중복: 오늘(KST) 이미 스캔된 운송장.
- * - 비정상: 시스템에 없거나 보류/취소/물류메세지 주문.
+ * - 비정상: 시스템에 없거나 물류메세지 확인 필요 주문.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/auth/server'
 import { db } from '@/lib/db'
-import { shipments, orders, orderItems, scanLogs } from '@/lib/db/schema'
-import { eq, and, gte, count, or, inArray, notInArray, sql } from 'drizzle-orm'
+import { shipments, orders, orderItems, scanLogs, claims } from '@/lib/db/schema'
+import { eq, and, gte, count, inArray, notInArray, sql } from 'drizzle-orm'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getKstStartOfDay } from '@/lib/shipping/kst-date'
 import { normalizeTrackingNumber } from '@/lib/shipping/tracking-number'
+import {
+  classifyCancelOrHoldStatus,
+  evaluateWaybillGroup,
+  findShipmentsForWaybill,
+  loadOrderItemsAndClaimsForRows,
+  recordLogisticsBlockedScan,
+} from '@/lib/shipping/cancelled-waybill-recall'
 
 const SHIPPED_ORDER_STATUSES = new Set(['shipped', 'delivering', 'delivered'])
 const UPLOADED_SHIPMENT_STATUSES = new Set(['uploaded', 'confirmed'])
@@ -67,6 +77,22 @@ export async function GET() {
             WHERE ${shipments.userId} = ${workspaceUserId}::uuid
               AND ${orders.isHeld} = false
               AND ${orders.status} IN ('preparing', 'ready')
+              AND COALESCE(${orders.marketplaceCollectionStatus}, '') <> 'cancelled'
+              AND COALESCE(${orders.marketplaceStatus}, '') !~* '(취소|cancel|출고보류|출고중지|발송중지|shipping_hold)'
+              AND NOT EXISTS (
+                SELECT 1 FROM ${claims}
+                WHERE ${claims.userId} = ${workspaceUserId}::uuid
+                  AND ${claims.claimType} = 'cancel'
+                  AND ${claims.claimStatus} NOT IN ('rejected', 'withdrawn')
+                  AND (
+                    ${claims.orderId} = ${orders.id}
+                    OR (
+                      ${claims.orderId} IS NULL
+                      AND ${claims.marketplaceId} = ${orders.marketplaceId}
+                      AND COALESCE(${claims.rawData}->>'marketplaceOrderId', '') = ${orders.marketplaceOrderId}
+                    )
+                  )
+              )
           ) row_data
         ),
         '[]'::json
@@ -132,55 +158,7 @@ export async function POST(req: NextRequest) {
   }
   const workspaceUserId = await getWorkspaceUserId(user.id)
 
-  const shipmentSelect = {
-    id: shipments.id,
-    orderId: shipments.orderId,
-    trackingNumber: shipments.trackingNumber,
-    carrierId: shipments.carrierId,
-    carrierName: shipments.carrierName,
-    shippedAt: shipments.shippedAt,
-    uploadStatus: shipments.uploadStatus,
-    orderStatus: orders.status,
-    isHeld: orders.isHeld,
-    logisticsMessage: orders.logisticsMessage,
-    marketplaceStatus: orders.marketplaceStatus,
-    marketplaceId: orders.marketplaceId,
-    marketplaceOrderId: orders.marketplaceOrderId,
-  }
-
-  const exactTrackingShipments = await db
-    .select(shipmentSelect)
-    .from(shipments)
-    .innerJoin(orders, eq(orders.id, shipments.orderId))
-    .where(
-      and(
-        eq(shipments.userId, workspaceUserId),
-        eq(shipments.normalizedTrackingNumber, scanValue),
-      ),
-    )
-
-  const matchingShipments =
-    exactTrackingShipments.length > 0
-      ? exactTrackingShipments
-      : await db
-          .select(shipmentSelect)
-          .from(shipments)
-          .innerJoin(orders, eq(orders.id, shipments.orderId))
-          .where(
-            and(
-              eq(shipments.userId, workspaceUserId),
-              or(
-                eq(
-                  sql<string>`upper(regexp_replace(${shipments.trackingNumber}, '[^0-9A-Za-z]', '', 'g'))`,
-                  scanValue,
-                ),
-                eq(orders.marketplaceOrderId, rawScanValue),
-                eq(orders.marketplaceOrderId, scanValue),
-                eq(orders.internalNo, rawScanValue),
-                eq(orders.internalNo, scanValue),
-              ),
-            ),
-          )
+  const matchingShipments = await findShipmentsForWaybill(workspaceUserId, rawScanValue)
 
   // 비정상: 시스템에 없는 운송장
   if (matchingShipments.length === 0) {
@@ -202,17 +180,68 @@ export async function POST(req: NextRequest) {
     matchingShipments[0]?.trackingNumber ?? scanValue,
   )
   const groupedShipments = matchingShipments
-  const invalidGroup = groupedShipments.filter(
-    (shipment) =>
-      shipment.isHeld
-      || shipment.orderStatus === 'cancelled'
-      || Boolean(shipment.logisticsMessage?.trim()),
+
+  // ── HARD BLOCK 1: 동일 송장(합포장 묶음 포함) 전체 주문·클레임 전수 취소/보류 검사 ──
+  const { itemsByOrderId, candidateClaims } = await loadOrderItemsAndClaimsForRows(
+    workspaceUserId,
+    groupedShipments,
   )
-  if (invalidGroup.length > 0) {
+  const evaluation = evaluateWaybillGroup(groupedShipments, itemsByOrderId, candidateClaims)
+
+  if (evaluation.blocked && evaluation.errorCode) {
+    const now = new Date()
     await db.insert(scanLogs).values(
       groupedShipments.map((shipment) => ({
         userId: workspaceUserId,
-        shipmentId: shipment.id,
+        shipmentId: shipment.shipmentId,
+        orderId: shipment.orderId,
+        trackingNumber: matchedTrackingNumber,
+        status: 'not_found',
+      })),
+    )
+
+    const recallInfo = await recordLogisticsBlockedScan({
+      workspaceUserId,
+      actorUserId: user.id,
+      evaluation,
+      now,
+    })
+
+    return NextResponse.json(
+      {
+        status: 'blocked',
+        blocked: true,
+        errorCode: evaluation.errorCode,
+        ttsText: evaluation.ttsText ?? '오류입니다',
+        tts: evaluation.ttsText ?? '오류입니다',
+        bannerTitle: evaluation.bannerTitle,
+        actionInstruction: evaluation.actionInstruction,
+        message: evaluation.actionInstruction,
+        trackingNumber: evaluation.trackingNumber,
+        normalizedTrackingNumber: evaluation.normalizedTrackingNumber,
+        carrierId: evaluation.carrierId,
+        carrierName: evaluation.carrierName,
+        isPartialCancelCombined: evaluation.isPartialCancelCombined,
+        recallType: evaluation.recallType,
+        recallTypeLabel: evaluation.recallTypeLabel,
+        blockedOrders: evaluation.blockedOrders,
+        remainingNormalOrders: evaluation.remainingNormalOrders,
+        waybillRecallStatus: recallInfo.recallStatus,
+        logisticsBlockedAt: recallInfo.logisticsBlockedAt,
+      },
+      { status: 409 },
+    )
+  }
+
+  // 비정상(물류메세지 확인 필요): 취소/보류는 아니지만 물류메세지가 존재하는 묶음
+  const logisticsMessageGroup = groupedShipments.filter((shipment) =>
+    Boolean(shipment.logisticsMessage?.trim()),
+  )
+  if (logisticsMessageGroup.length > 0) {
+    await db.insert(scanLogs).values(
+      groupedShipments.map((shipment) => ({
+        userId: workspaceUserId,
+        shipmentId: shipment.shipmentId,
         orderId: shipment.orderId,
         trackingNumber: matchedTrackingNumber,
         status: 'not_found',
@@ -220,7 +249,7 @@ export async function POST(req: NextRequest) {
     )
     return NextResponse.json({
       status: 'not_found',
-      message: '비정상입니다: 같은 주문묶음 안에 처리할 수 없는 주문이 있습니다',
+      message: '비정상입니다: 같은 주문묶음 안에 물류메세지 확인이 필요한 주문이 있습니다',
       tts: '비정상입니다',
     })
   }
@@ -246,7 +275,7 @@ export async function POST(req: NextRequest) {
 
     await db.insert(scanLogs).values({
       userId: workspaceUserId,
-      shipmentId: shipment.id,
+      shipmentId: shipment.shipmentId,
       orderId: shipment.orderId,
       trackingNumber: matchedTrackingNumber,
       status: 'duplicate',
@@ -280,7 +309,7 @@ export async function POST(req: NextRequest) {
 
     await db.insert(scanLogs).values({
       userId: workspaceUserId,
-      shipmentId: shipment.id,
+      shipmentId: shipment.shipmentId,
       orderId: shipment.orderId,
       trackingNumber: matchedTrackingNumber,
       status: 'duplicate',
@@ -295,12 +324,36 @@ export async function POST(req: NextRequest) {
     })
   }
 
-  // 정상: 출고 스캔 기록 + 주문 상태를 출고준비(ready)로 전환
+  // 정상: 트랜잭션 내부 행 잠금(FOR UPDATE)으로 동시 취소/보류 전환 여부를 최종 검증한 뒤 출고준비(ready)로 승격
   const now = new Date()
-  const pendingShipmentIds = pendingShipments.map((shipment) => shipment.id)
-  const pendingOrderIds = pendingShipments.map((shipment) => shipment.orderId)
+  const pendingShipmentIds = pendingShipments.map((shipment) => shipment.shipmentId)
+  const pendingOrderIds = Array.from(new Set(pendingShipments.map((shipment) => shipment.orderId)))
+  const allGroupOrderIds = Array.from(new Set(groupedShipments.map((shipment) => shipment.orderId)))
 
-  await db.transaction(async (tx) => {
+  const txResult = await db.transaction(async (tx) => {
+    const lockedOrders = await tx
+      .select({
+        id: orders.id,
+        status: orders.status,
+        isHeld: orders.isHeld,
+        marketplaceStatus: orders.marketplaceStatus,
+        marketplaceCollectionStatus: orders.marketplaceCollectionStatus,
+      })
+      .from(orders)
+      .where(and(eq(orders.userId, workspaceUserId), inArray(orders.id, allGroupOrderIds)))
+      .for('update')
+
+    const raceBlocked = lockedOrders.some(
+      (ord) =>
+        ord.isHeld
+        || classifyCancelOrHoldStatus(ord.status) !== null
+        || classifyCancelOrHoldStatus(ord.marketplaceStatus) !== null
+        || ord.marketplaceCollectionStatus === 'cancelled',
+    )
+    if (raceBlocked) {
+      return { blockedInTx: true as const }
+    }
+
     await tx
       .update(shipments)
       .set({
@@ -319,14 +372,63 @@ export async function POST(req: NextRequest) {
       await tx
         .update(orders)
         .set({ status: 'ready', updatedAt: now })
-        .where(and(inArray(orders.id, pendingOrderIds), eq(orders.status, 'preparing')))
+        .where(
+          and(
+            inArray(orders.id, pendingOrderIds),
+            eq(orders.status, 'preparing'),
+            eq(orders.isHeld, false),
+          ),
+        )
     }
+
+    return { blockedInTx: false as const }
   })
+
+  if (txResult.blockedInTx) {
+    // Re-evaluate fresh state and return standard 409 hard-block
+    const freshRows = await findShipmentsForWaybill(workspaceUserId, rawScanValue)
+    const freshMeta = await loadOrderItemsAndClaimsForRows(workspaceUserId, freshRows)
+    const freshEval = evaluateWaybillGroup(freshRows, freshMeta.itemsByOrderId, freshMeta.candidateClaims)
+    const recallInfo = await recordLogisticsBlockedScan({
+      workspaceUserId,
+      actorUserId: user.id,
+      evaluation: freshEval,
+      now,
+    })
+    return NextResponse.json(
+      {
+        status: 'blocked',
+        blocked: true,
+        errorCode: freshEval.errorCode ?? 'CANCELLED_ORDER_BLOCKED',
+        ttsText: freshEval.ttsText ?? '오류입니다',
+        tts: freshEval.ttsText ?? '오류입니다',
+        bannerTitle: freshEval.bannerTitle ?? '출고 금지 (취소건)',
+        actionInstruction:
+          freshEval.actionInstruction
+          ?? '출고 금지 (취소건) — 현장에서 폐기하지 말고 송장을 사무실로 전달해 주세요!',
+        message:
+          freshEval.actionInstruction
+          ?? '출고 금지 (취소건) — 현장에서 폐기하지 말고 송장을 사무실로 전달해 주세요!',
+        trackingNumber: freshEval.trackingNumber,
+        normalizedTrackingNumber: freshEval.normalizedTrackingNumber,
+        carrierId: freshEval.carrierId,
+        carrierName: freshEval.carrierName,
+        isPartialCancelCombined: freshEval.isPartialCancelCombined,
+        recallType: freshEval.recallType,
+        recallTypeLabel: freshEval.recallTypeLabel,
+        blockedOrders: freshEval.blockedOrders,
+        remainingNormalOrders: freshEval.remainingNormalOrders,
+        waybillRecallStatus: recallInfo.recallStatus,
+        logisticsBlockedAt: recallInfo.logisticsBlockedAt,
+      },
+      { status: 409 },
+    )
+  }
 
   await db.insert(scanLogs).values(
     pendingShipments.map((shipment) => ({
       userId: workspaceUserId,
-      shipmentId: shipment.id,
+      shipmentId: shipment.shipmentId,
       orderId: shipment.orderId,
       trackingNumber: matchedTrackingNumber,
       status: 'ok',

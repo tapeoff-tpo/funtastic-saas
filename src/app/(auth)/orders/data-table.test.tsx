@@ -34,6 +34,7 @@ vi.mock('./actions', () => ({
   bulkChangeStatusAction: vi.fn(),
   forceBulkChangeStatusAction: vi.fn(),
   forceBulkHoldOrdersAction: vi.fn(),
+  forceBulkReleaseOrdersAction: vi.fn(),
   shipCurrentOrdersBatchAction: vi.fn(),
   bulkUploadInvoiceAction: vi.fn(),
   unlockOrderSnapshotsAction: vi.fn(),

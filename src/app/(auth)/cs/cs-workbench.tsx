@@ -41,6 +41,10 @@ import { InquiryAttachmentGallery } from '@/components/cs/inquiry-attachment-gal
 import { InquiryMarketplaceSummary } from '@/components/cs/inquiry-marketplace-summary'
 import { extractInquiryImages } from '@/lib/cs/inquiry-attachments'
 import {
+  formatInquirySourceDomain,
+  resolveInquirySourceUrl,
+} from '@/lib/cs/inquiry-source-url'
+import {
   CLAIM_INSPECTION_FAULT_LABELS,
   CLAIM_INSPECTION_VERDICT_LABELS,
   type ClaimInspectionRecord,
@@ -306,12 +310,12 @@ export function CsWorkbench({
     fallback: CsOrderDetailFallback | null
   } | null>(null)
   const [loadedInquiryMeta, setLoadedInquiryMeta] = useState<
-    Record<string, { question?: string; images?: string[] }>
+    Record<string, { question?: string; images?: string[]; sourceUrl?: string | null }>
   >({})
   const inquiryRowRefs = useRef(new Map<string, HTMLElement>())
 
   const handleInquiryMetaLoaded = useCallback(
-    (meta: { id: string; question?: string; images?: string[] }) => {
+    (meta: { id: string; question?: string; images?: string[]; sourceUrl?: string | null }) => {
       setLoadedInquiryMeta((current) => {
         const prev = current[meta.id]
         const prevImages = prev?.images ?? []
@@ -319,7 +323,12 @@ export function CsWorkbench({
         const sameImages =
           prevImages.length === nextImages.length
           && prevImages.every((url, idx) => url === nextImages[idx])
-        if (prev && prev.question === meta.question && sameImages) {
+        if (
+          prev
+          && prev.question === meta.question
+          && prev.sourceUrl === meta.sourceUrl
+          && sameImages
+        ) {
           return current
         }
         return {
@@ -327,6 +336,7 @@ export function CsWorkbench({
           [meta.id]: {
             question: meta.question,
             images: meta.images,
+            sourceUrl: meta.sourceUrl,
           },
         }
       })
@@ -470,6 +480,26 @@ export function CsWorkbench({
     ]
     return extractInquiryImages({ images: combinedRawImages }, activeInquiryQuestion)
   }, [activeInquiryMeta?.images, activeInquiryQuestion, activeSelected])
+  const activeInquirySourceUrl = useMemo(() => {
+    if (!activeSelected || activeSelected.source !== 'inquiry') return null
+    const explicit = isSafeInquirySourceUrl(activeInquiryMeta?.sourceUrl)
+      ? activeInquiryMeta.sourceUrl
+      : isSafeInquirySourceUrl(activeSelected.sourceUrl)
+        ? activeSelected.sourceUrl
+        : null
+    if (explicit) return explicit
+    const resolved = resolveInquirySourceUrl({
+      marketplaceId: activeSelected.marketplaceId,
+      marketplaceInquiryId: activeSelected.marketplaceReferenceId,
+      inquiryType: activeSelected.type,
+      sourceUrl: activeSelected.sourceUrl,
+    })
+    return isSafeInquirySourceUrl(resolved) ? resolved : null
+  }, [activeInquiryMeta?.sourceUrl, activeSelected])
+  const activeInquirySourceDomain = useMemo(
+    () => formatInquirySourceDomain(activeInquirySourceUrl),
+    [activeInquirySourceUrl],
+  )
 
   const canGoPrevTicket = activeSelectedIndex > 0
   const canGoNextTicket =
@@ -1378,15 +1408,22 @@ export function CsWorkbench({
                           · {activeSelected.marketplaceReferenceId}
                         </span>
                       )}
-                      {isSafeInquirySourceUrl(activeSelected.sourceUrl) && (
+                      {activeInquirySourceUrl && (
                         <a
-                          href={activeSelected.sourceUrl}
+                          href={activeInquirySourceUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-0.5 font-medium text-indigo-700 hover:underline"
+                          data-testid="inquiry-origin-link"
+                          title={`원본 문의 페이지 새 탭에서 열기 (${activeInquirySourceUrl})`}
+                          className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:border-indigo-300 hover:bg-indigo-100 hover:text-indigo-900"
                         >
-                          <ExternalLink className="h-3 w-3" />
-                          <span>채팅방 열기</span>
+                          <span>원본 문의 열기</span>
+                          <ExternalLink className="h-3 w-3 shrink-0" />
+                          {activeInquirySourceDomain && (
+                            <span className="hidden font-normal text-indigo-500 sm:inline">
+                              · {activeInquirySourceDomain}
+                            </span>
+                          )}
                         </a>
                       )}
                     </div>
@@ -1762,7 +1799,7 @@ export function CsWorkbench({
                     id={activeSelected.id}
                     marketplaceId={activeSelected.marketplaceId}
                     channelName={activeSelected.channelName}
-                    sourceUrl={activeSelected.sourceUrl}
+                    sourceUrl={activeInquirySourceUrl}
                     initialInquiryId={initialInquiryDraft?.inquiryId}
                     initialData={!invalidatedBootstrap ? initialInquiryDraft?.data : null}
                     onDirtyChange={setDraftDirty}

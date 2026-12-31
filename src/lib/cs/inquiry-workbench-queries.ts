@@ -21,6 +21,7 @@ import {
 } from './inquiry-reply'
 import type { CsTicket, CsTicketStats, CsWorkstream } from './queries'
 import { extractInquiryChannelMeta } from './kakaobiz'
+import { resolveInquirySourceUrl } from './inquiry-source-url'
 import { extractInquiryImages } from './inquiry-attachments'
 
 export interface InquirySummaryCounts {
@@ -245,8 +246,15 @@ async function runInquiryWorkbenchQuery(
     rawKakaoChannel: string | null
     rawChannel: string | null
     rawSourceUrl: string | null
+    rawSourceUrlSnake: string | null
+    rawExternalUrl: string | null
+    rawExternalUrlSnake: string | null
+    rawInquiryUrl: string | null
     rawChatUrl: string | null
     rawUrl: string | null
+    rawTalkIdx: string | null
+    rawBoardIdx: string | null
+    rawRoomId: string | null
     rawImages: unknown
     rawImageUrls: unknown
     rawImageUrlsSnake: unknown
@@ -318,8 +326,15 @@ async function runInquiryWorkbenchQuery(
         NULLIF(${inquiries.rawData}->>'kakaoChannel', '') AS "rawKakaoChannel",
         NULLIF(${inquiries.rawData}->>'channel', '') AS "rawChannel",
         NULLIF(${inquiries.rawData}->>'sourceUrl', '') AS "rawSourceUrl",
+        NULLIF(${inquiries.rawData}->>'source_url', '') AS "rawSourceUrlSnake",
+        NULLIF(${inquiries.rawData}->>'externalUrl', '') AS "rawExternalUrl",
+        NULLIF(${inquiries.rawData}->>'external_url', '') AS "rawExternalUrlSnake",
+        NULLIF(${inquiries.rawData}->>'inquiryUrl', '') AS "rawInquiryUrl",
         NULLIF(${inquiries.rawData}->>'chatUrl', '') AS "rawChatUrl",
         NULLIF(${inquiries.rawData}->>'url', '') AS "rawUrl",
+        NULLIF(${inquiries.rawData}->>'talkIdx', '') AS "rawTalkIdx",
+        NULLIF(${inquiries.rawData}->>'board_idx', '') AS "rawBoardIdx",
+        NULLIF(${inquiries.rawData}->>'roomId', '') AS "rawRoomId",
         ${inquiries.rawData}->'images' AS "rawImages",
         ${inquiries.rawData}->'imageUrls' AS "rawImageUrls",
         ${inquiries.rawData}->'image_urls' AS "rawImageUrlsSnake",
@@ -361,8 +376,15 @@ async function runInquiryWorkbenchQuery(
         pi."rawKakaoChannel",
         pi."rawChannel",
         pi."rawSourceUrl",
+        pi."rawSourceUrlSnake",
+        pi."rawExternalUrl",
+        pi."rawExternalUrlSnake",
+        pi."rawInquiryUrl",
         pi."rawChatUrl",
         pi."rawUrl",
+        pi."rawTalkIdx",
+        pi."rawBoardIdx",
+        pi."rawRoomId",
         pi."rawImages",
         pi."rawImageUrls",
         pi."rawImageUrlsSnake",
@@ -493,19 +515,34 @@ async function runInquiryWorkbenchQuery(
       !isCompleted
       && effectiveState !== 'processing'
       && (Boolean(row.needsHumanReview) || hasUnconfirmedPlaceholder(row.draftText ?? ''))
+    const rawUrlMeta = {
+      channelName: row.rawChannelName,
+      subChannel: row.rawSubChannel,
+      kakaoChannel: row.rawKakaoChannel,
+      channel: row.rawChannel,
+      sourceUrl: row.rawSourceUrl,
+      source_url: row.rawSourceUrlSnake,
+      externalUrl: row.rawExternalUrl,
+      external_url: row.rawExternalUrlSnake,
+      inquiryUrl: row.rawInquiryUrl,
+      chatUrl: row.rawChatUrl,
+      url: row.rawUrl,
+      talkIdx: row.rawTalkIdx,
+      board_idx: row.rawBoardIdx,
+      roomId: row.rawRoomId,
+    }
     const channelMeta = extractInquiryChannelMeta({
       marketplaceId: row.marketplaceId,
-      rawData: {
-        channelName: row.rawChannelName,
-        subChannel: row.rawSubChannel,
-        kakaoChannel: row.rawKakaoChannel,
-        channel: row.rawChannel,
-        sourceUrl: row.rawSourceUrl,
-        chatUrl: row.rawChatUrl,
-        url: row.rawUrl,
-      },
+      rawData: rawUrlMeta,
       question: row.question,
       marketplaceInquiryId: row.marketplaceInquiryId,
+    })
+    const resolvedSourceUrl = resolveInquirySourceUrl({
+      marketplaceId: row.marketplaceId,
+      marketplaceInquiryId: row.marketplaceInquiryId,
+      inquiryType: row.inquiryType,
+      sourceUrl: channelMeta.sourceUrl,
+      rawData: rawUrlMeta,
     })
 
     const inquiryImages = extractInquiryImages(
@@ -549,7 +586,7 @@ async function runInquiryWorkbenchQuery(
       reviewReason: row.reviewReason ?? null,
       draftAuthorType,
       channelName: channelMeta.channelName,
-      sourceUrl: channelMeta.sourceUrl,
+      sourceUrl: resolvedSourceUrl,
       images: inquiryImages,
     }
   })

@@ -248,7 +248,7 @@ export function InquiryDraft({
   initialInquiryId?: string
   onDirtyChange: (dirty: boolean) => void
   onStateSynced?: (nextState: InquiryReplyState, nextLabel: string) => void
-  onInquiryMetaLoaded?: (meta: { id: string; question?: string; images?: string[] }) => void
+  onInquiryMetaLoaded?: (meta: { id: string; question?: string; images?: string[]; sourceUrl?: string | null }) => void
 }) {
   const bootstrap =
     initialInquiryId === id && initialData?.reply && typeof initialData.canEdit === 'boolean'
@@ -276,6 +276,7 @@ export function InquiryDraft({
           id,
           question: bootstrap.inquiry.question,
           images: bootstrap.inquiry.images,
+          sourceUrl: bootstrap.inquiry.sourceUrl,
         })
       }
       return () => controller.abort()
@@ -293,6 +294,7 @@ export function InquiryDraft({
             id,
             question: value.inquiry.question,
             images: value.inquiry.images,
+            sourceUrl: value.inquiry.sourceUrl,
           })
         }
         const reply = deriveFallbackReply(value)

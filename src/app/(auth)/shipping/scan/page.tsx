@@ -1,17 +1,46 @@
 'use client'
 
 import { useEffect, useRef, useState, useCallback } from 'react'
+import {
+  playErrorBuzzer,
+  playSuccessChime,
+  speakScanMessage,
+  triggerCancelBlockedAlert,
+  unlockScanAudio,
+} from '@/lib/shipping/scan-audio'
+import type {
+  CancelledWaybillRecallListItem,
+  OfficeRecallScanResult,
+  WaybillBlockErrorCode,
+  WaybillOrderSummary,
+  WaybillRecallStatus,
+  WaybillRecallType,
+} from '@/lib/shipping/cancelled-waybill-recall'
 
-type ScanStatus = 'idle' | 'ok' | 'duplicate' | 'not_found'
+type ScanMode = 'logistics' | 'office_recall'
+type ScanStatus = 'idle' | 'ok' | 'duplicate' | 'not_found' | 'blocked'
 type QueueStatus = 'queued' | 'processing' | ScanStatus
 
 interface ScanResult {
   status: ScanStatus
+  blocked?: boolean
+  errorCode?: WaybillBlockErrorCode
   alreadyShipped?: boolean
   message: string
   tts?: string
+  ttsText?: string
+  bannerTitle?: string
+  actionInstruction?: string
   trackingNumber?: string
+  normalizedTrackingNumber?: string
   carrierName?: string
+  isPartialCancelCombined?: boolean
+  recallType?: WaybillRecallType
+  recallTypeLabel?: string
+  blockedOrders?: WaybillOrderSummary[]
+  remainingNormalOrders?: WaybillOrderSummary[]
+  waybillRecallStatus?: WaybillRecallStatus
+  logisticsBlockedAt?: string
   order?: { recipientName: string; marketplaceId: string; marketplaceOrderId: string } | null
   items?: { productName: string; quantity: number }[]
   todayCount?: number
@@ -23,6 +52,7 @@ interface ScanQueueItem {
   status: QueueStatus
   message?: string
   recipientName?: string
+  errorCode?: WaybillBlockErrorCode
 }
 
 interface ScanCacheEntry {
@@ -32,40 +62,98 @@ interface ScanCacheEntry {
   order?: { recipientName: string; marketplaceId: string; marketplaceOrderId: string } | null
 }
 
-const STATUS_STYLE: Record<ScanStatus, string> = {
-  idle:      'bg-gray-900',
-  ok:        'bg-green-700',
+const LOGISTICS_STATUS_STYLE: Record<ScanStatus, string> = {
+  idle: 'bg-slate-900',
+  ok: 'bg-green-700',
   duplicate: 'bg-amber-600',
-  not_found: 'bg-red-700',
+  not_found: 'bg-red-800',
+  blocked: 'bg-red-700',
 }
 
-const STATUS_LABEL: Record<ScanStatus, string> = {
-  idle:      '',
-  ok:        '✅ 정상',
+const LOGISTICS_STATUS_LABEL: Record<ScanStatus, string> = {
+  idle: '',
+  ok: '✅ 정상 출고 스캔',
   duplicate: '⚠️ 중복',
   not_found: '❌ 비정상',
+  blocked: '🚫 출고 금지 (취소건)',
 }
 
 function normalizeTrackingNumber(value: string) {
-  return value.trim().replace(/[^0-9A-Za-z]/g, '')
+  return value.trim().replace(/[^0-9A-Za-z]/g, '').toUpperCase()
 }
 
-function speak(text: string) {
-  if (typeof window === 'undefined') return
-  window.speechSynthesis.cancel()
-  const u = new SpeechSynthesisUtterance(text)
-  u.lang = 'ko-KR'
-  u.rate = 0.9
-  window.speechSynthesis.speak(u)
+function formatKstTime(iso: string | null | undefined, withDate = false): string {
+  if (!iso) return '-'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '-'
+  return new Intl.DateTimeFormat('ko-KR', {
+    timeZone: 'Asia/Seoul',
+    ...(withDate ? { month: '2-digit', day: '2-digit' } : {}),
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(d)
+}
+
+function OrderItemsList({ orders }: { orders: WaybillOrderSummary[] }) {
+  return (
+    <div className="space-y-2">
+      {orders.map((ord) => (
+        <div
+          key={`${ord.orderId}-${ord.shipmentId}`}
+          className="rounded-lg border border-white/25 bg-black/25 p-3 text-left text-sm"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-white">
+              <span>{ord.marketplaceName}</span>
+              <span className="mx-1.5 text-white/50">·</span>
+              <span className="font-mono">{ord.marketplaceOrderId}</span>
+              {ord.recipientName && (
+                <>
+                  <span className="mx-1.5 text-white/50">·</span>
+                  <span>{ord.recipientName}</span>
+                </>
+              )}
+            </div>
+            {ord.blockReason && (
+              <span className="rounded-full bg-red-950/90 px-2.5 py-0.5 text-xs font-bold text-red-100 ring-1 ring-red-300/60">
+                {ord.blockReason}
+              </span>
+            )}
+          </div>
+          {ord.items.length > 0 && (
+            <ul className="mt-1.5 space-y-1 text-white/95">
+              {ord.items.map((item) => (
+                <li key={item.orderItemId} className="flex flex-wrap items-baseline gap-1.5">
+                  <span data-no-translate className="font-medium">
+                    {item.productName}
+                  </span>
+                  {item.optionText && (
+                    <span className="text-xs text-white/75">({item.optionText})</span>
+                  )}
+                  <span className="font-mono text-xs font-bold text-yellow-200">
+                    × {item.quantity}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ))}
+    </div>
+  )
 }
 
 export default function ScanPage() {
-  const inputRef = useRef<HTMLInputElement>(null)
+  const logisticsInputRef = useRef<HTMLInputElement>(null)
+  const officeInputRef = useRef<HTMLInputElement>(null)
   const queueRef = useRef<ScanQueueItem[]>([])
   const pausedRef = useRef(false)
   const nextIdRef = useRef(1)
   const cacheRef = useRef<Map<string, ScanCacheEntry>>(new Map())
   const scannedRef = useRef<Set<string>>(new Set())
+
+  const [mode, setMode] = useState<ScanMode>('logistics')
   const [inputValue, setInputValue] = useState('')
   const [result, setResult] = useState<ScanResult | null>(null)
   const [queue, setQueue] = useState<ScanQueueItem[]>([])
@@ -78,39 +166,81 @@ export default function ScanPage() {
   const [uploading, setUploading] = useState(false)
   const [uploadResult, setUploadResult] = useState<{ uploaded: number; failed: number; total: number } | null>(null)
 
+  // Office 2-stage recall/discard state
+  const [officeInputValue, setOfficeInputValue] = useState('')
+  const [officeSubmitting, setOfficeSubmitting] = useState(false)
+  const [officeResult, setOfficeResult] = useState<OfficeRecallScanResult | null>(null)
+  const [recallLoading, setRecallLoading] = useState(false)
+  const [pendingRecalls, setPendingRecalls] = useState<CancelledWaybillRecallListItem[]>([])
+  const [completedRecalls, setCompletedRecalls] = useState<CancelledWaybillRecallListItem[]>([])
+  const [pendingRecallCount, setPendingRecallCount] = useState(0)
+  const [recallListTab, setRecallListTab] = useState<'pending' | 'completed'>('pending')
+
   const syncQueue = useCallback((next: ScanQueueItem[]) => {
     queueRef.current = next
     setQueue(next)
   }, [])
 
-  // Always keep input focused
   const refocus = useCallback(() => {
-    setTimeout(() => inputRef.current?.focus(), 100)
+    setTimeout(() => {
+      if (mode === 'logistics') {
+        logisticsInputRef.current?.focus()
+      } else {
+        officeInputRef.current?.focus()
+      }
+    }, 60)
+  }, [mode])
+
+  const handleFirstGesture = useCallback(() => {
+    unlockScanAudio()
+  }, [])
+
+  const loadRecalls = useCallback(async () => {
+    setRecallLoading(true)
+    try {
+      const res = await fetch('/api/shipping/scan/recall', { method: 'GET', cache: 'no-store' })
+      if (!res.ok) return
+      const data = (await res.json()) as {
+        pendingCount?: number
+        pending?: CancelledWaybillRecallListItem[]
+        completed?: CancelledWaybillRecallListItem[]
+      }
+      setPendingRecalls(data.pending ?? [])
+      setCompletedRecalls(data.completed ?? [])
+      setPendingRecallCount(data.pendingCount ?? (data.pending?.length ?? 0))
+    } catch {
+      // Non-fatal background refresh error
+    } finally {
+      setRecallLoading(false)
+    }
   }, [])
 
   useEffect(() => {
-    inputRef.current?.focus()
-  }, [])
+    refocus()
+  }, [mode, refocus])
 
   useEffect(() => {
     let cancelled = false
 
-    async function loadScanCache() {
+    async function loadInitialData() {
       try {
-        const res = await fetch('/api/shipping/scan', { method: 'GET', cache: 'no-store' })
+        const [scanRes] = await Promise.all([
+          fetch('/api/shipping/scan', { method: 'GET', cache: 'no-store' }),
+          loadRecalls(),
+        ])
         const data: {
           shipments?: ScanCacheEntry[]
           todayCount?: number
           readyPendingCount?: number
-        } = await res.json()
+        } = await scanRes.json()
         if (cancelled) return
 
         const next = new Map<string, ScanCacheEntry>()
         scannedRef.current = new Set()
         for (const shipment of data.shipments ?? []) {
-          const normalizedTrackingNumber = normalizeTrackingNumber(shipment.trackingNumber)
-          next.set(normalizedTrackingNumber, { ...shipment, trackingNumber: normalizedTrackingNumber })
-          if (shipment.shippedToday) scannedRef.current.add(normalizedTrackingNumber)
+          const normalized = normalizeTrackingNumber(shipment.trackingNumber)
+          next.set(normalized, { ...shipment, trackingNumber: normalized })
+          if (shipment.shippedToday) scannedRef.current.add(normalized)
         }
         cacheRef.current = next
         setCacheCount(next.size)
@@ -121,18 +251,20 @@ export default function ScanPage() {
       } catch {
         if (!cancelled) {
           setResult({ status: 'not_found', message: '송장 목록 로딩 실패', tts: '비정상입니다' })
-          speak('송장 목록 로딩 실패')
+          speakScanMessage('송장 목록 로딩 실패')
+          setCacheReady(true)
         }
       }
     }
 
-    loadScanCache()
+    void loadInitialData()
     return () => {
       cancelled = true
     }
-  }, [refocus])
+  }, [loadRecalls, refocus])
 
   const handleUpload = useCallback(async () => {
+    unlockScanAudio()
     if (uploading) return
     setUploading(true)
     setUploadResult(null)
@@ -143,17 +275,22 @@ export default function ScanPage() {
       })
       const data = await res.json()
       const queued = data.queued ?? 0
-      const result = { uploaded: (data.uploaded ?? 0) + queued, failed: data.failed ?? 0, total: data.total ?? 0 }
-      setUploadResult(result)
-      if (result.uploaded > 0 || result.failed > 0) {
-        speak(`${result.uploaded}건 전송 ${queued > 0 ? '시작' : '완료'}. ${result.failed > 0 ? `${result.failed}건 실패.` : ''}`)
-      } else {
-        speak('전송할 건이 없습니다')
+      const summary = {
+        uploaded: (data.uploaded ?? 0) + queued,
+        failed: data.failed ?? 0,
+        total: data.total ?? 0,
       }
-      // Auto-dismiss after 10 seconds
+      setUploadResult(summary)
+      if (summary.uploaded > 0 || summary.failed > 0) {
+        speakScanMessage(
+          `${summary.uploaded}건 전송 ${queued > 0 ? '시작' : '완료'}. ${summary.failed > 0 ? `${summary.failed}건 실패.` : ''}`,
+        )
+      } else {
+        speakScanMessage('전송할 건이 없습니다')
+      }
       setTimeout(() => setUploadResult(null), 10000)
     } catch {
-      speak('전송 중 오류가 발생했습니다')
+      speakScanMessage('전송 중 오류가 발생했습니다')
       setUploadResult(null)
     } finally {
       setUploading(false)
@@ -161,329 +298,925 @@ export default function ScanPage() {
     }
   }, [uploading, refocus])
 
-  const persistScan = useCallback(async (trackingNumber: string, optimisticId: number) => {
-    setBackgroundCount((count) => count + 1)
-    try {
-      const res = await fetch('/api/shipping/scan', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ trackingNumber, includeTodayCount: false }),
-      })
-      const data: ScanResult = await res.json()
-      const currentItem = queueRef.current.find((item) => item.id === optimisticId)
+  const persistScan = useCallback(
+    async (rawTrackingInput: string, normalized: string, itemId: number) => {
+      setBackgroundCount((count) => count + 1)
+      try {
+        const res = await fetch('/api/shipping/scan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ trackingNumber: rawTrackingInput, includeTodayCount: false }),
+        })
+        const data = (await res.json()) as ScanResult
 
-      if (data.status === 'not_found') {
-        const abnormal: ScanQueueItem = {
-          id: optimisticId,
-          trackingNumber,
-          status: 'not_found',
-          message: data.message,
+        // Server-side Hard Block (HTTP 409 or blocked=true):
+        // IMMEDIATELY play buzzer + Korean TTS "오류입니다", pause scanning, NEVER increment counts!
+        if (data.blocked || res.status === 409 || data.status === 'blocked') {
+          const ttsText = data.ttsText || data.tts || '오류입니다'
+          triggerCancelBlockedAlert(ttsText)
+          const blockedResult: ScanResult = {
+            ...data,
+            status: 'blocked',
+            blocked: true,
+            ttsText,
+            trackingNumber: data.trackingNumber || normalized,
+            actionInstruction:
+              data.actionInstruction
+              || '출고 금지 (취소건) — 현장에서 폐기하지 말고 송장을 사무실로 전달해 주세요!',
+          }
+          setResult(blockedResult)
+          syncQueue(
+            [
+              {
+                id: itemId,
+                trackingNumber: blockedResult.trackingNumber ?? normalized,
+                status: 'blocked' as const,
+                message: blockedResult.actionInstruction,
+                errorCode: blockedResult.errorCode,
+              },
+              ...queueRef.current.filter((item) => item.id !== itemId),
+            ].slice(0, 80),
+          )
+          pausedRef.current = true
+          setPaused(true)
+          void loadRecalls()
+          return
         }
-        setResult({ ...data, trackingNumber })
-        syncQueue([abnormal, ...queueRef.current.filter((item) => item.id !== optimisticId)])
-        speak(data.tts ?? '비정상입니다')
-        pausedRef.current = true
-        setPaused(true)
-        return
-      }
 
-      if (data.status === 'ok' || data.status === 'duplicate') {
-        const corrected: ScanQueueItem = {
-          id: optimisticId,
-          trackingNumber,
-          status: data.status,
-          message: data.message,
-          recipientName: data.order?.recipientName,
+        if (data.status === 'not_found') {
+          playErrorBuzzer()
+          speakScanMessage(data.tts ?? '비정상입니다')
+          const abnormal: ScanQueueItem = {
+            id: itemId,
+            trackingNumber: normalized,
+            status: 'not_found',
+            message: data.message,
+          }
+          setResult({ ...data, trackingNumber: normalized })
+          syncQueue([abnormal, ...queueRef.current.filter((item) => item.id !== itemId)].slice(0, 80))
+          pausedRef.current = true
+          setPaused(true)
+          return
         }
-        const nextResult: ScanResult = {
-          ...data,
-          trackingNumber,
-        }
-        if (data.status === 'ok') {
-          scannedRef.current.add(trackingNumber)
-          const cached = cacheRef.current.get(trackingNumber)
-          if (cached) cacheRef.current.set(trackingNumber, { ...cached, shippedToday: true })
-          if (!currentItem || currentItem.status === 'processing') {
+
+        if (data.status === 'ok' || data.status === 'duplicate') {
+          const confirmedItem: ScanQueueItem = {
+            id: itemId,
+            trackingNumber: data.trackingNumber ?? normalized,
+            status: data.status,
+            message: data.message,
+            recipientName: data.order?.recipientName,
+          }
+          const nextResult: ScanResult = {
+            ...data,
+            trackingNumber: data.trackingNumber ?? normalized,
+          }
+          if (data.status === 'ok') {
+            scannedRef.current.add(normalized)
+            const cached = cacheRef.current.get(normalized)
+            if (cached) cacheRef.current.set(normalized, { ...cached, shippedToday: true })
             setTodayCount((count) => count + 1)
             setReadyPendingCount((count) => count + 1)
           }
+          syncQueue(
+            [confirmedItem, ...queueRef.current.filter((item) => item.id !== itemId)].slice(0, 80),
+          )
+          setResult(nextResult)
+          speakScanMessage(data.tts ?? data.message)
         }
-        syncQueue([corrected, ...queueRef.current.filter((item) => item.id !== optimisticId)].slice(0, 80))
-        setResult(nextResult)
-
-        if (currentItem?.status === 'not_found' || currentItem?.status !== data.status) {
-          speak(data.tts ?? data.message)
+      } catch {
+        playErrorBuzzer()
+        speakScanMessage('오류입니다')
+        const errorResult: ScanResult = {
+          status: 'not_found',
+          message: '네트워크 오류',
+          tts: '오류입니다',
+          trackingNumber: normalized,
         }
-        if (pausedRef.current && currentItem?.status === 'not_found') {
-          pausedRef.current = false
-          setPaused(false)
-        }
+        setResult(errorResult)
+        syncQueue(
+          [
+            {
+              id: itemId,
+              trackingNumber: normalized,
+              status: 'not_found' as const,
+              message: '네트워크 오류',
+            },
+            ...queueRef.current.filter((item) => item.id !== itemId),
+          ].slice(0, 80),
+        )
+        pausedRef.current = true
+        setPaused(true)
+      } finally {
+        setBackgroundCount((count) => Math.max(0, count - 1))
+        refocus()
       }
-    } catch {
-      const errorResult: ScanResult = {
-        status: 'not_found',
-        message: '네트워크 오류',
-        tts: '비정상입니다',
-        trackingNumber,
-      }
-      setResult(errorResult)
-      speak('비정상입니다')
-      syncQueue([
-        { id: optimisticId, trackingNumber, status: 'not_found', message: '네트워크 오류' },
-        ...queueRef.current.filter((item) => item.id !== optimisticId),
-      ])
-      pausedRef.current = true
-      setPaused(true)
-    } finally {
-      setBackgroundCount((count) => Math.max(0, count - 1))
-      refocus()
-    }
-  }, [refocus, syncQueue])
+    },
+    [loadRecalls, refocus, syncQueue],
+  )
 
-  const enqueueScan = useCallback((trackingNumber: string) => {
-    const normalized = normalizeTrackingNumber(trackingNumber)
-    if (!normalized || pausedRef.current || !cacheReady) return
+  const enqueueScan = useCallback(
+    (rawValue: string) => {
+      unlockScanAudio()
+      const normalized = normalizeTrackingNumber(rawValue)
+      if (!normalized || pausedRef.current || !cacheReady) return
 
-    const id = nextIdRef.current
-    nextIdRef.current += 1
-    setInputValue('')
+      const id = nextIdRef.current
+      nextIdRef.current += 1
+      setInputValue('')
 
-    const cached = cacheRef.current.get(normalized)
-    if (!cached) {
-      const nextItem: ScanQueueItem = {
+      // Always verify with server BEFORE confirming "정상입니다" or incrementing todayCount,
+      // so orders cancelled or held after page load are NEVER falsely spoken as "정상입니다".
+      const pendingItem: ScanQueueItem = {
         id,
         trackingNumber: normalized,
         status: 'processing',
-        message: '확인 중',
+        message: '취소·출고 상태 확인 중...',
       }
-      syncQueue([nextItem, ...queueRef.current])
-      void persistScan(normalized, id)
-      return
-    }
-
-    const isDuplicate = cached.shippedToday || scannedRef.current.has(normalized)
-    const status: ScanStatus = isDuplicate ? 'duplicate' : 'ok'
-    const nextItem: ScanQueueItem = {
-      id,
-      trackingNumber: normalized,
-      status,
-      message: isDuplicate ? '중복입니다' : '정상입니다',
-      recipientName: cached.order?.recipientName,
-    }
-    const nextResult: ScanResult = {
-      status,
-      message: isDuplicate ? '중복입니다' : '정상입니다',
-      tts: isDuplicate ? '중복입니다' : '정상입니다',
-      trackingNumber: normalized,
-      carrierName: cached.carrierName,
-      order: cached.order ?? null,
-      items: [],
-    }
-
-    setResult(nextResult)
-    speak(nextResult.tts ?? nextResult.message)
-
-    if (!isDuplicate) {
-      scannedRef.current.add(normalized)
-      cacheRef.current.set(normalized, { ...cached, shippedToday: true })
-      setTodayCount((count) => count + 1)
-      setReadyPendingCount((count) => count + 1)
-    }
-
-    syncQueue([nextItem, ...queueRef.current].slice(0, 80))
-    void persistScan(normalized, id)
-  }, [cacheReady, persistScan, syncQueue])
+      syncQueue([pendingItem, ...queueRef.current].slice(0, 80))
+      void persistScan(rawValue.trim(), normalized, id)
+    },
+    [cacheReady, persistScan, syncQueue],
+  )
 
   const handleContinue = useCallback(() => {
+    unlockScanAudio()
     pausedRef.current = false
     setPaused(false)
     refocus()
   }, [refocus])
 
   const handleClearCompleted = useCallback(() => {
-    const active = queueRef.current.filter((item) => item.status === 'not_found')
+    const active = queueRef.current.filter(
+      (item) => item.status === 'not_found' || item.status === 'blocked',
+    )
     syncQueue(active)
     refocus()
   }, [refocus, syncQueue])
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleLogisticsKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    unlockScanAudio()
     if (e.key === 'Enter') {
       e.preventDefault()
       enqueueScan(inputValue)
     }
   }
 
+  const submitOfficeRecallScan = useCallback(
+    async (rawTracking: string) => {
+      unlockScanAudio()
+      const trimmed = rawTracking.trim()
+      if (!trimmed || officeSubmitting) return
+
+      setOfficeSubmitting(true)
+      setOfficeInputValue('')
+      try {
+        const res = await fetch('/api/shipping/scan/recall', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ trackingNumber: trimmed }),
+        })
+        const data = (await res.json()) as OfficeRecallScanResult
+        setOfficeResult(data)
+
+        if (data.outcome === 'normal_order_rejected') {
+          playErrorBuzzer()
+          speakScanMessage(data.ttsText || '정상 주문 송장입니다. 폐기하지 마세요')
+        } else if (data.outcome === 'recalled_full' || data.outcome === 'recalled_partial_combined') {
+          playSuccessChime()
+          speakScanMessage(data.ttsText)
+          await loadRecalls()
+        } else if (data.outcome === 'already_recalled') {
+          speakScanMessage(data.ttsText || '이미 회수 확인이 완료된 송장입니다')
+        } else {
+          playErrorBuzzer()
+          speakScanMessage(data.ttsText || '오류입니다')
+        }
+      } catch {
+        playErrorBuzzer()
+        speakScanMessage('오류입니다')
+        setOfficeResult({
+          outcome: 'not_found',
+          trackingNumber: trimmed,
+          normalizedTrackingNumber: normalizeTrackingNumber(trimmed),
+          bannerTitle: '네트워크 오류',
+          message: '회수 확인 요청 중 네트워크 오류가 발생했습니다.',
+          ttsText: '오류입니다',
+          blockedOrders: [],
+          remainingNormalOrders: [],
+        })
+      } finally {
+        setOfficeSubmitting(false)
+        setTimeout(() => officeInputRef.current?.focus(), 60)
+      }
+    },
+    [loadRecalls, officeSubmitting],
+  )
+
+  const handleOfficeKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    unlockScanAudio()
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      void submitOfficeRecallScan(officeInputValue)
+    }
+  }
+
   const pendingCount = backgroundCount
-  const abnormalCount = queue.filter((item) => item.status === 'not_found').length
+  const blockedOrAbnormalCount = queue.filter(
+    (item) => item.status === 'not_found' || item.status === 'blocked',
+  ).length
   const completedCount = queue.filter((item) => item.status === 'ok').length
+
+  const containerThemeClass =
+    mode === 'logistics'
+      ? result
+        ? LOGISTICS_STATUS_STYLE[result.status]
+        : 'bg-slate-900'
+      : officeResult?.outcome === 'normal_order_rejected'
+        ? 'bg-red-900'
+        : 'bg-indigo-950'
 
   return (
     <div
-      className={`flex min-h-[calc(100vh-8rem)] flex-col rounded-xl transition-colors duration-300 ${
-        result ? STATUS_STYLE[result.status] : 'bg-gray-900'
-      }`}
-      onClick={refocus}
+      className={`flex min-h-[calc(100vh-8rem)] flex-col rounded-xl transition-colors duration-300 ${containerThemeClass}`}
+      onPointerDown={handleFirstGesture}
+      onClick={() => {
+        handleFirstGesture()
+        if (mode === 'logistics') logisticsInputRef.current?.focus()
+      }}
     >
-      {/* Header */}
-      <div className="flex items-center justify-between px-8 pt-6">
-        <h1 className="text-2xl font-bold text-white">포장검수 SCAN</h1>
-        <div className="flex items-center gap-4">
-          <div className="flex flex-col items-end gap-1">
-            <button
-              onClick={handleUpload}
-              disabled={uploading || backgroundCount > 0 || paused}
-              className="rounded-lg bg-white/20 px-4 py-2 text-sm font-medium text-white hover:bg-white/30 disabled:opacity-50 transition-colors"
+      {/* Top Mode Switcher Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/15 px-6 pt-5 pb-4">
+        <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="스캔 모드 전환">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'logistics'}
+            onClick={(e) => {
+              e.stopPropagation()
+              unlockScanAudio()
+              setMode('logistics')
+            }}
+            className={`rounded-lg px-4 py-2.5 text-sm font-bold transition-all ${
+              mode === 'logistics'
+                ? 'bg-white text-slate-900 shadow-md'
+                : 'bg-white/10 text-white/80 hover:bg-white/20'
+            }`}
+          >
+            물류 출고 스캔
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'office_recall'}
+            onClick={(e) => {
+              e.stopPropagation()
+              unlockScanAudio()
+              setMode('office_recall')
+              void loadRecalls()
+            }}
+            className={`flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-bold transition-all ${
+              mode === 'office_recall'
+                ? 'bg-amber-300 text-slate-950 shadow-md'
+                : 'bg-white/10 text-white hover:bg-white/20'
+            }`}
+          >
+            <span>사무실 취소송장 회수·폐기 스캔</span>
+            <span
+              data-testid="unrecalled-count-badge"
+              className={`rounded-full px-2 py-0.5 text-xs font-extrabold tabular-nums ${
+                pendingRecallCount > 0
+                  ? 'bg-red-600 text-white'
+                  : mode === 'office_recall'
+                    ? 'bg-slate-900/15 text-slate-900'
+                    : 'bg-white/20 text-white'
+              }`}
             >
-              {uploading
-                ? '전송 중...'
-                : readyPendingCount > 0
-                  ? `출고준비 미전송 일괄 전송 (${readyPendingCount}건)`
-                  : '오늘 출고분 전송'}
-            </button>
-            {uploadResult && (
-              <div className={`text-xs font-medium ${uploadResult.failed > 0 ? 'text-amber-300' : 'text-green-300'}`}>
-                {uploadResult.uploaded}건 전송 / {uploadResult.failed}건 실패
-              </div>
-            )}
-          </div>
-          <div className="text-right">
-            <div className="text-sm text-white/60">오늘 처리</div>
-            <div className="text-4xl font-bold tabular-nums text-white">{todayCount}<span className="ml-1 text-lg font-normal">건</span></div>
-          </div>
+              미회수 {pendingRecallCount}건
+            </span>
+          </button>
         </div>
-      </div>
 
-      {paused && (
-        <div className="mx-8 mt-5 rounded-lg border-2 border-red-300 bg-red-600 px-6 py-4 text-white shadow-lg">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <div className="text-2xl font-bold">비정상 송장 발견</div>
-              <div className="mt-1 font-mono text-xl">{result?.trackingNumber}</div>
-              <div className="mt-1 text-sm text-white/80">확인 후 계속 버튼을 눌러야 다음 스캔 처리가 이어집니다.</div>
+        {mode === 'logistics' ? (
+          <div className="flex items-center gap-4">
+            <div className="flex flex-col items-end gap-1">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void handleUpload()
+                }}
+                disabled={uploading || backgroundCount > 0 || paused}
+                className="rounded-lg bg-white/20 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-white/30 disabled:opacity-50"
+              >
+                {uploading
+                  ? '전송 중...'
+                  : readyPendingCount > 0
+                    ? `출고준비 미전송 일괄 전송 (${readyPendingCount}건)`
+                    : '오늘 출고분 전송'}
+              </button>
+              {uploadResult && (
+                <div
+                  className={`text-xs font-medium ${
+                    uploadResult.failed > 0 ? 'text-amber-300' : 'text-green-300'
+                  }`}
+                >
+                  {uploadResult.uploaded}건 전송 / {uploadResult.failed}건 실패
+                </div>
+              )}
+            </div>
+            <div className="text-right">
+              <div className="text-xs text-white/60">오늘 처리</div>
+              <div className="text-3xl font-bold tabular-nums text-white">
+                {todayCount}
+                <span className="ml-1 text-base font-normal">건</span>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3 text-right text-white">
+            <div className="rounded-lg bg-white/10 px-3 py-1.5 text-xs text-indigo-100">
+              사무실 2단계 회수 검증 모드 (출고 처리 안 함)
             </div>
             <button
               type="button"
-              onClick={handleContinue}
-              className="shrink-0 rounded-lg bg-white px-5 py-3 text-base font-bold text-red-700 hover:bg-red-50"
+              onClick={(e) => {
+                e.stopPropagation()
+                void loadRecalls()
+              }}
+              disabled={recallLoading}
+              className="rounded-lg bg-white/15 px-3 py-2 text-xs font-semibold text-white hover:bg-white/25 disabled:opacity-50"
             >
-              확인 후 계속
+              {recallLoading ? '새로고침 중...' : '목록 새로고침'}
             </button>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
-      {/* Scan input */}
-      <div className="flex flex-col items-center justify-center flex-1 gap-6 px-8 py-8">
-        <div className="w-full max-w-xl">
-          <label className="mb-2 block text-center text-sm font-medium text-white/70">
-            운송장번호 SCAN
-          </label>
-          <input
-            ref={inputRef}
-            type="text"
-            value={inputValue}
-            onChange={(e) => setInputValue(e.target.value)}
-            onKeyDown={handleKeyDown}
-            disabled={paused || !cacheReady}
-            placeholder={
-              !cacheReady
-                ? '송장 목록을 불러오는 중입니다'
-                : paused
-                  ? '비정상 송장 확인 후 계속 버튼을 눌러주세요'
-                  : '바코드를 스캔하거나 직접 입력 후 Enter'
-            }
-            className="w-full rounded-xl border-2 border-white/30 bg-white/10 px-6 py-5 text-center text-2xl font-mono tracking-widest text-white placeholder:text-white/30 focus:border-white focus:outline-none disabled:opacity-50"
-            autoComplete="off"
-            autoCorrect="off"
-            spellCheck={false}
-          />
-          <div className="mt-3 grid grid-cols-4 gap-2 text-center text-sm text-white">
-            <div className="rounded bg-white/10 px-2 py-2">송장목록 <strong>{cacheCount}</strong></div>
-            <div className="rounded bg-white/10 px-2 py-2">저장중 <strong>{pendingCount}</strong></div>
-            <div className="rounded bg-green-600/40 px-2 py-2">정상 <strong>{completedCount}</strong></div>
-            <div className="rounded bg-red-600/60 px-2 py-2">비정상 <strong>{abnormalCount}</strong></div>
-          </div>
-        </div>
-
-        {/* Result display */}
-        {result && (
-          <div className="w-full max-w-xl rounded-xl bg-white/10 p-6 text-white">
-            <div className="mb-3 text-center text-4xl font-bold">
-              {STATUS_LABEL[result.status]}
-            </div>
-            <div className="text-center text-2xl font-mono tracking-wider">
-              {result.trackingNumber}
-            </div>
-
-            {result.status === 'ok' && result.order && (
-              <div className="mt-4 space-y-1 text-center text-lg">
-                <div className="font-semibold">{result.order.recipientName}</div>
-                {result.items?.map((item, i) => (
-                  <div key={i} className="text-white/80">
-                    <span data-no-translate>{item.productName}</span> × {item.quantity}
+      {/* ═══════════════════════════════════════════════════════════════════
+          MODE 1: 물류 출고 스캔
+          ═══════════════════════════════════════════════════════════════════ */}
+      {mode === 'logistics' && (
+        <>
+          {/* Full-width red hard-block banner when paused on cancelled/blocked or abnormal waybill */}
+          {paused && result?.status === 'blocked' && (
+            <div
+              role="alert"
+              data-testid="cancel-blocked-banner"
+              className="mx-6 mt-5 rounded-2xl border-4 border-yellow-300 bg-red-600 p-6 text-white shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-md bg-yellow-300 px-3 py-1 text-sm font-black text-red-950">
+                      출고 절대 금지
+                    </span>
+                    {result.errorCode === 'PARTIAL_CANCEL_BLOCKED' && (
+                      <span
+                        data-testid="partial-cancel-badge"
+                        className="rounded-md bg-white px-3 py-1 text-sm font-black text-red-700"
+                      >
+                        [부분취소 합포장 — 합포장 내 취소건 포함]
+                      </span>
+                    )}
+                    {result.recallTypeLabel && result.errorCode !== 'PARTIAL_CANCEL_BLOCKED' && (
+                      <span className="rounded-md bg-red-950/80 px-3 py-1 text-sm font-bold text-red-100">
+                        {result.recallTypeLabel}
+                      </span>
+                    )}
                   </div>
-                ))}
-                <div className="mt-2 text-sm text-white/50">
-                  {result.carrierName} · {result.order.marketplaceId} · {result.order.marketplaceOrderId}
+                  <div className="text-2xl font-black tracking-tight sm:text-3xl">
+                    {result.actionInstruction
+                      || '출고 금지 (취소건) — 현장에서 폐기하지 말고 송장을 사무실로 전달해 주세요!'}
+                  </div>
+                  <div className="font-mono text-2xl font-bold text-yellow-200">
+                    운송장: {result.trackingNumber}
+                    {result.carrierName ? ` (${result.carrierName})` : ''}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleContinue}
+                  className="shrink-0 rounded-xl bg-white px-6 py-4 text-lg font-black text-red-700 shadow-lg hover:bg-red-50"
+                >
+                  확인 후 계속
+                </button>
+              </div>
+
+              {result.blockedOrders && result.blockedOrders.length > 0 && (
+                <div className="mt-4">
+                  <div className="mb-1.5 text-xs font-bold uppercase tracking-wider text-yellow-200">
+                    차단된 취소·보류 주문 ({result.blockedOrders.length}건)
+                  </div>
+                  <OrderItemsList orders={result.blockedOrders} />
+                </div>
+              )}
+
+              {result.remainingNormalOrders && result.remainingNormalOrders.length > 0 && (
+                <div className="mt-4 rounded-xl border-2 border-amber-300 bg-amber-950/50 p-3">
+                  <div className="mb-1.5 text-xs font-bold text-amber-200">
+                    합포장 내 잔여 정상 품목 (사무실 회수 후 새 송장 재출력 필요 · {result.remainingNormalOrders.length}건)
+                  </div>
+                  <OrderItemsList orders={result.remainingNormalOrders} />
+                </div>
+              )}
+            </div>
+          )}
+
+          {paused && result?.status !== 'blocked' && (
+            <div
+              role="alert"
+              className="mx-6 mt-5 rounded-xl border-2 border-red-300 bg-red-600 px-6 py-4 text-white shadow-lg"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-2xl font-bold">비정상 송장 발견</div>
+                  <div className="mt-1 font-mono text-xl">{result?.trackingNumber}</div>
+                  <div className="mt-1 text-sm text-white/90">
+                    {result?.message || '확인 후 계속 버튼을 눌러야 다음 스캔 처리가 이어집니다.'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleContinue}
+                  className="shrink-0 rounded-lg bg-white px-5 py-3 text-base font-bold text-red-700 hover:bg-red-50"
+                >
+                  확인 후 계속
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Logistics Scan Input */}
+          <div className="flex flex-1 flex-col items-center justify-center gap-6 px-8 py-8">
+            <div className="w-full max-w-xl">
+              <label className="mb-2 block text-center text-sm font-semibold text-white/80">
+                물류 출고 운송장번호 SCAN
+              </label>
+              <input
+                ref={logisticsInputRef}
+                type="text"
+                aria-label="물류 출고 운송장번호 입력"
+                value={inputValue}
+                onChange={(e) => setInputValue(e.target.value)}
+                onKeyDown={handleLogisticsKeyDown}
+                disabled={paused || !cacheReady}
+                placeholder={
+                  !cacheReady
+                    ? '송장 목록을 불러오는 중입니다'
+                    : paused
+                      ? '경고 확인 후 [확인 후 계속] 버튼을 눌러주세요'
+                      : '물류 바코드를 스캔하거나 입력 후 Enter'
+                }
+                className="w-full rounded-xl border-2 border-white/30 bg-white/10 px-6 py-5 text-center font-mono text-2xl tracking-widest text-white placeholder:text-white/35 focus:border-white focus:outline-none disabled:opacity-50"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+              <div className="mt-3 grid grid-cols-4 gap-2 text-center text-sm text-white">
+                <div className="rounded bg-white/10 px-2 py-2">
+                  송장목록 <strong>{cacheCount}</strong>
+                </div>
+                <div className="rounded bg-white/10 px-2 py-2">
+                  확인중 <strong>{pendingCount}</strong>
+                </div>
+                <div className="rounded bg-green-600/40 px-2 py-2">
+                  정상 <strong data-testid="completed-scan-count">{completedCount}</strong>
+                </div>
+                <div className="rounded bg-red-600/60 px-2 py-2">
+                  차단/비정상 <strong>{blockedOrAbnormalCount}</strong>
                 </div>
               </div>
-            )}
+            </div>
 
-            {result.status === 'duplicate' && (
-              <div className="mt-3 text-center text-lg text-white/90">
-                {result.alreadyShipped
-                  ? (result.message || '이미 출고(송장 전송) 완료된 주문입니다')
-                  : '오늘 이미 출고 처리된 운송장입니다'}
+            {/* Result display */}
+            {result && result.status !== 'blocked' && (
+              <div className="w-full max-w-xl rounded-xl bg-white/10 p-6 text-white">
+                <div className="mb-3 text-center text-4xl font-bold">
+                  {LOGISTICS_STATUS_LABEL[result.status]}
+                </div>
+                <div className="text-center font-mono text-2xl tracking-wider">
+                  {result.trackingNumber}
+                </div>
+
+                {result.status === 'ok' && result.order && (
+                  <div className="mt-4 space-y-1 text-center text-lg">
+                    <div className="font-semibold">{result.order.recipientName}</div>
+                    {result.items?.map((item, i) => (
+                      <div key={i} className="text-white/85">
+                        <span data-no-translate>{item.productName}</span> × {item.quantity}
+                      </div>
+                    ))}
+                    <div className="mt-2 text-sm text-white/60">
+                      {result.carrierName} · {result.order.marketplaceId} ·{' '}
+                      {result.order.marketplaceOrderId}
+                    </div>
+                  </div>
+                )}
+
+                {result.status === 'duplicate' && (
+                  <div className="mt-3 text-center text-lg text-white/90">
+                    {result.alreadyShipped
+                      ? result.message || '이미 출고(송장 전송) 완료된 주문입니다'
+                      : '오늘 이미 출고 처리된 운송장입니다'}
+                  </div>
+                )}
+
+                {result.status === 'not_found' && (
+                  <div className="mt-3 text-center text-lg text-white/90">
+                    {result.message || '시스템에 등록되지 않은 운송장번호입니다'}
+                  </div>
+                )}
               </div>
             )}
 
-            {result.status === 'not_found' && (
-              <div className="mt-3 text-center text-lg text-white/80">
-                시스템에 등록되지 않은 운송장번호입니다
-              </div>
+            {!cacheReady && (
+              <div className="animate-pulse text-lg text-white/70">송장 목록 불러오는 중...</div>
             )}
           </div>
-        )}
 
-        {!cacheReady && (
-          <div className="text-white/70 text-lg animate-pulse">송장 목록 불러오는 중...</div>
-        )}
-      </div>
+          {/* Recent Logistics Scans */}
+          {queue.length > 0 && (
+            <div className="px-8 pb-6" onClick={(e) => e.stopPropagation()}>
+              <div className="mb-2 flex items-center justify-between">
+                <div className="text-sm text-white/60">최근 스캔</div>
+                <button
+                  type="button"
+                  onClick={handleClearCompleted}
+                  className="rounded bg-white/10 px-3 py-1 text-xs font-medium text-white hover:bg-white/20"
+                >
+                  완료목록 정리
+                </button>
+              </div>
+              <div className="grid max-h-48 grid-cols-1 gap-2 overflow-y-auto md:grid-cols-2 xl:grid-cols-3">
+                {queue.slice(0, 30).map((h) => (
+                  <div
+                    key={h.id}
+                    className={`rounded-lg px-3 py-2 text-sm text-white ${
+                      h.status === 'ok'
+                        ? 'bg-green-600/50'
+                        : h.status === 'duplicate'
+                          ? 'bg-amber-600/50'
+                          : h.status === 'blocked'
+                            ? 'border-2 border-yellow-300 bg-red-600 font-bold'
+                            : h.status === 'not_found'
+                              ? 'border border-red-200 bg-red-700 font-bold'
+                              : h.status === 'processing'
+                                ? 'bg-blue-600/50'
+                                : 'bg-white/10'
+                    }`}
+                  >
+                    <span className="font-mono">{h.trackingNumber}</span>
+                    <span className="ml-2">
+                      {h.status === 'queued'
+                        ? '대기'
+                        : h.status === 'processing'
+                          ? '확인중'
+                          : h.status === 'ok'
+                            ? '정상'
+                            : h.status === 'duplicate'
+                              ? '중복'
+                              : h.status === 'blocked'
+                                ? h.errorCode === 'PARTIAL_CANCEL_BLOCKED'
+                                  ? '부분취소 차단'
+                                  : '취소 차단'
+                                : '비정상'}
+                    </span>
+                    {h.recipientName && <span className="ml-2 text-white/80">{h.recipientName}</span>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      )}
 
-      {/* History */}
-      {queue.length > 0 && (
-        <div className="px-8 pb-6">
-          <div className="mb-2 flex items-center justify-between">
-            <div className="text-sm text-white/50">최근 스캔</div>
-            <button
-              type="button"
-              onClick={handleClearCompleted}
-              className="rounded bg-white/10 px-3 py-1 text-xs font-medium text-white hover:bg-white/20"
-            >
-              완료목록 정리
-            </button>
-          </div>
-          <div className="grid max-h-48 grid-cols-1 gap-2 overflow-y-auto md:grid-cols-2 xl:grid-cols-3">
-            {queue.slice(0, 30).map((h) => (
+      {/* ═══════════════════════════════════════════════════════════════════
+          MODE 2: 사무실 취소송장 회수·폐기 스캔 (2단계 검증)
+          ═══════════════════════════════════════════════════════════════════ */}
+      {mode === 'office_recall' && (
+        <div
+          className="flex flex-1 flex-col gap-6 px-6 py-6 text-white"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* Office Barcode Scan Box */}
+          <div className="mx-auto w-full max-w-3xl rounded-2xl border-2 border-amber-300/60 bg-indigo-900/70 p-6 shadow-xl">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-xl font-bold text-amber-200">
+                  사무실 취소송장 회수·폐기 바코드 확인
+                </h2>
+                <p className="mt-0.5 text-xs text-indigo-200">
+                  물류 현장에서 올려보낸 취소 송장을 사무실에서 다시 스캔하여 제품·송장 회수를 확인한 뒤 폐기하세요.
+                </p>
+              </div>
+              <span className="rounded-lg bg-red-600/90 px-3 py-1.5 text-sm font-extrabold">
+                미회수 {pendingRecallCount}건
+              </span>
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                ref={officeInputRef}
+                type="text"
+                aria-label="사무실 회수·폐기 송장번호 입력"
+                value={officeInputValue}
+                onChange={(e) => setOfficeInputValue(e.target.value)}
+                onKeyDown={handleOfficeKeyDown}
+                disabled={officeSubmitting}
+                placeholder="사무실 회수·폐기 확인용 취소 송장 바코드를 스캔하세요 (Enter)"
+                className="flex-1 rounded-xl border-2 border-amber-300/70 bg-black/30 px-5 py-4 font-mono text-xl tracking-wider text-white placeholder:text-indigo-200/50 focus:border-amber-300 focus:outline-none disabled:opacity-50"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+              <button
+                type="button"
+                onClick={() => void submitOfficeRecallScan(officeInputValue)}
+                disabled={officeSubmitting || !officeInputValue.trim()}
+                className="shrink-0 rounded-xl bg-amber-300 px-5 py-4 text-base font-extrabold text-slate-950 hover:bg-amber-200 disabled:opacity-50"
+              >
+                {officeSubmitting ? '확인 중...' : '회수 확인'}
+              </button>
+            </div>
+
+            {/* Office Scan Feedback Banner */}
+            {officeResult && (
               <div
-                key={h.id}
-                className={`rounded-lg px-3 py-2 text-sm text-white ${
-                  h.status === 'ok' ? 'bg-green-600/50' :
-                  h.status === 'duplicate' ? 'bg-amber-600/50' :
-                  h.status === 'not_found' ? 'border border-red-200 bg-red-600 text-lg font-bold' :
-                  h.status === 'processing' ? 'bg-blue-600/50' : 'bg-white/10'
+                role="alert"
+                data-testid="office-recall-result"
+                className={`mt-5 rounded-2xl border-2 p-5 shadow-lg ${
+                  officeResult.outcome === 'recalled_full'
+                    ? 'border-emerald-300 bg-emerald-700/90'
+                    : officeResult.outcome === 'recalled_partial_combined'
+                      ? 'border-amber-300 bg-amber-700/90'
+                      : officeResult.outcome === 'normal_order_rejected'
+                        ? 'border-yellow-300 bg-red-600'
+                        : officeResult.outcome === 'already_recalled'
+                          ? 'border-sky-300 bg-sky-800/80'
+                          : 'border-red-300 bg-red-800/90'
                 }`}
               >
-                <span className="font-mono">{h.trackingNumber}</span>
-                <span className="ml-2">
-                  {h.status === 'queued' ? '대기' :
-                   h.status === 'processing' ? '처리중' :
-                   h.status === 'ok' ? '정상' :
-                   h.status === 'duplicate' ? '중복' : '비정상'}
-                </span>
-                {h.recipientName && <span className="ml-2 text-white/80">{h.recipientName}</span>}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xl font-black sm:text-2xl">{officeResult.bannerTitle}</div>
+                  <span className="rounded-md bg-black/30 px-3 py-1 font-mono text-sm font-bold">
+                    {officeResult.trackingNumber}
+                  </span>
+                </div>
+                {officeResult.message !== officeResult.bannerTitle && (
+                  <p className="mt-1.5 text-sm font-semibold text-white/95">{officeResult.message}</p>
+                )}
+
+                {officeResult.outcome === 'normal_order_rejected' &&
+                  officeResult.normalOrders &&
+                  officeResult.normalOrders.length > 0 && (
+                    <div className="mt-3">
+                      <div className="mb-1 text-xs font-bold text-yellow-200">
+                        정상 출고 대상 주문 (절대 폐기 금지 — 물류 출고 진행)
+                      </div>
+                      <OrderItemsList orders={officeResult.normalOrders} />
+                    </div>
+                  )}
+
+                {officeResult.blockedOrders.length > 0 && (
+                  <div className="mt-3">
+                    <div className="mb-1 text-xs font-bold text-white/90">
+                      회수 확인된 취소·보류 주문 ({officeResult.blockedOrders.length}건)
+                    </div>
+                    <OrderItemsList orders={officeResult.blockedOrders} />
+                  </div>
+                )}
+
+                {officeResult.remainingNormalOrders.length > 0 && (
+                  <div className="mt-4 rounded-xl border-2 border-yellow-200 bg-black/30 p-3">
+                    <div className="mb-1.5 text-sm font-extrabold text-yellow-200">
+                      새 송장 재출력 대상 — 잔여 정상 품목 ({officeResult.remainingNormalOrders.length}건)
+                    </div>
+                    <OrderItemsList orders={officeResult.remainingNormalOrders} />
+                  </div>
+                )}
               </div>
-            ))}
+            )}
+          </div>
+
+          {/* Unrecalled / Completed Recall List */}
+          <div className="rounded-2xl border border-white/15 bg-slate-950/60 p-5">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRecallListTab('pending')}
+                  className={`rounded-lg px-3.5 py-2 text-sm font-bold ${
+                    recallListTab === 'pending'
+                      ? 'bg-red-600 text-white'
+                      : 'bg-white/10 text-white/75 hover:bg-white/20'
+                  }`}
+                >
+                  미회수 취소송장 ({pendingRecalls.length}건)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRecallListTab('completed')}
+                  className={`rounded-lg px-3.5 py-2 text-sm font-bold ${
+                    recallListTab === 'completed'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-white/10 text-white/75 hover:bg-white/20'
+                  }`}
+                >
+                  최근 회수·폐기 완료 ({completedRecalls.length}건)
+                </button>
+              </div>
+              <div className="text-xs text-white/60">
+                물류 미스캔 건도 운송장이 부여된 취소·보류 주문이면 자동 집계됩니다.
+              </div>
+            </div>
+
+            {recallListTab === 'pending' ? (
+              pendingRecalls.length === 0 ? (
+                <div className="rounded-xl border border-white/10 bg-white/5 py-10 text-center text-sm text-white/60">
+                  미회수 취소송장이 없습니다.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-white/15 text-xs text-white/60">
+                      <tr>
+                        <th className="px-3 py-2.5">운송장번호</th>
+                        <th className="px-3 py-2.5">구분</th>
+                        <th className="px-3 py-2.5">판매처 · 주문번호</th>
+                        <th className="px-3 py-2.5">상품 · 옵션 · 수량</th>
+                        <th className="px-3 py-2.5">물류 차단스캔</th>
+                        <th className="px-3 py-2.5">회수상태</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/10">
+                      {pendingRecalls.map((row) => (
+                        <tr key={row.normalizedTrackingNumber} className="hover:bg-white/5">
+                          <td className="whitespace-nowrap px-3 py-3 font-mono font-bold text-amber-200">
+                            <div>{row.trackingNumber}</div>
+                            {row.carrierName && (
+                              <div className="text-xs font-normal text-white/50">
+                                {row.carrierName}
+                              </div>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-3">
+                            <span
+                              className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                                row.recallType === 'partial_cancel_combined'
+                                  ? 'bg-amber-500/30 text-amber-200 ring-1 ring-amber-400/60'
+                                  : row.recallType === 'manual_hold'
+                                    ? 'bg-orange-500/30 text-orange-200 ring-1 ring-orange-400/60'
+                                    : 'bg-red-500/30 text-red-200 ring-1 ring-red-400/60'
+                              }`}
+                            >
+                              {row.recallTypeLabel}
+                            </span>
+                          </td>
+                          <td className="px-3 py-3 text-xs">
+                            {row.blockedOrders.map((ord) => (
+                              <div key={ord.orderId} className="mb-1">
+                                <span className="font-semibold text-white">
+                                  {ord.marketplaceName}
+                                </span>
+                                <span className="ml-1.5 font-mono text-white/75">
+                                  {ord.marketplaceOrderId}
+                                </span>
+                                {ord.blockReason && (
+                                  <div className="text-[11px] text-red-300">{ord.blockReason}</div>
+                                )}
+                              </div>
+                            ))}
+                          </td>
+                          <td className="px-3 py-3 text-xs">
+                            <div className="space-y-1">
+                              {row.blockedOrders.flatMap((ord) =>
+                                ord.items.map((item) => (
+                                  <div key={item.orderItemId} className="text-white/90">
+                                    <span data-no-translate>{item.productName}</span>
+                                    {item.optionText && (
+                                      <span className="ml-1 text-white/60">({item.optionText})</span>
+                                    )}
+                                    <span className="ml-1 font-mono font-bold text-red-300">
+                                      ×{item.quantity}
+                                    </span>
+                                  </div>
+                                )),
+                              )}
+                            </div>
+                            {row.remainingNormalOrders.length > 0 && (
+                              <div className="mt-2 rounded border border-amber-400/50 bg-amber-950/50 px-2 py-1.5 text-[11px] text-amber-200">
+                                <div className="font-bold">잔여 정상 품목 (새 송장 재출력 대상):</div>
+                                {row.remainingNormalOrders.flatMap((ord) =>
+                                  ord.items.map((item) => (
+                                    <div key={item.orderItemId}>
+                                      <span data-no-translate>{item.productName}</span>
+                                      {item.optionText ? ` (${item.optionText})` : ''} ×{item.quantity}{' '}
+                                      <span className="font-mono text-amber-300/80">
+                                        [{ord.marketplaceOrderId}]
+                                      </span>
+                                    </div>
+                                  )),
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-3 text-xs">
+                            {row.logisticsBlockedAt ? (
+                              <span className="inline-flex items-center rounded-md bg-red-600/80 px-2 py-1 font-bold text-white">
+                                물류 차단스캔 {formatKstTime(row.logisticsBlockedAt)}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center rounded-md bg-white/10 px-2 py-1 text-white/70">
+                                물류 미스캔
+                              </span>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-3 text-xs">
+                            <span className="rounded-md bg-amber-400/20 px-2 py-1 font-semibold text-amber-200">
+                              미회수(물류보유)
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )
+            ) : completedRecalls.length === 0 ? (
+              <div className="rounded-xl border border-white/10 bg-white/5 py-10 text-center text-sm text-white/60">
+                최근 회수·폐기 완료 내역이 없습니다.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-white/15 text-xs text-white/60">
+                    <tr>
+                      <th className="px-3 py-2.5">운송장번호</th>
+                      <th className="px-3 py-2.5">구분</th>
+                      <th className="px-3 py-2.5">취소 주문 · 상품</th>
+                      <th className="px-3 py-2.5">물류 차단스캔</th>
+                      <th className="px-3 py-2.5">회수·폐기 완료</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/10">
+                    {completedRecalls.map((row) => (
+                      <tr key={row.normalizedTrackingNumber} className="hover:bg-white/5">
+                        <td className="whitespace-nowrap px-3 py-3 font-mono font-bold text-emerald-300">
+                          {row.trackingNumber}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-xs">
+                          <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 font-semibold text-emerald-200">
+                            {row.recallTypeLabel}
+                          </span>
+                        </td>
+                        <td className="px-3 py-3 text-xs">
+                          {row.blockedOrders.map((ord) => (
+                            <div key={ord.orderId} className="mb-1">
+                              <span className="font-semibold">{ord.marketplaceName}</span>{' '}
+                              <span className="font-mono text-white/70">
+                                {ord.marketplaceOrderId}
+                              </span>
+                              {ord.items.map((item) => (
+                                <div key={item.orderItemId} className="text-white/80">
+                                  <span data-no-translate>{item.productName}</span>
+                                  {item.optionText ? ` (${item.optionText})` : ''} ×{item.quantity}
+                                </div>
+                              ))}
+                            </div>
+                          ))}
+                          {row.remainingNormalOrders.length > 0 && (
+                            <div className="mt-1 text-[11px] text-amber-200">
+                              잔여 정상 품목:{' '}
+                              {row.remainingNormalOrders
+                                .flatMap((o) =>
+                                  o.items.map((i) => `${i.productName} ×${i.quantity}`),
+                                )
+                                .join(', ')}
+                            </div>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-xs text-white/75">
+                          {row.logisticsBlockedAt
+                            ? `물류 차단스캔 ${formatKstTime(row.logisticsBlockedAt, true)}`
+                            : '물류 미스캔'}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-xs">
+                          <div className="font-semibold text-emerald-300">
+                            회수·폐기 완료 ({formatKstTime(row.recalledAt, true)})
+                          </div>
+                          {row.recalledByLabel && (
+                            <div className="text-white/60">{row.recalledByLabel}</div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}

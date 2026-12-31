@@ -169,6 +169,12 @@ function readRawString(record: Record<string, unknown>, keys: readonly string[])
 export const INQUIRY_SOURCE_URL_KEYS = [
   'sourceUrl',
   'source_url',
+  'externalUrl',
+  'external_url',
+  'originUrl',
+  'origin_url',
+  'inquiryUrl',
+  'inquiry_url',
   'chatUrl',
   'chat_url',
   'roomUrl',

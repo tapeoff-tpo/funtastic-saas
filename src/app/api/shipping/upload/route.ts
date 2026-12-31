@@ -10,8 +10,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/auth/server'
 import { db } from '@/lib/db'
-import { shipments, orders, marketplaceConnections, jobLogs } from '@/lib/db/schema'
-import { eq, and, inArray, isNotNull, gte, ne, or } from 'drizzle-orm'
+import { shipments, orders, marketplaceConnections, jobLogs, claims } from '@/lib/db/schema'
+import { eq, and, inArray, isNotNull, gte, ne, or, sql } from 'drizzle-orm'
 import { readCredential } from '@/lib/auth/admin'
 import { marketplaceRegistry } from '@/lib/marketplace/registry'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
@@ -37,6 +37,15 @@ export async function POST(req: NextRequest) {
     eq(shipments.userId, workspaceUserId),
     isNotNull(shipments.trackingNumber),
     eq(orders.isHeld, false),
+    ne(orders.status, 'cancelled'),
+    sql`COALESCE(${orders.marketplaceCollectionStatus}, '') <> 'cancelled'`,
+    sql`NOT EXISTS (
+      SELECT 1 FROM ${claims}
+      WHERE ${claims.userId} = ${workspaceUserId}::uuid
+        AND ${claims.claimType} = 'cancel'
+        AND ${claims.claimStatus} NOT IN ('rejected', 'withdrawn')
+        AND ${claims.orderId} = ${orders.id}
+    )`,
   ]
 
   if (body.shipmentIds?.length) {
@@ -44,7 +53,6 @@ export async function POST(req: NextRequest) {
   } else if (body.orderIds?.length) {
     targetConditions.push(inArray(shipments.orderId, body.orderIds))
   } else {
-    targetConditions.push(ne(orders.status, 'cancelled'))
     targetConditions.push(eq(shipments.uploadStatus, 'pending'))
     targetConditions.push(
       or(

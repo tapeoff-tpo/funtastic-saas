@@ -12,6 +12,8 @@ import {
 import { isUndefinedInquiryReplyTableError } from '@/lib/cs/inquiry-reply'
 import { generateInternalNo } from '@/lib/orders/internal-no'
 import { lockAndFindMarketplaceOrder } from '@/lib/orders/collection-identity'
+import { logOrderChange } from '@/lib/orders/change-log'
+import { classifyCancelOrHoldStatus } from '@/lib/shipping/cancelled-waybill-recall'
 import {
   MAX_CLAIM_IMAGE_COUNT,
   extractClaimImagesFromRawData,
@@ -21,6 +23,7 @@ import {
   extractInquiryImagesFromRawData,
   mergeInquiryImagesNonDestructively,
 } from '@/lib/cs/inquiry-attachments'
+import { extractSafeSourceUrl } from '@/lib/cs/kakaobiz'
 import {
   normalizeBotIngestEntries,
   shouldUpgradeInquiryQuestion,
@@ -148,11 +151,125 @@ type ExistingOrderRecipientRow = {
   id: string
   userId: string
   isCopy: boolean
+  status: string
+  previousStatus: string | null
+  isHeld: boolean
+  holdReason: string | null
+  heldAt: Date | null
+  marketplaceStatus: string | null
+  marketplaceCollectionStatus: string | null
   buyerName: string | null
   recipientName: string | null
   recipientPhone: string | null
   recipientPhone2: string | null
   shippingAddress: { zipCode?: string; address1?: string; address2?: string } | null
+}
+
+const BOT_CANCEL_PROTECTED_SHIPPED_STATUSES = new Set(['shipped', 'delivering', 'delivered'])
+
+function buildOrderCancelSyncPatch(
+  existing: Pick<
+    ExistingOrderRecipientRow,
+    'status' | 'previousStatus' | 'isHeld' | 'holdReason' | 'heldAt' | 'marketplaceStatus' | 'marketplaceCollectionStatus'
+  >,
+  signal: 'cancelled' | 'cancel_requested',
+  rawStatusLabel: string | null,
+  reason: string | null,
+  now: Date,
+): {
+  hasChanges: boolean
+  preservedShipped: boolean
+  changedFields: string[]
+  updates: Partial<{
+    status: 'cancelled'
+    previousStatus: 'new' | 'confirmed' | 'preparing' | 'ready' | 'shipped' | 'delivering' | 'delivered' | 'cancelled'
+    isHeld: boolean
+    holdReason: string | null
+    heldAt: Date | null
+    marketplaceStatus: string | null
+    marketplaceCollectionStatus: string | null
+  }>
+} {
+  if (BOT_CANCEL_PROTECTED_SHIPPED_STATUSES.has(existing.status)) {
+    return { hasChanges: false, preservedShipped: true, changedFields: [], updates: {} }
+  }
+
+  const updates: Partial<{
+    status: 'cancelled'
+    previousStatus: 'new' | 'confirmed' | 'preparing' | 'ready' | 'shipped' | 'delivering' | 'delivered' | 'cancelled'
+    isHeld: boolean
+    holdReason: string | null
+    heldAt: Date | null
+    marketplaceStatus: string | null
+    marketplaceCollectionStatus: string | null
+  }> = {}
+  const changedFields: string[] = []
+
+  if (signal === 'cancelled') {
+    if (existing.status !== 'cancelled') {
+      updates.status = 'cancelled'
+      updates.previousStatus = existing.status as
+        | 'new'
+        | 'confirmed'
+        | 'preparing'
+        | 'ready'
+        | 'shipped'
+        | 'delivering'
+        | 'delivered'
+        | 'cancelled'
+      changedFields.push('status')
+    }
+    const nextMktStatus = rawStatusLabel?.trim() || '취소완료'
+    if (existing.marketplaceStatus !== nextMktStatus) {
+      updates.marketplaceStatus = nextMktStatus
+      changedFields.push('marketplaceStatus')
+    }
+    if (existing.marketplaceCollectionStatus !== 'cancelled') {
+      updates.marketplaceCollectionStatus = 'cancelled'
+      changedFields.push('marketplaceCollectionStatus')
+    }
+  } else {
+    // cancel_requested / shipping_hold / 출고중지 -> immediately block scan & expose in unrecalled list
+    if (existing.status !== 'cancelled') {
+      const nextHoldReason = reason?.trim()
+        ? `[봇 취소요청] ${reason.trim()}`.slice(0, 300)
+        : `[봇 취소요청] ${rawStatusLabel?.trim() || '취소요청'}`.slice(0, 300)
+      if (!existing.isHeld) {
+        updates.isHeld = true
+        updates.heldAt = existing.heldAt ?? now
+        updates.previousStatus = existing.status as
+          | 'new'
+          | 'confirmed'
+          | 'preparing'
+          | 'ready'
+          | 'shipped'
+          | 'delivering'
+          | 'delivered'
+          | 'cancelled'
+        updates.holdReason = nextHoldReason
+        changedFields.push('isHeld')
+      } else if (!existing.holdReason?.trim()) {
+        updates.holdReason = nextHoldReason
+        changedFields.push('holdReason')
+      }
+      const nextMktStatus = rawStatusLabel?.trim() || '취소요청'
+      if (classifyCancelOrHoldStatus(existing.marketplaceStatus) === null) {
+        updates.marketplaceStatus = nextMktStatus
+        changedFields.push('marketplaceStatus')
+      }
+      if (existing.marketplaceCollectionStatus !== 'cancelled') {
+        updates.marketplaceCollectionStatus = 'cancelled'
+        changedFields.push('marketplaceCollectionStatus')
+      }
+    }
+  }
+
+  return {
+    hasChanges: changedFields.length > 0,
+    preservedShipped: false,
+    changedFields,
+    updates,
+  }
 }
 
 function hasMaskCharacter(value: string | null | undefined): boolean {
@@ -315,6 +432,13 @@ async function inspectOrderCandidate(
       id: orders.id,
       userId: orders.userId,
       isCopy: orders.isCopy,
+      status: orders.status,
+      previousStatus: orders.previousStatus,
+      isHeld: orders.isHeld,
+      holdReason: orders.holdReason,
+      heldAt: orders.heldAt,
+      marketplaceStatus: orders.marketplaceStatus,
+      marketplaceCollectionStatus: orders.marketplaceCollectionStatus,
       buyerName: orders.buyerName,
       recipientName: orders.recipientName,
       recipientPhone: orders.recipientPhone,
@@ -341,14 +465,40 @@ async function inspectOrderCandidate(
 
     const sortedRows = [...existingOrders].sort((a, b) => Number(a.isCopy) - Number(b.isCopy))
     const primaryOrderId = sortedRows[0].id
+    const now = new Date()
     const changedFieldSet = new Set<string>()
     let updateRowCount = 0
+    let cancelSyncRowCount = 0
+    let preservedShippedCount = 0
 
     for (const row of sortedRows) {
-      const patch = buildOrderUnmaskPatch(row, order)
-      if (patch.hasChanges) {
+      const unmaskPatch = buildOrderUnmaskPatch(row, order)
+      const cancelPatch = order.cancelSignal
+        ? buildOrderCancelSyncPatch(
+            row,
+            order.cancelSignal,
+            order.marketplaceStatus,
+            order.cancelReason,
+            now,
+          )
+        : null
+      if (cancelPatch?.preservedShipped) preservedShippedCount += 1
+      if (cancelPatch?.hasChanges) cancelSyncRowCount += 1
+      if (unmaskPatch.hasChanges || cancelPatch?.hasChanges) {
         updateRowCount += 1
-        for (const field of patch.changedFields) changedFieldSet.add(field)
+        for (const field of unmaskPatch.changedFields) changedFieldSet.add(field)
+        if (cancelPatch) {
+          for (const field of cancelPatch.changedFields) changedFieldSet.add(field)
+        }
+      }
+    }
+
+    if (cancelSyncRowCount > 0) {
+      return {
+        status: 'would_update',
+        existingOrderId: primaryOrderId,
+        reasonCode: 'WOULD_SYNC_ORDER_CANCEL_BLOCK',
+        message: `기존 미출고 주문(${cancelSyncRowCount}행)을 취소 차단 상태로 자동 동기화할 예정입니다 (${[...changedFieldSet].join(', ')}).`,
       }
     }
 
@@ -358,6 +508,15 @@ async function inspectOrderCandidate(
         existingOrderId: primaryOrderId,
         reasonCode: 'WOULD_UNMASK_ORDER_RECIPIENT',
         message: `기존 주문(${updateRowCount}행)의 마스킹된 수령인/배송지 정보(${[...changedFieldSet].join(', ')})를 비파괴 갱신할 예정입니다.`,
+      }
+    }
+
+    if (order.cancelSignal && preservedShippedCount > 0) {
+      return {
+        status: 'skipped_duplicate',
+        existingOrderId: primaryOrderId,
+        reasonCode: 'ALREADY_SHIPPED_PRESERVED',
+        message: '이미 실제 출고완료된 주문이므로 기존 출고·재고 원장을 보존했습니다.',
       }
     }
 
@@ -443,6 +602,13 @@ async function insertOrderAtomically(
           id: orders.id,
           userId: orders.userId,
           isCopy: orders.isCopy,
+          status: orders.status,
+          previousStatus: orders.previousStatus,
+          isHeld: orders.isHeld,
+          holdReason: orders.holdReason,
+          heldAt: orders.heldAt,
+          marketplaceStatus: orders.marketplaceStatus,
+          marketplaceCollectionStatus: orders.marketplaceCollectionStatus,
           buyerName: orders.buyerName,
           recipientName: orders.recipientName,
           recipientPhone: orders.recipientPhone,
@@ -457,19 +623,79 @@ async function insertOrderAtomically(
       const now = new Date()
       const changedFieldSet = new Set<string>()
       let updatedRowCount = 0
+      let cancelSyncedRowCount = 0
+      let preservedShippedCount = 0
 
       for (const row of sortedRows) {
-        const patch = buildOrderUnmaskPatch(row, order)
-        if (!patch.hasChanges) continue
+        const unmaskPatch = buildOrderUnmaskPatch(row, order)
+        const cancelPatch = order.cancelSignal
+          ? buildOrderCancelSyncPatch(
+              row,
+              order.cancelSignal,
+              order.marketplaceStatus,
+              order.cancelReason,
+              now,
+            )
+          : null
+
+        if (cancelPatch?.preservedShipped) preservedShippedCount += 1
+        if (!unmaskPatch.hasChanges && !cancelPatch?.hasChanges) continue
+
         await tx
           .update(orders)
           .set({
-            ...patch.updates,
+            ...unmaskPatch.updates,
+            ...(cancelPatch ? cancelPatch.updates : {}),
             updatedAt: now,
           })
           .where(and(eq(orders.id, row.id), eq(orders.userId, userId)))
+
         updatedRowCount += 1
-        for (const field of patch.changedFields) changedFieldSet.add(field)
+        for (const field of unmaskPatch.changedFields) changedFieldSet.add(field)
+        if (cancelPatch?.hasChanges) {
+          cancelSyncedRowCount += 1
+          for (const field of cancelPatch.changedFields) changedFieldSet.add(field)
+          try {
+            await logOrderChange(
+              {
+                orderId: row.id,
+                userId,
+                action: 'bot.cancel_sync',
+                title:
+                  order.cancelSignal === 'cancelled'
+                    ? '봇 취소 완료 자동 동기화'
+                    : '봇 취소요청 출고차단 자동 동기화',
+                description:
+                  order.cancelReason
+                  ?? order.marketplaceStatus
+                  ?? (order.cancelSignal === 'cancelled' ? '취소완료' : '취소요청'),
+                before: {
+                  status: row.status,
+                  isHeld: row.isHeld,
+                  marketplaceStatus: row.marketplaceStatus,
+                },
+                after: {
+                  status: cancelPatch.updates.status ?? row.status,
+                  isHeld: cancelPatch.updates.isHeld ?? row.isHeld,
+                  marketplaceStatus:
+                    cancelPatch.updates.marketplaceStatus ?? row.marketplaceStatus,
+                },
+              },
+              tx,
+            )
+          } catch {
+            // Optional change-log table may be absent in minimal test schemas
+          }
+        }
+      }
+
+      if (cancelSyncedRowCount > 0) {
+        return {
+          status: 'updated' as const,
+          recordId: primaryOrderId,
+          reasonCode: 'SYNCED_ORDER_CANCEL_BLOCK',
+          message: `기존 미출고 주문(${cancelSyncedRowCount}행)을 취소 차단 상태로 자동 동기화했습니다 (${[...changedFieldSet].join(', ')}).`,
+        }
       }
 
       if (updatedRowCount > 0) {
@@ -478,6 +704,15 @@ async function insertOrderAtomically(
           recordId: primaryOrderId,
           reasonCode: 'UPDATED_ORDER_RECIPIENT',
           message: `기존 주문(${updatedRowCount}행)의 마스킹된 수령인/배송지 정보(${[...changedFieldSet].join(', ')})를 비파괴 갱신했습니다.`,
+        }
+      }
+
+      if (order.cancelSignal && preservedShippedCount > 0) {
+        return {
+          status: 'skipped_duplicate' as const,
+          recordId: primaryOrderId,
+          reasonCode: 'ALREADY_SHIPPED_PRESERVED',
+          message: '이미 실제 출고완료된 주문이므로 기존 출고·재고 원장을 보존했습니다.',
         }
       }
 
@@ -522,6 +757,11 @@ async function insertOrderAtomically(
     }
 
     const now = new Date()
+    const initialOrderStatus = order.cancelSignal === 'cancelled' ? 'cancelled' : 'new'
+    const initialIsHeld = order.cancelSignal === 'cancel_requested'
+    const initialHoldReason = initialIsHeld
+      ? `[봇 취소요청] ${order.cancelReason ?? order.marketplaceStatus ?? '취소요청'}`.slice(0, 300)
+      : null
     const [insertedOrder] = await tx
       .insert(orders)
       .values({
@@ -530,7 +770,10 @@ async function insertOrderAtomically(
         connectionId,
         marketplaceId: order.marketplaceId,
         marketplaceOrderId: order.marketplaceOrderId,
-        status: 'new',
+        status: initialOrderStatus,
+        isHeld: initialIsHeld,
+        holdReason: initialHoldReason,
+        heldAt: initialIsHeld ? now : null,
         marketplaceStatus: order.marketplaceStatus,
         marketplaceCollectionStatus: order.marketplaceCollectionStatus,
         buyerName: order.buyerName,
@@ -648,11 +891,17 @@ function buildClaimNonDestructivePatch(
   const rawPatch: Record<string, unknown> = {}
   let hasChanges = false
 
-  // Non-destructive status progression only: requested -> processing (never downgrade or alter terminal states).
+  // Non-destructive status progression only:
+  // - requested -> processing
+  // - for cancel claims: requested/processing -> completed (never downgrade or alter terminal states)
   const nextStatus =
     existing.claimStatus === 'requested' && claim.claimStatus === 'processing'
       ? 'processing'
-      : null
+      : claim.claimType === 'cancel'
+          && (existing.claimStatus === 'requested' || existing.claimStatus === 'processing')
+          && claim.claimStatus === 'completed'
+        ? 'completed'
+        : null
   if (nextStatus) {
     hasChanges = true
     rawPatch.originalStatus = claim.rawData.originalStatus ?? nextStatus
@@ -802,6 +1051,136 @@ async function inspectClaimCandidate(
   }
 }
 
+async function syncCancelClaimToUnshippedOrders(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  userId: string,
+  claim: NormalizedBotClaim,
+  effectiveClaimStatus: NormalizedBotClaim['claimStatus'],
+  linkedOrderId: string | null,
+  now: Date,
+): Promise<number> {
+  if (claim.claimType !== 'cancel') return 0
+  if (effectiveClaimStatus === 'rejected' || effectiveClaimStatus === 'withdrawn') return 0
+
+  const signal: 'cancelled' | 'cancel_requested' =
+    effectiveClaimStatus === 'completed' ? 'cancelled' : 'cancel_requested'
+  const rawOriginalStatus =
+    typeof claim.rawData.originalStatus === 'string' && claim.rawData.originalStatus.trim()
+      ? claim.rawData.originalStatus.trim()
+      : signal === 'cancelled'
+        ? '취소완료'
+        : '취소요청'
+  const productOrderId =
+    typeof claim.rawData.productOrderId === 'string' && claim.rawData.productOrderId.trim()
+      ? claim.rawData.productOrderId.trim()
+      : null
+
+  const candidateOrderIdSet = new Set<string>()
+  if (linkedOrderId) candidateOrderIdSet.add(linkedOrderId)
+
+  if (claim.marketplaceOrderId) {
+    const byOrderNo = await tx
+      .select({ id: orders.id })
+      .from(orders)
+      .where(
+        and(
+          eq(orders.userId, userId),
+          eq(orders.marketplaceId, claim.marketplaceId),
+          eq(orders.marketplaceOrderId, claim.marketplaceOrderId),
+        ),
+      )
+    for (const row of byOrderNo) candidateOrderIdSet.add(row.id)
+  }
+
+  if (productOrderId) {
+    const byItemId = await tx
+      .select({ id: orders.id })
+      .from(orderItems)
+      .innerJoin(orders, eq(orderItems.orderId, orders.id))
+      .where(
+        and(
+          eq(orders.userId, userId),
+          eq(orders.marketplaceId, claim.marketplaceId),
+          eq(orderItems.marketplaceItemId, productOrderId),
+        ),
+      )
+    for (const row of byItemId) candidateOrderIdSet.add(row.id)
+  }
+
+  const candidateOrderIds = Array.from(candidateOrderIdSet)
+  if (candidateOrderIds.length === 0) return 0
+
+  const targetOrders = await tx
+    .select({
+      id: orders.id,
+      status: orders.status,
+      previousStatus: orders.previousStatus,
+      isHeld: orders.isHeld,
+      holdReason: orders.holdReason,
+      heldAt: orders.heldAt,
+      marketplaceStatus: orders.marketplaceStatus,
+      marketplaceCollectionStatus: orders.marketplaceCollectionStatus,
+    })
+    .from(orders)
+    .where(and(eq(orders.userId, userId), inArray(orders.id, candidateOrderIds)))
+    .for('update')
+
+  let syncedCount = 0
+  for (const row of targetOrders) {
+    const cancelPatch = buildOrderCancelSyncPatch(
+      row,
+      signal,
+      rawOriginalStatus,
+      claim.reason,
+      now,
+    )
+    if (!cancelPatch.hasChanges) continue
+
+    await tx
+      .update(orders)
+      .set({
+        ...cancelPatch.updates,
+        updatedAt: now,
+      })
+      .where(and(eq(orders.id, row.id), eq(orders.userId, userId)))
+
+    syncedCount += 1
+    try {
+      await logOrderChange(
+        {
+          orderId: row.id,
+          userId,
+          action: 'bot.cancel_claim_sync',
+          title:
+            signal === 'cancelled'
+              ? '봇 취소 클레임 자동 차단 동기화(취소완료)'
+              : '봇 취소 클레임 자동 차단 동기화(취소요청)',
+          description: claim.reason ?? rawOriginalStatus,
+          before: {
+            status: row.status,
+            isHeld: row.isHeld,
+            marketplaceStatus: row.marketplaceStatus,
+          },
+          after: {
+            status: cancelPatch.updates.status ?? row.status,
+            isHeld: cancelPatch.updates.isHeld ?? row.isHeld,
+            marketplaceStatus: cancelPatch.updates.marketplaceStatus ?? row.marketplaceStatus,
+          },
+          metadata: {
+            marketplaceClaimId: claim.marketplaceClaimId,
+            claimStatus: effectiveClaimStatus,
+          },
+        },
+        tx,
+      )
+    } catch {
+      // Optional change-log table may be absent in minimal test schemas
+    }
+  }
+
+  return syncedCount
+}
+
 async function insertClaimAtomically(
   userId: string,
   claim: NormalizedBotClaim,
@@ -868,9 +1247,10 @@ async function insertClaimAtomically(
         linkedOrderId = match?.id ?? null
       }
 
+      const now = new Date()
       const patch = buildClaimNonDestructivePatch(existing, claim, linkedOrderId)
+      const effectiveStatus = (patch.nextStatus ?? existing.claimStatus) as NormalizedBotClaim['claimStatus']
       if (patch.hasChanges && existing.userId === userId) {
-        const now = new Date()
         const mergedRawPatch = {
           ...patch.rawPatch,
           enrichedAt: now.toISOString(),
@@ -888,6 +1268,14 @@ async function insertClaimAtomically(
           .returning({ id: claims.id, orderId: claims.orderId })
 
         if (updated) {
+          const syncedOrders = await syncCancelClaimToUnshippedOrders(
+            tx,
+            userId,
+            claim,
+            effectiveStatus,
+            updated.orderId ?? linkedOrderId,
+            now,
+          )
           return {
             index: claim.index,
             entityType: 'claim',
@@ -897,8 +1285,36 @@ async function insertClaimAtomically(
             status: 'updated',
             recordId: updated.id,
             linkedOrderId: updated.orderId,
-            reasonCode: 'UPDATED_CLAIM',
-            message: '기존 클레임에 누락된 사유·메모·첨부사진 또는 진행 상태를 비파괴 반영했습니다.',
+            reasonCode: syncedOrders > 0 ? 'UPDATED_CLAIM_AND_ORDER_BLOCKED' : 'UPDATED_CLAIM',
+            message:
+              syncedOrders > 0
+                ? `기존 클레임을 보완하고 연결된 미출고 주문 ${syncedOrders}건을 취소 차단 상태로 동기화했습니다.`
+                : '기존 클레임에 누락된 사유·메모·첨부사진 또는 진행 상태를 비파괴 반영했습니다.',
+          }
+        }
+      }
+
+      if (existing.userId === userId && claim.claimType === 'cancel') {
+        const syncedOrders = await syncCancelClaimToUnshippedOrders(
+          tx,
+          userId,
+          claim,
+          effectiveStatus,
+          linkedOrderId,
+          now,
+        )
+        if (syncedOrders > 0) {
+          return {
+            index: claim.index,
+            entityType: 'claim',
+            marketplaceId: claim.marketplaceId,
+            externalId: claim.marketplaceClaimId,
+            marketplaceOrderId: claim.marketplaceOrderId,
+            status: 'updated',
+            recordId: existing.id,
+            linkedOrderId,
+            reasonCode: 'SYNCED_ORDER_CANCEL_BLOCK',
+            message: `기존 취소 클레임과 연결된 미출고 주문 ${syncedOrders}건을 취소 차단 상태로 동기화했습니다.`,
           }
         }
       }
@@ -932,6 +1348,21 @@ async function insertClaimAtomically(
         )
         .limit(1)
       linkedOrderId = match?.id ?? null
+    }
+    if (!linkedOrderId && typeof claim.rawData.productOrderId === 'string' && claim.rawData.productOrderId.trim()) {
+      const [itemMatch] = await tx
+        .select({ orderId: orders.id })
+        .from(orderItems)
+        .innerJoin(orders, eq(orderItems.orderId, orders.id))
+        .where(
+          and(
+            eq(orders.userId, userId),
+            eq(orders.marketplaceId, claim.marketplaceId),
+            eq(orderItems.marketplaceItemId, claim.rawData.productOrderId.trim()),
+          ),
+        )
+        .limit(1)
+      linkedOrderId = itemMatch?.orderId ?? null
     }
 
     const [inserted] = await tx
@@ -967,6 +1398,15 @@ async function insertClaimAtomically(
       }
     }
 
+    const syncedOrders = await syncCancelClaimToUnshippedOrders(
+      tx,
+      userId,
+      claim,
+      claim.claimStatus,
+      linkedOrderId,
+      new Date(),
+    )
+
     return {
       index: claim.index,
       entityType: 'claim',
@@ -976,8 +1416,11 @@ async function insertClaimAtomically(
       status: 'inserted',
       recordId: inserted.id,
       linkedOrderId,
-      reasonCode: 'INSERTED',
-      message: '신규 클레임을 등록했습니다.',
+      reasonCode: syncedOrders > 0 ? 'INSERTED_AND_ORDER_BLOCKED' : 'INSERTED',
+      message:
+        syncedOrders > 0
+          ? `신규 취소 클레임을 등록하고 미출고 주문 ${syncedOrders}건을 출고 차단 상태로 전환했습니다.`
+          : '신규 클레임을 등록했습니다.',
     }
   })
 }
@@ -1018,6 +1461,7 @@ function buildInquiryNonDestructivePatch(
   hasContentEnrichment: boolean
   nextQuestion: string | null
   mergedImages: string[] | null
+  nextSourceUrl: string | null
   nextOrderId: string | null
 } {
   const nextQuestion = shouldUpgradeInquiryQuestion(existing.question, inquiry.question)
@@ -1025,12 +1469,18 @@ function buildInquiryNonDestructivePatch(
     : null
   const existingImages = extractInquiryImagesFromRawData(existing.rawData)
   const mergedImages = mergeInquiryImagesNonDestructively(existingImages, inquiry.images)
+  const existingSourceUrl = extractSafeSourceUrl(existing.rawData)
+  const nextSourceUrl =
+    inquiry.sourceUrl && inquiry.sourceUrl !== existingSourceUrl
+      ? inquiry.sourceUrl
+      : null
   const nextOrderId = !existing.orderId && linkedOrderId ? linkedOrderId : null
 
   return {
-    hasContentEnrichment: Boolean(nextQuestion || mergedImages),
+    hasContentEnrichment: Boolean(nextQuestion || mergedImages || nextSourceUrl),
     nextQuestion,
     mergedImages,
+    nextSourceUrl,
     nextOrderId,
   }
 }
@@ -1354,6 +1804,7 @@ async function insertInquiryAtomically(
           ...(!existingAnswer && trimmedAnswer ? { answer: trimmedAnswer } : {}),
           ...(enrichmentPatch.nextQuestion ? { originalText: enrichmentPatch.nextQuestion } : {}),
           ...(enrichmentPatch.mergedImages ? { images: enrichmentPatch.mergedImages } : {}),
+          ...(enrichmentPatch.nextSourceUrl ? { sourceUrl: enrichmentPatch.nextSourceUrl } : {}),
           ...(enrichmentPatch.hasContentEnrichment
             ? {
                 contentEnrichedAt: now.toISOString(),
@@ -1517,6 +1968,7 @@ async function insertInquiryAtomically(
         const rawPatch: Record<string, unknown> = {
           ...(enrichmentPatch.nextQuestion ? { originalText: enrichmentPatch.nextQuestion } : {}),
           ...(enrichmentPatch.mergedImages ? { images: enrichmentPatch.mergedImages } : {}),
+          ...(enrichmentPatch.nextSourceUrl ? { sourceUrl: enrichmentPatch.nextSourceUrl } : {}),
           contentEnrichedAt: now.toISOString(),
           ...(botId ? { contentEnrichedBy: botId } : {}),
         }

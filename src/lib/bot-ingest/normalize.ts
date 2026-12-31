@@ -20,6 +20,7 @@ import {
   INQUIRY_SOURCE_URL_KEYS,
   validateAndNormalizeInquirySourceUrl,
 } from '@/lib/cs/kakaobiz'
+import { classifyCancelOrHoldStatus } from '@/lib/shipping/cancelled-waybill-recall'
 import { normalizeBotMarketplaceId } from './marketplaces'
 export { parseDelimitedRecords } from './delimited'
 
@@ -98,6 +99,8 @@ export interface NormalizedBotOrder {
   deliveryMessage: string | null
   marketplaceStatus: string | null
   marketplaceCollectionStatus: string | null
+  cancelSignal: 'cancelled' | 'cancel_requested' | null
+  cancelReason: string | null
   items: NormalizedBotOrderItem[]
   rawData: Record<string, unknown>
   missingForInsert?: { reasonCode: string; message: string }
@@ -135,6 +138,7 @@ export interface NormalizedBotInquiry {
   answeredAt: Date | null
   externalCompleted: boolean
   productName: string | null
+  sourceUrl: string | null
   images: string[]
   rawData: Record<string, unknown>
   missingForInsert?: { reasonCode: string; message: string }
@@ -466,7 +470,7 @@ export function detectEntityTypeFromRaw(
 function normalizeClaimType(rawValue: string | null): ClaimType | null {
   if (!rawValue) return null
   const s = rawValue.trim().toLowerCase()
-  if (s === 'cancel' || s.includes('취소') || s.includes('cancel')) return 'cancel'
+  if (s === 'cancel' || s.includes('취소') || s.includes('cancel') || s.includes('출고중지') || s.includes('발송중지')) return 'cancel'
   if (s === 'return' || s === 'refund' || s.includes('반품') || s.includes('환불') || s.includes('return') || s.includes('refund')) {
     return 'return'
   }
@@ -485,7 +489,7 @@ function normalizeClaimStatus(rawValue: string | null, claimType: ClaimType): Cl
   if (s === 'withdrawn' || s === 'withdraw' || s === '철회') return 'withdrawn'
 
   // Rejection / cancellation of a return/exchange claim
-  if (s.includes('거부') || s.includes('반려') || s === 'rejected') return 'rejected'
+  if (s.includes('거부') || s.includes('반려') || s.includes('거절') || s === 'rejected') return 'rejected'
   if (
     (claimType === 'return' || claimType === 'exchange')
     && (s.includes('취소') || s.includes('철회') || s.includes('withdrawn'))
@@ -493,13 +497,35 @@ function normalizeClaimStatus(rawValue: string | null, claimType: ClaimType): Cl
     return 'withdrawn'
   }
 
+  // Requested states (check before completion so "취소요청", "cancel_requested" never misclassify)
+  if (
+    s.includes('요청')
+    || s.includes('접수')
+    || s === 'requested'
+    || s === 'cancel_request'
+    || s === 'cancel_requested'
+    || s === '출고중지'
+    || s === '발송중지'
+    || s.startsWith('canceling-')
+    || s.startsWith('cancelling-')
+  ) {
+    return 'requested'
+  }
+
   // Completion states across malls
   if (
     s.includes('완료')
     || s === 'completed'
+    || s === 'cancelled'
+    || s === 'canceled'
+    || s === 'cancel_done'
+    || s === 'cancel_complete'
     || s === 'cancelled_order'
     || s === 'refunded'
     || s.startsWith('canceled-')
+    || s.startsWith('cancelled-')
+    || s === '취소'
+    || s === '배송취소'
     || s === '구매취소'
     || s === '판매취소'
     || s === '공급사주문취소'
@@ -525,16 +551,6 @@ function normalizeClaimStatus(rawValue: string | null, claimType: ClaimType): Cl
     || s.startsWith('refunding-')
   ) {
     return 'processing'
-  }
-
-  // Requested states
-  if (
-    s.includes('요청')
-    || s.includes('접수')
-    || s === 'requested'
-    || s.startsWith('canceling-')
-  ) {
-    return 'requested'
   }
 
   return null
@@ -965,6 +981,42 @@ function normalizeSingleOrder(
       ?? undefined,
   })
 
+  const marketplaceStatus = readText(raw, [
+    'marketplaceStatus',
+    'marketplace_status',
+    'orderProductStatus',
+    'orderStatus',
+    'cancelStatus',
+    'status',
+    'base_status',
+    '주문상태',
+  ])
+  const rawCollectionStatus = readText(raw, [
+    'marketplaceCollectionStatus',
+    'marketplace_collection_status',
+  ])
+  const detectedCancelClass =
+    classifyCancelOrHoldStatus(marketplaceStatus)
+    ?? classifyCancelOrHoldStatus(rawCollectionStatus)
+  const cancelSignal: 'cancelled' | 'cancel_requested' | null =
+    detectedCancelClass === 'cancelled'
+      ? 'cancelled'
+      : detectedCancelClass === 'cancel_requested' || detectedCancelClass === 'hold'
+        ? 'cancel_requested'
+        : null
+  const cancelReason = cancelSignal
+    ? readText(raw, [
+        'cancelReason',
+        'cancel_reason',
+        'reason',
+        'detailReason',
+        'reasonDetail',
+        'holdReason',
+        '취소사유',
+        '사유',
+      ])
+    : null
+
   const isUnmaskedText = (value: string | null | undefined) =>
     typeof value === 'string' && value.trim().length > 0 && value.trim() !== '-' && !value.includes('*')
   const hasUnmaskedRecipientUpdate = Boolean(
@@ -976,10 +1028,11 @@ function normalizeSingleOrder(
     || isUnmaskedText(shippingAddress.address1)
     || isUnmaskedText(shippingAddress.address2),
   )
+  const allowExistingOnlyPartialUpdate = hasUnmaskedRecipientUpdate || cancelSignal !== null
 
   let missingForInsert: { reasonCode: string; message: string } | undefined
   if (!orderedAt) {
-    if (!hasUnmaskedRecipientUpdate) {
+    if (!allowExistingOnlyPartialUpdate) {
       return {
         ok: false,
         error: {
@@ -998,7 +1051,7 @@ function normalizeSingleOrder(
       message: '유효한 주문일시(orderedAt)가 필요합니다.',
     }
   } else if (itemExtraction.error || itemExtraction.items.length === 0) {
-    if (!hasUnmaskedRecipientUpdate) {
+    if (!allowExistingOnlyPartialUpdate) {
       return {
         ok: false,
         error: {
@@ -1020,7 +1073,7 @@ function normalizeSingleOrder(
 
   const buyerName = explicitBuyerName ?? explicitRecipientName ?? ''
   if (!buyerName && !missingForInsert) {
-    if (!hasUnmaskedRecipientUpdate) {
+    if (!allowExistingOnlyPartialUpdate) {
       return {
         ok: false,
         error: {
@@ -1057,18 +1110,9 @@ function normalizeSingleOrder(
     'memo',
     '배송메세지',
   ])
-  const marketplaceStatus = readText(raw, [
-    'marketplaceStatus',
-    'marketplace_status',
-    'orderProductStatus',
-    'orderStatus',
-    'status',
-    'base_status',
-    '주문상태',
-  ])
   const marketplaceCollectionStatus =
-    readText(raw, ['marketplaceCollectionStatus', 'marketplace_collection_status'])
-    ?? normalizeOrderStatusString(marketplaceStatus).collectionStatus
+    rawCollectionStatus
+    ?? (cancelSignal ? 'cancelled' : normalizeOrderStatusString(marketplaceStatus).collectionStatus)
 
   const storeAlias = readText(raw, ['storeAlias', 'store', 'storeName', 'channel', '계정'])
   const connectionId = readId(raw, ['connectionId'])
@@ -1100,6 +1144,8 @@ function normalizeSingleOrder(
       deliveryMessage,
       marketplaceStatus,
       marketplaceCollectionStatus,
+      cancelSignal,
+      cancelReason,
       items: itemExtraction.items,
       rawData: {
         ...rawSource,
@@ -1328,6 +1374,7 @@ function normalizeSingleClaim(
   const optionName = readText(raw, ['optionName', 'option_name', 'optionText', 'option_text', '옵션', '옵션명'])
   const buyerName = readText(raw, ['buyerName', 'buyer_name', 'ordererCompanyName', 'ordererName', '구매자명', '주문자명', '업체명'])
   const quantity = readInt(raw, ['quantity', 'qty', '수량'])
+  const productOrderId = readId(raw, ['productOrderId', 'product_order_id', 'orderProductId', 'marketplaceItemId', '상품주문번호'])
 
   const rawSource = isRecord(raw.rawData) ? raw.rawData : raw
   const scrubbedRaw = scrubDisallowedUrisFromRawData(rawSource)
@@ -1364,6 +1411,7 @@ function normalizeSingleClaim(
         botIngestProtected: true,
         ...(botId ? { botId } : {}),
         marketplaceOrderId,
+        ...(productOrderId ? { productOrderId } : {}),
         originalStatus: rawStatusText ?? claimStatus,
         ...(reason ? { originalText: reason } : {}),
         ...(processingMemo ? { processingMemo } : {}),
@@ -1680,9 +1728,28 @@ function normalizeSingleInquiry(
     }
   }
 
+  const rawSourceUrlCandidate =
+    readRaw(raw, INQUIRY_SOURCE_URL_KEYS)
+    ?? (isRecord(raw.rawData) ? readRaw(raw.rawData, INQUIRY_SOURCE_URL_KEYS) : undefined)
+  const validatedSourceUrl = validateAndNormalizeInquirySourceUrl(rawSourceUrlCandidate)
+  if (!validatedSourceUrl.ok) {
+    return {
+      ok: false,
+      error: {
+        index: entry.index,
+        entityType: 'inquiry',
+        marketplaceId,
+        externalId: marketplaceInquiryId,
+        marketplaceOrderId,
+        reasonCode: 'INVALID_SOURCE_URL',
+        message: validatedSourceUrl.error,
+      },
+    }
+  }
+
   let missingForInsert: { reasonCode: string; message: string } | undefined
   if (!question) {
-    if (!externalCompleted && mergedImageCheck.urls.length === 0) {
+    if (!externalCompleted && mergedImageCheck.urls.length === 0 && !validatedSourceUrl.url) {
       return {
         ok: false,
         error: {
@@ -1721,25 +1788,6 @@ function normalizeSingleInquiry(
 
   const rawSource = isRecord(raw.rawData) ? raw.rawData : raw
 
-  const rawSourceUrlCandidate =
-    readRaw(raw, INQUIRY_SOURCE_URL_KEYS)
-    ?? (isRecord(raw.rawData) ? readRaw(raw.rawData, INQUIRY_SOURCE_URL_KEYS) : undefined)
-  const validatedSourceUrl = validateAndNormalizeInquirySourceUrl(rawSourceUrlCandidate)
-  if (!validatedSourceUrl.ok) {
-    return {
-      ok: false,
-      error: {
-        index: entry.index,
-        entityType: 'inquiry',
-        marketplaceId,
-        externalId: marketplaceInquiryId,
-        marketplaceOrderId,
-        reasonCode: 'INVALID_SOURCE_URL',
-        message: validatedSourceUrl.error,
-      },
-    }
-  }
-
   const resolvedChannelName = extractInquiryChannelName({
     marketplaceId,
     rawData: raw,
@@ -1775,6 +1823,7 @@ function normalizeSingleInquiry(
       answeredAt,
       externalCompleted,
       productName,
+      sourceUrl: validatedSourceUrl.url,
       images: mergedImageCheck.urls,
       rawData: {
         ...sanitizedRawSource,
@@ -1946,6 +1995,14 @@ export function normalizeBotIngestEntries(params: {
             existing.orderedAt = result.value.orderedAt
             existing.missingForInsert = undefined
           }
+          if (result.value.cancelSignal) {
+            if (existing.cancelSignal !== 'cancelled' || result.value.cancelSignal === 'cancelled') {
+              existing.cancelSignal = result.value.cancelSignal
+              existing.marketplaceStatus = result.value.marketplaceStatus ?? existing.marketplaceStatus
+              existing.marketplaceCollectionStatus = 'cancelled'
+              existing.cancelReason = result.value.cancelReason ?? existing.cancelReason
+            }
+          }
 
           if (result.value.items.length === 0) {
             inBatchDuplicateSkips.push({
@@ -2056,6 +2113,10 @@ export function normalizeBotIngestEntries(params: {
         if (mergedInBatchImages) {
           existing.images = mergedInBatchImages
           existing.rawData.images = mergedInBatchImages
+        }
+        if (result.value.sourceUrl) {
+          existing.sourceUrl = result.value.sourceUrl
+          existing.rawData.sourceUrl = result.value.sourceUrl
         }
         inBatchDuplicateSkips.push({
           index: subEntry.index,

@@ -13,6 +13,8 @@ import {
 } from './claim-inspection'
 import { loadLatestInquiryEvidence, type LatestInquiryEvidence } from './inquiry-evidence'
 import { extractInquiryImages } from './inquiry-attachments'
+import { extractInquiryChannelName } from './kakaobiz'
+import { resolveInquirySourceUrl } from './inquiry-source-url'
 
 type CountRow<T extends string> = {
   key: T
@@ -644,6 +646,18 @@ export async function getCsTickets(
     }
 
     const answered = row.status === 'completed'
+    const resolvedChannelName = extractInquiryChannelName({
+      marketplaceId: row.marketplace_id,
+      rawData: row.raw_data,
+      question: row.description,
+      marketplaceInquiryId: row.marketplace_reference_id,
+    })
+    const resolvedSourceUrl = resolveInquirySourceUrl({
+      marketplaceId: row.marketplace_id,
+      marketplaceInquiryId: row.marketplace_reference_id,
+      inquiryType: row.type,
+      rawData: row.raw_data,
+    })
     return {
       id: row.id,
       source: 'inquiry',
@@ -669,6 +683,8 @@ export async function getCsTickets(
       updatedAt: toDate(row.updated_at),
       needsLogistics: false,
       needsMarketplaceReply: !answered,
+      channelName: resolvedChannelName,
+      sourceUrl: resolvedSourceUrl,
       images: extractInquiryImages(row.raw_data, row.description),
     }
   })

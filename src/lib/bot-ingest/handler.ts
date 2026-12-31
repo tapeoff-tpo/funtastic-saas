@@ -107,6 +107,7 @@ export async function handleBotIngestPost(
         || report.summary.byEntity.order.updated > 0
       ) {
         revalidatePath('/orders')
+        revalidatePath('/shipping/scan')
         revalidateTag('orders', 'max')
       }
       if (
@@ -114,7 +115,10 @@ export async function handleBotIngestPost(
         || report.summary.byEntity.claim.updated > 0
       ) {
         revalidatePath('/orders/claims')
+        revalidatePath('/orders')
+        revalidatePath('/shipping/scan')
         revalidatePath('/cs')
+        revalidateTag('orders', 'max')
       }
       if (
         report.summary.byEntity.inquiry.inserted > 0

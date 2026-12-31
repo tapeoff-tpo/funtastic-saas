@@ -15,6 +15,7 @@ import {
 } from '@/lib/cs/inquiry-reply'
 import { loadLatestInquiryEvidence } from '@/lib/cs/inquiry-evidence'
 import { extractInquiryChannelMeta } from '@/lib/cs/kakaobiz'
+import { resolveInquirySourceUrl } from '@/lib/cs/inquiry-source-url'
 import { extractInquiryImages } from '@/lib/cs/inquiry-attachments'
 import { db } from '@/lib/db'
 import {
@@ -520,6 +521,13 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     question: row.question,
     marketplaceInquiryId: row.marketplaceInquiryId,
   })
+  const resolvedSourceUrl = resolveInquirySourceUrl({
+    marketplaceId: row.marketplaceId,
+    marketplaceInquiryId: row.marketplaceInquiryId,
+    inquiryType: row.inquiryType,
+    sourceUrl: channelMeta.sourceUrl,
+    rawData: row.rawData,
+  })
   const inquiryImages = extractInquiryImages(row.rawData, row.question)
 
   return NextResponse.json({
@@ -533,7 +541,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       requestedAt,
       answeredAt,
       channelName: channelMeta.channelName,
-      sourceUrl: channelMeta.sourceUrl,
+      sourceUrl: resolvedSourceUrl,
       images: inquiryImages,
     },
     reply,

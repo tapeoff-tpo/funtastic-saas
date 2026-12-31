@@ -7,6 +7,7 @@ import { getOrderById, getStockDeductionPreview } from '@/lib/orders/queries'
 import { ORDER_STATUS_LABELS, type OrderStatus } from '@/lib/orders/types'
 import { getUserDisplayNames } from '@/lib/auth/admin'
 import { ClaimList, DeleteGiftItemButton } from './client'
+import { HoldDialog } from '../hold-dialog'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { canRemoveGiftInOrderStatus, isGiftOrderItem, isRawGiftMarker } from '@/lib/orders/gift-item'
 import { usesSkuMappingKey } from '@/lib/orders/mapping-key-marketplaces'
@@ -156,6 +157,13 @@ export default async function OrderDetailPage({
               {order.marketplaceDisplayName ?? order.marketplaceId} · {fmtDateTime(order.orderedAt)}
             </p>
           </div>
+          {(order.isHeld || ['new', 'confirmed', 'preparing', 'ready'].includes(order.status)) && (
+            <HoldDialog
+              orderId={order.id}
+              isHeld={order.isHeld}
+              holdReason={order.holdReason}
+            />
+          )}
         </div>
       </div>
 

@@ -119,16 +119,22 @@ export async function updateOrderStatus(
 export async function holdOrder(
   orderId: string,
   reason: string,
+  options?: { userId?: string; actorId?: string },
 ): Promise<ActionResult> {
   return db.transaction(async (tx) => {
+    const whereClause = options?.userId
+      ? and(eq(orders.id, orderId), eq(orders.userId, options.userId))
+      : eq(orders.id, orderId)
+
     const [order] = await tx
       .select({
         id: orders.id,
+        userId: orders.userId,
         status: orders.status,
         isHeld: orders.isHeld,
       })
       .from(orders)
-      .where(eq(orders.id, orderId))
+      .where(whereClause)
       .for('update')
 
     if (!order) {
@@ -139,16 +145,35 @@ export async function holdOrder(
       return { success: false, error: 'Order is already held' }
     }
 
+    if (order.status === 'shipped' || order.status === 'delivering' || order.status === 'delivered') {
+      return { success: false, error: '이미 출고완료된 주문은 출고보류로 전환할 수 없습니다.' }
+    }
+
+    const now = new Date()
     await tx
       .update(orders)
       .set({
         isHeld: true,
         holdReason: reason,
-        heldAt: new Date(),
+        heldAt: now,
         previousStatus: order.status,
-        updatedAt: new Date(),
+        updatedAt: now,
       })
       .where(eq(orders.id, orderId))
+
+    await logOrderChange(
+      {
+        orderId,
+        userId: order.userId,
+        actorId: options?.actorId ?? null,
+        action: 'order.held',
+        title: '출고보류/출고차단 설정',
+        description: reason,
+        before: { status: order.status, isHeld: false },
+        after: { status: order.status, isHeld: true, holdReason: reason },
+      },
+      tx,
+    )
 
     return { success: true }
   })
@@ -157,18 +182,27 @@ export async function holdOrder(
 /**
  * Release a held order, restoring previous status (per D-11).
  */
-export async function releaseOrder(orderId: string): Promise<ActionResult> {
+export async function releaseOrder(
+  orderId: string,
+  options?: { userId?: string; actorId?: string },
+): Promise<ActionResult> {
   return db.transaction(async (tx) => {
+    const whereClause = options?.userId
+      ? and(eq(orders.id, orderId), eq(orders.userId, options.userId))
+      : eq(orders.id, orderId)
+
     const [order] = await tx
       .select({
         id: orders.id,
+        userId: orders.userId,
         status: orders.status,
         isHeld: orders.isHeld,
+        holdReason: orders.holdReason,
         previousStatus: orders.previousStatus,
         rawData: orders.rawData,
       })
       .from(orders)
-      .where(eq(orders.id, orderId))
+      .where(whereClause)
       .for('update')
 
     if (!order) {
@@ -182,17 +216,33 @@ export async function releaseOrder(orderId: string): Promise<ActionResult> {
       return { success: false, error: 'Order is not held' }
     }
 
+    const restoredStatus = order.previousStatus ?? order.status
+    const now = new Date()
     await tx
       .update(orders)
       .set({
         isHeld: false,
         holdReason: null,
         heldAt: null,
-        status: order.previousStatus ?? order.status,
+        status: restoredStatus,
         previousStatus: null,
-        updatedAt: new Date(),
+        updatedAt: now,
       })
       .where(eq(orders.id, orderId))
+
+    await logOrderChange(
+      {
+        orderId,
+        userId: order.userId,
+        actorId: options?.actorId ?? null,
+        action: 'order.released',
+        title: '출고보류/출고차단 해제',
+        description: order.holdReason ? `해제됨 (기존 사유: ${order.holdReason})` : '출고보류 해제',
+        before: { status: order.status, isHeld: true, holdReason: order.holdReason },
+        after: { status: restoredStatus, isHeld: false, holdReason: null },
+      },
+      tx,
+    )
 
     return { success: true }
   })

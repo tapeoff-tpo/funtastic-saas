@@ -84,12 +84,19 @@ export async function holdOrderAction(
   reason: string,
 ): Promise<{ success: boolean; error?: string }> {
   await assertMenuEdit('/orders')
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { success: false, error: 'Unauthorized' }
+
   const trimmed = reason.trim()
   if (!trimmed) {
-    return { success: false, error: 'Hold reason is required' }
+    return { success: false, error: '보류 사유를 입력해주세요.' }
   }
-  const result = await holdOrder(orderId, trimmed)
+  const workspaceUserId = await getWorkspaceUserId(user.id)
+  const result = await holdOrder(orderId, trimmed, { userId: workspaceUserId, actorId: user.id })
   revalidatePath('/orders')
+  revalidatePath('/shipping/scan')
+  revalidatePath('/shipping/held')
   revalidateTag('orders', 'max')
   revalidateOrderAnalytics()
   return result
@@ -102,8 +109,15 @@ export async function releaseOrderAction(
   orderId: string,
 ): Promise<{ success: boolean; error?: string }> {
   await assertMenuEdit('/orders')
-  const result = await releaseOrder(orderId)
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { success: false, error: 'Unauthorized' }
+
+  const workspaceUserId = await getWorkspaceUserId(user.id)
+  const result = await releaseOrder(orderId, { userId: workspaceUserId, actorId: user.id })
   revalidatePath('/orders')
+  revalidatePath('/shipping/scan')
+  revalidatePath('/shipping/held')
   revalidateTag('orders', 'max')
   revalidateOrderAnalytics()
   return result
@@ -296,6 +310,7 @@ export async function forceBulkClaimStatusAction(
  */
 export async function forceBulkHoldOrdersAction(
   orderIds: string[],
+  reason?: string,
 ): Promise<{ updated: number; errors: Array<{ orderId: string; error: string }> }> {
   await assertMenuEdit('/orders')
   const supabase = await createClient()
@@ -306,6 +321,7 @@ export async function forceBulkHoldOrdersAction(
   const uniqueIds = Array.from(new Set(orderIds.filter(Boolean)))
   if (uniqueIds.length === 0) return { updated: 0, errors: [] }
 
+  const effectiveReason = reason?.trim() || '수동 출고보류/차단'
   const ownedOrders = await db
     .select({ id: orders.id, status: orders.status })
     .from(orders)
@@ -319,11 +335,15 @@ export async function forceBulkHoldOrdersAction(
   const updatedOrders = await db.transaction(async (tx) => {
     const result: Array<{ id: string }> = []
     for (const order of ownedOrders) {
+      if (order.status === 'shipped' || order.status === 'delivering' || order.status === 'delivered') {
+        errors.push({ orderId: order.id, error: '이미 출고완료된 주문은 출고보류할 수 없습니다.' })
+        continue
+      }
       const [updated] = await tx
         .update(orders)
         .set({
           isHeld: true,
-          holdReason: '주문상태변경: 미발송',
+          holdReason: effectiveReason,
           heldAt: new Date(),
           previousStatus: order.status,
           updatedAt: new Date(),
@@ -336,9 +356,42 @@ export async function forceBulkHoldOrdersAction(
   })
 
   revalidatePath('/orders')
+  revalidatePath('/shipping/scan')
+  revalidatePath('/shipping/held')
   revalidateTag('orders', 'max')
   revalidateOrderAnalytics()
   return { updated: updatedOrders.length, errors }
+}
+
+/**
+ * Server action: release manual hold (출고보류 해제) for selected orders.
+ */
+export async function forceBulkReleaseOrdersAction(
+  orderIds: string[],
+): Promise<{ updated: number; errors: Array<{ orderId: string; error: string }> }> {
+  await assertMenuEdit('/orders')
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { updated: 0, errors: [{ orderId: '', error: 'Unauthorized' }] }
+
+  const workspaceUserId = await getWorkspaceUserId(user.id)
+  const uniqueIds = Array.from(new Set(orderIds.filter(Boolean)))
+  if (uniqueIds.length === 0) return { updated: 0, errors: [] }
+
+  let updated = 0
+  const errors: Array<{ orderId: string; error: string }> = []
+  for (const orderId of uniqueIds) {
+    const res = await releaseOrder(orderId, { userId: workspaceUserId, actorId: user.id })
+    if (res.success) updated += 1
+    else errors.push({ orderId, error: res.error ?? '출고보류 해제에 실패했습니다.' })
+  }
+
+  revalidatePath('/orders')
+  revalidatePath('/shipping/scan')
+  revalidatePath('/shipping/held')
+  revalidateTag('orders', 'max')
+  revalidateOrderAnalytics()
+  return { updated, errors }
 }
 
 /**

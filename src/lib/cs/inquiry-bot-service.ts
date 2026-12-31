@@ -9,6 +9,7 @@ import {
   INQUIRY_SOURCE_URL_KEYS,
   isSafeInquirySourceUrl,
 } from './kakaobiz'
+import { resolveInquirySourceUrl } from './inquiry-source-url'
 import {
   extractUnconfirmedPlaceholderReason,
   hasUnconfirmedPlaceholder,
@@ -259,7 +260,13 @@ export async function listBotDraftTargets(params: {
         question: row.question,
         requestedAt: row.requestedAt.toISOString(),
         channelName: channelMeta.channelName,
-        sourceUrl: channelMeta.sourceUrl,
+        sourceUrl: resolveInquirySourceUrl({
+          marketplaceId: row.marketplaceId,
+          marketplaceInquiryId: row.marketplaceInquiryId,
+          inquiryType: row.inquiryType,
+          sourceUrl: channelMeta.sourceUrl,
+          rawData: row.rawData,
+        }),
       },
       reply: {
         state,
@@ -783,7 +790,13 @@ export async function listBotDispatchQueue(params: {
       inquiryType: row.inquiryType,
       question: row.question,
       channelName: channelMeta.channelName,
-      sourceUrl: channelMeta.sourceUrl,
+      sourceUrl: resolveInquirySourceUrl({
+        marketplaceId: row.marketplaceId,
+        marketplaceInquiryId: row.marketplaceInquiryId,
+        inquiryType: row.inquiryType,
+        sourceUrl: channelMeta.sourceUrl,
+        rawData: row.rawData,
+      }),
       approvedText: row.approvedText ?? '',
       approvedVersion: row.approvedVersion ?? null,
       approvedRevision: row.approvedRevision ?? null,
@@ -1073,7 +1086,13 @@ export async function claimBotDispatchJobs(params: {
         inquiryType: inq.inquiryType,
         question: inq.question,
         channelName: channelMeta.channelName,
-        sourceUrl: channelMeta.sourceUrl,
+        sourceUrl: resolveInquirySourceUrl({
+          marketplaceId: job.marketplaceId,
+          marketplaceInquiryId: inq.marketplaceInquiryId,
+          inquiryType: inq.inquiryType,
+          sourceUrl: channelMeta.sourceUrl,
+          rawData: inq.rawData,
+        }),
         requestedAt: inq.requestedAt.toISOString(),
         approvedText: job.approvedText ?? '',
         approvedVersion: job.approvedVersion ?? null,

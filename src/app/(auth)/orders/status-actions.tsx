@@ -11,6 +11,7 @@ import {
   bulkChangeStatusAction,
   forceBulkChangeStatusAction,
   forceBulkHoldOrdersAction,
+  forceBulkReleaseOrdersAction,
   shipCurrentOrdersBatchAction,
   bulkUploadInvoiceAction,
   unlockOrderSnapshotsAction,
@@ -101,7 +102,8 @@ const ALL_ORDER_STATUSES = Object.keys(ORDER_STATUS_LABELS) as OrderStatus[]
 const MANUAL_SPECIAL_STATUSES = [
   { value: 'exchange', label: '교환' },
   { value: 'return', label: '반품' },
-  { value: 'held', label: '미발송' },
+  { value: 'held', label: '출고보류/차단 (미발송)' },
+  { value: 'release_hold', label: '출고보류 해제' },
 ] as const
 
 const CLAIM_REASON_OPTIONS = [
@@ -377,16 +379,36 @@ export function ManualStatusChangeButton({
 
     const label = MANUAL_SPECIAL_STATUSES.find((status) => status.value === specialStatus)?.label ?? specialStatus
     setOpen(false)
-    if (
-      !window.confirm(
-        `선택한 ${selectedCount}건의 주문상태를 '${label}'(으)로 변경하시겠습니까?`,
-      )
-    ) {
+
+    if (specialStatus === 'release_hold') {
+      if (!window.confirm(`선택한 ${selectedCount}건의 출고보류/출고차단을 해제하시겠습니까?`)) {
+        return
+      }
+      startTransition(async () => {
+        const result = await forceBulkReleaseOrdersAction(selectedIds)
+        if (result.errors.length === 0) {
+          toast.success(`${result.updated}건의 출고보류가 해제되었습니다.`)
+        } else {
+          toast.warning(`${result.updated}건 해제, ${result.errors.length}건 실패`)
+          for (const failure of result.errors.slice(0, 3)) {
+            toast.error(failure.error, { duration: 7000 })
+          }
+        }
+        onChanged?.()
+      })
+      return
+    }
+
+    const inputReason = window.prompt(
+      `선택한 ${selectedCount}건을 출고보류/출고차단 처리합니다.\n보류 사유를 입력해주세요 (운송장 보유 주문도 물류 스캔에서 즉시 차단됩니다):`,
+      '수동 출고보류/차단',
+    )
+    if (inputReason === null) {
       return
     }
 
     startTransition(async () => {
-      const result = await forceBulkHoldOrdersAction(selectedIds)
+      const result = await forceBulkHoldOrdersAction(selectedIds, inputReason.trim() || '수동 출고보류/차단')
 
       if (result.errors.length === 0) {
         toast.success(`${result.updated}건의 주문상태가 ${label}(으)로 변경되었습니다.`)

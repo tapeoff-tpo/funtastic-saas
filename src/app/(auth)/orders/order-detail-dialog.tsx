@@ -5,6 +5,7 @@ import { format } from 'date-fns'
 import { toast } from 'sonner'
 import { useRouter } from 'next/navigation'
 import { ClaimList, MemoPanel } from './[id]/client'
+import { HoldDialog } from './hold-dialog'
 import { ORDER_STATUS_LABELS, type OrderStatus } from '@/lib/orders/types'
 import { canRemoveGiftInOrderStatus, isGiftOrderItem, isRawGiftMarker } from '@/lib/orders/gift-item'
 import { usesSkuMappingKey } from '@/lib/orders/mapping-key-marketplaces'
@@ -43,6 +44,11 @@ const CHANGE_ACTION_LABELS: Record<string, string> = {
   'items.confirmed_updated': '확정상품 수정',
   'gift.applied': '사은품 적용',
   'gift.removed': '사은품 삭제',
+  'order.held': '출고보류/차단',
+  'order.released': '출고보류 해제',
+  'bot.cancel_sync': '봇 취소 자동동기화',
+  'bot.cancel_claim_sync': '봇 취소클레임 차단',
+  'waybill.recalled_and_discarded': '취소송장 회수·폐기',
 }
 
 function displayCollectedProductCode(
@@ -432,13 +438,31 @@ export function OrderDetailDialog({ orderId, open, onOpenChange }: Props) {
               </p>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => onOpenChange(false)}
-            className="rounded px-2 py-1 text-sm text-muted-foreground hover:bg-muted"
-          >
-            닫기 ✕
-          </button>
+          <div className="flex items-center gap-2">
+            {order && (order.isHeld || EDITABLE_CONFIRMED_ITEM_STATUSES.has(order.status)) && (
+              <HoldDialog
+                orderId={order.id}
+                isHeld={order.isHeld}
+                holdReason={order.holdReason}
+                onChanged={() => {
+                  router.refresh()
+                  fetch(`/api/orders/${order.id}`, { cache: 'no-store' })
+                    .then((res) => (res.ok ? res.json() : null))
+                    .then((data) => {
+                      if (data?.order) setOrder(data.order)
+                    })
+                    .catch(() => {})
+                }}
+              />
+            )}
+            <button
+              type="button"
+              onClick={() => onOpenChange(false)}
+              className="rounded px-2 py-1 text-sm text-muted-foreground hover:bg-muted"
+            >
+              닫기 ✕
+            </button>
+          </div>
         </div>
 
         {/* Body */}

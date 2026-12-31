@@ -55,8 +55,10 @@ beforeAll(async () => {
       status text NOT NULL,
       previous_status text,
       is_held boolean NOT NULL DEFAULT false,
+      hold_reason text,
       logistics_message text,
       marketplace_status text,
+      marketplace_collection_status text,
       recipient_name text NOT NULL DEFAULT '홍길동',
       recipient_phone text,
       raw_data jsonb,
@@ -65,8 +67,29 @@ beforeAll(async () => {
     CREATE TABLE order_items (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
       order_id uuid NOT NULL,
+      marketplace_item_id text,
       product_name text NOT NULL,
-      quantity integer NOT NULL DEFAULT 1
+      option_text text,
+      quantity integer NOT NULL DEFAULT 1,
+      sku text,
+      locked_product_name text,
+      locked_option_name text,
+      locked_quantity integer,
+      locked_sku text
+    );
+    CREATE TABLE claims (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      order_id uuid,
+      user_id uuid NOT NULL,
+      marketplace_id text NOT NULL,
+      marketplace_claim_id text NOT NULL,
+      claim_type text NOT NULL,
+      claim_status text NOT NULL DEFAULT 'requested',
+      reason text,
+      raw_data jsonb,
+      requested_at timestamptz NOT NULL DEFAULT now(),
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
     );
     CREATE TABLE shipments (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -92,13 +115,33 @@ beforeAll(async () => {
       status text NOT NULL,
       scanned_at timestamptz NOT NULL DEFAULT now()
     );
+    CREATE TABLE cancelled_waybill_recalls (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id uuid NOT NULL,
+      normalized_tracking_number text NOT NULL,
+      tracking_number text NOT NULL,
+      recall_status text NOT NULL DEFAULT 'pending',
+      block_reason_code text,
+      logistics_blocked_at timestamptz,
+      logistics_blocked_count integer NOT NULL DEFAULT 0,
+      logistics_blocked_by uuid,
+      recalled_at timestamptz,
+      recalled_by uuid,
+      recalled_by_label text,
+      snapshot jsonb NOT NULL DEFAULT '{}'::jsonb,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      UNIQUE (user_id, normalized_tracking_number)
+    );
   `)
   mocks.db = drizzle(client)
 })
 
 beforeEach(async () => {
   vi.clearAllMocks()
-  await client.exec('TRUNCATE scan_logs, shipments, order_items, orders RESTART IDENTITY;')
+  await client.exec(
+    'TRUNCATE cancelled_waybill_recalls, claims, scan_logs, shipments, order_items, orders RESTART IDENTITY;',
+  )
 })
 
 afterAll(async () => {

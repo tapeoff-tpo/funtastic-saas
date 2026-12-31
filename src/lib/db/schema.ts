@@ -2270,6 +2270,38 @@ export const scanLogs = pgTable(
   ],
 )
 
+export const cancelledWaybillRecalls = pgTable(
+  'cancelled_waybill_recalls',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id').notNull(),
+    normalizedTrackingNumber: varchar('normalized_tracking_number', { length: 100 }).notNull(),
+    trackingNumber: varchar('tracking_number', { length: 100 }).notNull(),
+    recallStatus: varchar('recall_status', { length: 40 }).notNull().default('pending'),
+    blockReasonCode: varchar('block_reason_code', { length: 40 }),
+    logisticsBlockedAt: timestamp('logistics_blocked_at', { withTimezone: true }),
+    logisticsBlockedCount: integer('logistics_blocked_count').notNull().default(0),
+    logisticsBlockedBy: uuid('logistics_blocked_by'),
+    recalledAt: timestamp('recalled_at', { withTimezone: true }),
+    recalledBy: uuid('recalled_by'),
+    recalledByLabel: varchar('recalled_by_label', { length: 120 }),
+    snapshot: jsonb('snapshot').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('cancelled_waybill_recalls_user_tracking_uniq').on(
+      table.userId,
+      table.normalizedTrackingNumber,
+    ),
+    index('cancelled_waybill_recalls_user_status_updated_idx').on(
+      table.userId,
+      table.recallStatus,
+      table.updatedAt,
+    ),
+  ],
+)
+
 // Operations: shared AI account usage board.
 
 export const gptAccounts = pgTable(

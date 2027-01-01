@@ -190,13 +190,6 @@ async function handleToggle(req: NextRequest) {
       : null
   const updatedAt = new Date().toISOString()
 
-  const payload = {
-    excluded: body.excluded,
-    reason,
-    updatedAt,
-    updatedBy: auth.actorLabel,
-  }
-
   try {
     const updatedRaw = await db.execute<{ id: string; sku: string }>(sql`
       UPDATE products
@@ -204,7 +197,12 @@ async function handleToggle(req: NextRequest) {
         metadata = jsonb_set(
           COALESCE(metadata, '{}'::jsonb),
           '{deadStockReserve}',
-          ${JSON.stringify(payload)}::jsonb,
+          jsonb_build_object(
+            'excluded', ${body.excluded}::boolean,
+            'reason', ${reason}::text,
+            'updatedAt', ${updatedAt}::text,
+            'updatedBy', ${auth.actorLabel}::text
+          ),
           true
         ),
         updated_at = NOW()

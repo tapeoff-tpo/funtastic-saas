@@ -583,9 +583,9 @@ export function getCurrentKstDateString(now: Date = new Date()): string {
 }
 
 /**
- * Pre-seeded Coupang Rocket / bulk-delivery reserve stock SKUs that are NOT dead/overstock.
+ * Pre-seeded Coupang reserve & brand-protected SKUs that are NOT dead/overstock.
  * Persisted overrides in `products.metadata->'deadStockReserve'` take precedence so users
- * can restore any default SKU or add any additional SKU from PC, Mobile PWA, or Bot API.
+ * can restore any default SKU or add any additional SKU (including studio props) from PC, Mobile PWA, or Bot API.
  */
 export const DEFAULT_DEAD_STOCK_RESERVE_EXCLUSIONS: Readonly<
   Record<string, { reason: string }>
@@ -593,6 +593,11 @@ export const DEFAULT_DEAD_STOCK_RESERVE_EXCLUSIONS: Readonly<
   '103341-0001': { reason: '쿠팡 납품 비축용 (디터드 3단 칼갈이)' },
   '102436-0001': { reason: '쿠팡 납품 비축용 (UD 속옷세제 500ml)' },
   '102436-0002': { reason: '쿠팡 납품 비축용 (UD 속옷세제 1L)' },
+  '110376-0001': { reason: '브랜드 가격보호 (할인처분 제외)' },
+  '110376-0002': { reason: '브랜드 가격보호 (할인처분 제외)' },
+  '109564-0001': { reason: '브랜드/주력 보호 품목' },
+  '109564-0002': { reason: '브랜드/주력 보호 품목' },
+  '108300-0001': { reason: '쿠팡/주력 비축 재고' },
 }
 
 export function resolveDeadStockReserveExclusion(input: {

@@ -435,8 +435,8 @@ describe('DeadStockWorkspace dedicated /inventory/dead-stock UI', () => {
     })
     expect(screen.getByText('15,875,500원')).toBeInTheDocument()
 
-    // Open 쿠팡·비축 제외 품목 보기 (3종) -> shows pre-seeded 디터드 3단 칼갈이
-    fireEvent.click(screen.getByRole('button', { name: /쿠팡·비축 제외 품목 보기/ }))
+    // Open 제외·보호 품목 보기 (3종) -> shows pre-seeded 디터드 3단 칼갈이
+    fireEvent.click(screen.getByRole('button', { name: /제외·보호 품목 보기/ }))
     expect(screen.getAllByText('디터드 3단 칼갈이').length).toBeGreaterThanOrEqual(1)
 
     // Return to active list and 1-click exclude 101070-0005 -> KPI total drops cleanly
@@ -453,7 +453,7 @@ describe('DeadStockWorkspace dedicated /inventory/dead-stock UI', () => {
     await waitFor(() => {
       const kpiRegion = screen.getByRole('region', { name: '악성재고 회전율 분류 요약 KPI' })
       expect(within(kpiRegion).getByText('1,185,000원')).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: /쿠팡·비축 제외 품목 보기 \(4종\)/ })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /제외·보호 품목 보기 \(4종\)/ })).toBeInTheDocument()
     })
   })
 })

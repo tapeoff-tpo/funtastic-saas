@@ -160,6 +160,13 @@ function getPrescriptionStyle(code: DeadStockRow['prescriptionCode']): string {
   }
 }
 
+function getExclusionShortBadge(reason: string | null | undefined): string {
+  const r = (reason ?? '').trim()
+  if (r.includes('스튜디오') || r.includes('촬영')) return '스튜디오 소품'
+  if (r.includes('브랜드')) return '브랜드 보호'
+  return '쿠팡·비축'
+}
+
 export function DeadStockWorkspace({
   initialData,
   initialFilter = 'all_risk',
@@ -509,8 +516,8 @@ export function DeadStockWorkspace({
             <p className="mt-1 text-xs text-muted-foreground">
               전체 유재고 {wonFmt.format(summary.inStockSkuCount)}종 (총 재고자산{' '}
               <span className="font-semibold text-foreground">{formatWon(summary.totalInventoryValueKrw)}</span>) 중
-              쿠팡·전용 비축재고({wonFmt.format(reserveExcludedCount)}종 · {formatCompactWon(reserveExcludedValueKrw)})를 제외하고
-              실제 무회전·저회전 위험 재고만 정확히 선별합니다.
+              제외·보호 품목(쿠팡 비축·브랜드 보호·촬영소품 {wonFmt.format(reserveExcludedCount)}종 ·{' '}
+              {formatCompactWon(reserveExcludedValueKrw)})을 제외하고 실제 무회전·저회전 위험 재고만 정확히 선별합니다.
               {summary.costMissingSkuCount > 0 && (
                 <span className="ml-1 text-amber-700">
                   (원가 미등록 {wonFmt.format(summary.costMissingSkuCount)}종 별도)
@@ -659,7 +666,7 @@ export function DeadStockWorkspace({
                 }`}
               >
                 <ShieldCheck className="size-3.5" />
-                <span>쿠팡·비축 제외 품목 보기 ({wonFmt.format(reserveExcludedCount)}종)</span>
+                <span>제외·보호 품목 보기 ({wonFmt.format(reserveExcludedCount)}종)</span>
               </button>
 
               <a
@@ -798,8 +805,9 @@ export function DeadStockWorkspace({
               <div className="flex items-center gap-1.5 font-medium">
                 <ShieldCheck className="size-4 shrink-0 text-sky-600" />
                 <span>
-                  쿠팡 납품·전용 비축재고로 지정되어 <strong>악성·과잉재고 집계에서 제외된 품목</strong>입니다.
-                  언제든 <strong className="text-sky-800">악성 복원</strong> 버튼으로 다시 포함할 수 있습니다.
+                  쿠팡 납품 비축 · 브랜드 가격보호 · 스튜디오 촬영소품으로 지정되어{' '}
+                  <strong>악성·과잉재고 집계에서 제외된 품목</strong>입니다. 언제든{' '}
+                  <strong className="text-sky-800">악성 복원</strong> 버튼으로 다시 포함할 수 있습니다.
                 </span>
               </div>
               <button
@@ -908,7 +916,7 @@ export function DeadStockWorkspace({
                         {isExcluded ? (
                           <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-sky-200 bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-900">
                             <ShieldCheck className="size-3" />
-                            쿠팡·비축
+                            {getExclusionShortBadge(row.reserveExclusionReason)}
                           </span>
                         ) : (
                           <span
@@ -1097,7 +1105,7 @@ export function DeadStockWorkspace({
                         {isExcluded ? (
                           <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-900">
                             <ShieldCheck className="size-3" />
-                            쿠팡·비축 제외
+                            {getExclusionShortBadge(row.reserveExclusionReason)} 제외
                           </span>
                         ) : (
                           <span

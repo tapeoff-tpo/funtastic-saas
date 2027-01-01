@@ -375,19 +375,24 @@ describe('product-intelligence formulas', () => {
     expect(sortedByUnsold.map((r) => r.sku)).toEqual(['B', 'C', 'A'])
   })
 
-  it('auto-excludes default 3 Coupang reserve SKUs, supports explicit DB restore/override, and parses warehouseScope', () => {
+  it('auto-excludes default 8 Coupang/brand protected SKUs, supports explicit DB restore/override, and parses warehouseScope', () => {
     expect(Object.keys(DEFAULT_DEAD_STOCK_RESERVE_EXCLUSIONS)).toEqual([
       '103341-0001',
       '102436-0001',
       '102436-0002',
+      '110376-0001',
+      '110376-0002',
+      '109564-0001',
+      '109564-0002',
+      '108300-0001',
     ])
 
-    // Default pre-seeded 3 SKUs are automatically excluded when DB has no override
-    for (const sku of ['103341-0001', '102436-0001', '102436-0002']) {
+    // Default pre-seeded 8 SKUs are automatically excluded when DB has no override
+    for (const sku of Object.keys(DEFAULT_DEAD_STOCK_RESERVE_EXCLUSIONS)) {
       const state = resolveDeadStockReserveExclusion({ sku, dbExcludedRaw: null })
       expect(state.isReserveExcluded).toBe(true)
       expect(state.reserveExclusionSource).toBe('default_coupang')
-      expect(state.reserveExclusionReason).toContain('쿠팡')
+      expect(state.reserveExclusionReason).toBeTruthy()
     }
 
     // Explicit DB restore (excluded=false) overrides pre-seeded default

@@ -579,3 +579,173 @@ export function getCurrentKstDateString(now: Date = new Date()): string {
     day: '2-digit',
   }).format(now)
 }
+
+export type DeadStockSortKey = 'capital' | 'stock' | 'unsold_days' | 'clearance_days'
+
+export function sortDeadStockRows<
+  T extends {
+    tiedUpCapitalKrw: number
+    currentStockQty: number
+    daysSinceLastSale: number | null
+    estimatedClearanceDays: number | null
+  },
+>(rows: T[], sortKey: DeadStockSortKey = 'capital'): T[] {
+  return [...rows].sort((a, b) => {
+    if (sortKey === 'stock') {
+      return b.currentStockQty - a.currentStockQty || b.tiedUpCapitalKrw - a.tiedUpCapitalKrw
+    }
+    if (sortKey === 'unsold_days') {
+      // null = 최근 1년 판매기록 없음 -> 가장 긴 무판매 기간으로 최상단 정렬
+      const aDays = a.daysSinceLastSale ?? Number.MAX_SAFE_INTEGER
+      const bDays = b.daysSinceLastSale ?? Number.MAX_SAFE_INTEGER
+      return bDays - aDays || b.tiedUpCapitalKrw - a.tiedUpCapitalKrw
+    }
+    if (sortKey === 'clearance_days') {
+      // null = 무회전(판매없음) -> 소진기간 무한대로 최상단 정렬
+      const aClear = a.estimatedClearanceDays ?? Number.MAX_SAFE_INTEGER
+      const bClear = b.estimatedClearanceDays ?? Number.MAX_SAFE_INTEGER
+      return bClear - aClear || b.tiedUpCapitalKrw - a.tiedUpCapitalKrw
+    }
+    return b.tiedUpCapitalKrw - a.tiedUpCapitalKrw || b.currentStockQty - a.currentStockQty
+  })
+}
+
+export function formatDeadStockActionPrescription(input: {
+  prescriptionCode: 'b2b_bulk' | 'b2c_bundle' | 'gift_conversion' | 'monitor'
+  unitCostKrw: number | null
+  currentStockQty: number
+}): {
+  badgeLabel: string
+  detailHint: string
+} {
+  if (input.prescriptionCode === 'gift_conversion') {
+    return {
+      badgeLabel: '사은품·세트 구성 전환',
+      detailHint: '저단가 소형 재고 — 인기 상품 사은품·추가구성품 묶음 소진 권장',
+    }
+  }
+  if (input.prescriptionCode === 'b2b_bulk') {
+    return {
+      badgeLabel: '도매꾹·펀타스틱B2B 대량 묶음 특가',
+      detailHint: '대량 보유·묶인 자금 큼 — 도매꾹 쇼케이스·B2B 박스/묶음 특판 우선 검토',
+    }
+  }
+  if (input.prescriptionCode === 'b2c_bundle') {
+    return {
+      badgeLabel: '1+1/3팩 묶음 박리다매(올웨이즈·토스)',
+      detailHint: '배송비 절감 효과가 큰 2~3개 묶음 박리다매(올웨이즈·토스·떠리몰) 추천',
+    }
+  }
+  if (input.unitCostKrw !== null && input.unitCostKrw <= 1500 && input.currentStockQty >= 50) {
+    return {
+      badgeLabel: '사은품·세트 구성 전환',
+      detailHint: '소형 저단가 품목 — 세트 구성 또는 사은품 활용 검토',
+    }
+  }
+  return {
+    badgeLabel: '판매 추이 모니터링',
+    detailHint: '정상 회전 구간 — 가격·노출 유지',
+  }
+}
+
+export const CLEARANCE_CHANNEL_FEE_PRESETS = [
+  { key: 'always', label: '올웨이즈', feeRate: 0.04, note: '저수수료 1+1·묶음 박리다매 최적' },
+  { key: 'domeggook', label: '도매꾹·B2B', feeRate: 0.07, note: '대량 묶음·쇼케이스 특판 기준' },
+  { key: 'toss', label: '토스·특가몰', feeRate: 0.08, note: '공동구매·주말특가 기준' },
+  { key: 'general', label: '일반 B2C몰', feeRate: 0.12, note: '스마트스토어·쿠팡·에이블리 등 일반 기준' },
+] as const
+
+export type ClearanceChannelPresetKey = (typeof CLEARANCE_CHANNEL_FEE_PRESETS)[number]['key']
+
+export interface ClearanceBundleTier {
+  bundleQty: 1 | 2 | 3
+  label: string
+  productCostKrw: number
+  shippingAndBoxKrw: number
+  totalDirectCostKrw: number
+  breakEvenPriceKrw: number
+  breakEvenPerUnitKrw: number
+  perUnitSavingsRateVsSingle: number // 0..1
+  recommendedPriceKrw: number
+  recommendedPerUnitKrw: number
+  recommendedFeeKrw: number
+  recommendedNetProfitKrw: number
+  recommendedMarginRate: number // 0..1
+  estimatedOrdersToClear: number
+}
+
+/**
+ * Calculates break-even (원금 회수가) and recommended clearance prices for
+ * single (1개), 1+1 bundle (2개), and 3-pack (3개) offers.
+ * Rounds prices up to the nearest 100 KRW so the floor never loses money.
+ */
+export function calculateClearanceBundleSimulation(input: {
+  unitCostKrw: number | null
+  currentStockQty: number
+  shippingAndBoxKrw?: number
+  feeRate?: number
+  targetMarginRate?: number
+}): ClearanceBundleTier[] {
+  if (input.unitCostKrw === null || !Number.isFinite(input.unitCostKrw) || input.unitCostKrw <= 0) {
+    return []
+  }
+
+  const shippingAndBoxKrw = Math.max(0, Math.round(input.shippingAndBoxKrw ?? 2000))
+  const feeRate = Math.max(0, Math.min(0.45, input.feeRate ?? 0.04))
+  const targetMarginRate = Math.max(0.02, Math.min(0.35, input.targetMarginRate ?? 0.1))
+  const stockQty = Math.max(0, Math.floor(input.currentStockQty))
+
+  const roundUp100 = (n: number) => Math.ceil(n / 100) * 100
+
+  const tiers: Array<{ qty: 1 | 2 | 3; label: string }> = [
+    { qty: 1, label: '단품 (1개)' },
+    { qty: 2, label: '2개 (1+1) 묶음' },
+    { qty: 3, label: '3개 묶음' },
+  ]
+
+  let singleBreakEvenUnit = 0
+
+  return tiers.map(({ qty, label }) => {
+    const productCostKrw = roundNum(input.unitCostKrw! * qty, 0)
+    const totalDirectCostKrw = productCostKrw + shippingAndBoxKrw
+    const breakEvenPriceKrw = roundUp100(totalDirectCostKrw / (1 - feeRate))
+    const breakEvenPerUnitKrw = Math.round(breakEvenPriceKrw / qty)
+
+    if (qty === 1) {
+      singleBreakEvenUnit = breakEvenPerUnitKrw
+    }
+
+    const perUnitSavingsRateVsSingle =
+      qty === 1 || singleBreakEvenUnit <= 0
+        ? 0
+        : roundNum(Math.max(0, (singleBreakEvenUnit - breakEvenPerUnitKrw) / singleBreakEvenUnit), 4)
+
+    const denom = Math.max(0.15, 1 - feeRate - targetMarginRate)
+    const recommendedPriceKrw = Math.max(breakEvenPriceKrw + 100, roundUp100(totalDirectCostKrw / denom))
+    const recommendedPerUnitKrw = Math.round(recommendedPriceKrw / qty)
+    const recommendedFeeKrw = roundNum(recommendedPriceKrw * feeRate, 0)
+    const recommendedNetProfitKrw = roundNum(
+      recommendedPriceKrw - recommendedFeeKrw - totalDirectCostKrw,
+      0,
+    )
+    const recommendedMarginRate = roundNum(safeDiv(recommendedNetProfitKrw, recommendedPriceKrw), 4)
+    const estimatedOrdersToClear = stockQty > 0 ? Math.ceil(stockQty / qty) : 0
+
+    return {
+      bundleQty: qty,
+      label,
+      productCostKrw,
+      shippingAndBoxKrw,
+      totalDirectCostKrw,
+      breakEvenPriceKrw,
+      breakEvenPerUnitKrw,
+      perUnitSavingsRateVsSingle,
+      recommendedPriceKrw,
+      recommendedPerUnitKrw,
+      recommendedFeeKrw,
+      recommendedNetProfitKrw,
+      recommendedMarginRate,
+      estimatedOrdersToClear,
+    }
+  })
+}

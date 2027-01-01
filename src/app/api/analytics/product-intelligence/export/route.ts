@@ -11,7 +11,11 @@ import { assertMenuAccess } from '@/lib/auth/menu-access'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
 import { getProductIntelligenceData } from '@/lib/analytics/product-intelligence-service'
 import { buildDeadStockExcelBuffer } from '@/lib/analytics/product-intelligence-export'
-import { getCurrentKstDateString } from '@/lib/analytics/product-intelligence-formulas'
+import {
+  getCurrentKstDateString,
+  sortDeadStockRows,
+  type DeadStockSortKey,
+} from '@/lib/analytics/product-intelligence-formulas'
 import type { DeadStockFilter } from '@/lib/analytics/product-intelligence-types'
 
 export const dynamic = 'force-dynamic'
@@ -31,6 +35,13 @@ function parseDeadStockFilter(value: string | null): DeadStockFilter {
   return 'all_risk'
 }
 
+function parseSortKey(value: string | null): DeadStockSortKey {
+  if (value === 'stock' || value === 'unsold_days' || value === 'clearance_days') {
+    return value
+  }
+  return 'capital'
+}
+
 export async function GET(req: NextRequest) {
   const identity = await authenticateBotOrderBulkIdentity(req)
   if (!identity.ok) {
@@ -44,11 +55,15 @@ export async function GET(req: NextRequest) {
     } catch {
       try {
         await assertMenuAccess('/analytics/sales-report')
-      } catch (error) {
-        return NextResponse.json(
-          { error: error instanceof Error ? error.message : '악성재고 엑셀 다운로드 권한이 없습니다.' },
-          { status: 403, headers: NO_STORE },
-        )
+      } catch {
+        try {
+          await assertMenuAccess('/inventory/dead-stock')
+        } catch (error) {
+          return NextResponse.json(
+            { error: error instanceof Error ? error.message : '악성재고 엑셀 다운로드 권한이 없습니다.' },
+            { status: 403, headers: NO_STORE },
+          )
+        }
       }
     }
     workspaceUserId = await getWorkspaceUserId(identity.sessionUserId)
@@ -62,28 +77,35 @@ export async function GET(req: NextRequest) {
   const excludeRecentArrivals =
     sp.get('excludeRecentArrivals') !== '0' && sp.get('excludeRecentArrivals') !== 'false'
   const search = (sp.get('search') ?? '').trim().toLowerCase()
+  const zone = (sp.get('zone') ?? '').trim()
+  const sortKey = parseSortKey(sp.get('sort'))
 
   try {
     const data = await getProductIntelligenceData({
       workspaceUserId,
+      section: 'dead_stock',
       period: sp.get('period')?.trim() || 'latest_month',
       deadStockDays,
       excludeRecentArrivals,
       deadStockFilter,
       bestLimit: 10,
       newLimit: 10,
-      deadStockLimit: 1000,
+      deadStockLimit: 5000,
     })
 
-    const rows = search
-      ? data.deadStock.filter(
-          (r) =>
-            r.sku.toLowerCase().includes(search) ||
-            r.productName.toLowerCase().includes(search) ||
-            (r.optionName ?? '').toLowerCase().includes(search) ||
-            r.warehouseLocation.toLowerCase().includes(search),
-        )
-      : data.deadStock
+    const filteredRows = data.deadStock.filter((r) => {
+      if (zone && zone !== 'all' && !r.warehouseZones.includes(zone)) {
+        return false
+      }
+      if (!search) return true
+      return (
+        r.sku.toLowerCase().includes(search) ||
+        r.productName.toLowerCase().includes(search) ||
+        (r.optionName ?? '').toLowerCase().includes(search) ||
+        r.warehouseLocation.toLowerCase().includes(search)
+      )
+    })
+    const rows = sortDeadStockRows(filteredRows, sortKey)
 
     const generatedDate = getCurrentKstDateString()
     const buffer = await buildDeadStockExcelBuffer({

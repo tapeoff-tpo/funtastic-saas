@@ -74,6 +74,7 @@ export async function proxy(request: NextRequest) {
     || pathname === '/api/bot/marketing/calendar'
     || pathname.startsWith('/api/bot/marketing/')
     || pathname === '/api/orders/bulk/mark-external-shipped'
+    || pathname === '/api/analytics/product-intelligence/export'
   const hasBotTokenHeader = Boolean(
     request.headers.get('authorization')?.trim() || request.headers.get('x-bot-token')?.trim(),
   )

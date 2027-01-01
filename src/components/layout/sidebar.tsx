@@ -37,6 +37,7 @@ import {
   ShieldCheck,
   RotateCcw,
   TrendingUp,
+  AlertTriangle,
   type LucideIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -185,6 +186,7 @@ export const navSections: NavSection[] = [
     title: '상품',
     items: [
       { href: '/inventory', label: '재고관리', icon: Warehouse },
+      { href: '/inventory/dead-stock', label: '악성재고', icon: AlertTriangle },
       { href: '/costs', label: '품목·원가', icon: Package },
       { href: '/analytics/price-table', label: '판매가 테이블', icon: FileSpreadsheet },
       { href: '/operations/detail-pages', label: '상세페이지 제작', icon: PanelsTopLeft },

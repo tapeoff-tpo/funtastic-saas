@@ -367,6 +367,30 @@ describe('request menu authorization', () => {
     }
     expect(mocks.user).not.toHaveBeenCalled()
   })
+  it('redirects unauthenticated /inventory/dead-stock and /analytics/dead-stock visits to /login and enforces menu permissions', async () => {
+    for (const path of ['/inventory/dead-stock', '/analytics/dead-stock']) {
+      const noCookieRes = await proxy(new NextRequest(`https://app.example${path}`, { method: 'GET' }))
+      expect(noCookieRes.status).toBe(307)
+      expect(noCookieRes.headers.get('location')).toBe('https://app.example/login')
+
+      mocks.access.mockResolvedValueOnce({ superAdmin: false, allowedMenus: ['/orders'] })
+      const forbiddenRes = await proxy(request(path, 'GET'))
+      expect(forbiddenRes.headers.get('location')).toBe('https://app.example/access-denied')
+
+      mocks.access.mockResolvedValueOnce({ superAdmin: false, allowedMenus: ['/inventory/dead-stock'] })
+      const allowedRes = await proxy(request(path, 'GET'))
+      expect(allowedRes.headers.get('x-middleware-next')).toBe('1')
+    }
+
+    // Export route allows bot-token & unauth JSON auth, while enforcing menu permissions for session cookies
+    const exportPath = '/api/analytics/product-intelligence/export'
+    const exportNoCookie = await proxy(new NextRequest(`https://app.example${exportPath}`, { method: 'GET' }))
+    expect(exportNoCookie.headers.get('x-middleware-next')).toBe('1')
+    mocks.access.mockResolvedValueOnce({ superAdmin: false, allowedMenus: ['/orders'] })
+    expect((await proxy(request(exportPath, 'GET'))).status).toBe(403)
+    mocks.access.mockResolvedValueOnce({ superAdmin: false, allowedMenus: ['/inventory/dead-stock'] })
+    expect((await proxy(request(exportPath, 'GET'))).headers.get('x-middleware-next')).toBe('1')
+  })
   it('clears any residual proxy snapshot cookie when visiting /login', async () => {
     const req = new NextRequest('https://app.example/login', {
       headers: { cookie: 'funtastic_session=revoked; funtastic_proxy_session=stale.sig' },

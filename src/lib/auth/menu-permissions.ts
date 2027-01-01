@@ -29,7 +29,7 @@ export const MENU_PERMISSION_GROUPS = [
     ['/purchasing/shipment-cost-analysis', '원가분석'],
   ] },
   { title: '재고관리', items: [
-    ['/inventory', '재고관리'], ['/inventory/adjustments', '입출고관리'],
+    ['/inventory', '재고관리'], ['/inventory/adjustments', '입출고관리'], ['/inventory/dead-stock', '악성재고'],
   ] },
   { title: '상품등록·광고', items: [
     ['/operations/coupang-registration', '쿠팡상품등록'],
@@ -73,6 +73,7 @@ export function menuForPage(href: string): string | null {
   const path = normalizeMenuPath(href)
   if (path === '/purchasing') return '/purchasing/orders'
   if (matches(path, '/mobile/inspection')) return '/cs'
+  if (matches(path, '/analytics/dead-stock')) return '/inventory/dead-stock'
   return menuPathsByLength.find((menu) => matches(path, menu)) ?? null
 }
 
@@ -122,6 +123,9 @@ export function canAccessPage(access: MenuAccess, href: string): boolean {
   }
   if (matches(path, '/analytics/sales-report')) {
     return canUseMenu(access, '/analytics/sales-report') || canUseMenu(access, '/analytics')
+  }
+  if (matches(path, '/inventory/dead-stock') || matches(path, '/analytics/dead-stock')) {
+    return canUseMenu(access, '/inventory/dead-stock') || canUseMenu(access, '/analytics')
   }
   if (matches(path, '/shipping/office-recall') || matches(path, '/cs/office-recall')) {
     return canUseMenu(access, '/shipping/office-recall') || canUseMenu(access, '/shipping/scan')
@@ -174,11 +178,11 @@ const API_MENU_RULES: Array<[string, string[]]> = [
   ['/api/purchasing/quarantine', ['/purchasing/quarantine', '/purchasing/import-documents']],
   ['/api/bot/costs', ['/costs']],
   ['/api/bot/analytics/settlement-calendar', ['/analytics/settlements', '/analytics', '/analytics/sales-report']],
-  ['/api/bot/analytics', ['/analytics', '/analytics/sales-report']],
+  ['/api/bot/analytics', ['/analytics', '/analytics/sales-report', '/inventory/dead-stock']],
   ['/api/bot/marketing', ['/marketing/calendar']],
   ['/api/marketing/calendar', ['/marketing/calendar']],
   ['/api/analytics/sales-report', ['/analytics', '/analytics/sales-report']],
-  ['/api/analytics/product-intelligence', ['/analytics', '/analytics/sales-report']],
+  ['/api/analytics/product-intelligence', ['/analytics', '/analytics/sales-report', '/inventory/dead-stock']],
   ['/api/costs/batches', ['/costs']],
   ['/api/shipping/reprint-queue', ['/shipping/scan', '/orders', '/shipping/held', '/purchasing/import-documents']],
   ['/api/cs/inquiries', ['/cs/inquiries']], ['/api/cs/claims', ['/orders/claims']],

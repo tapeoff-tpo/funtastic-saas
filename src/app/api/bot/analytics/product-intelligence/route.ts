@@ -76,10 +76,10 @@ function parseDeadStockFilter(value: string | null): DeadStockFilter {
   return 'all_risk'
 }
 
-function parseLimit(value: string | null, fallback = 50): number {
+function parseLimit(value: string | null, fallback = 50, max = 500): number {
   const n = Number(value)
   if (!Number.isFinite(n) || n <= 0) return fallback
-  return Math.min(500, Math.floor(n))
+  return Math.min(max, Math.floor(n))
 }
 
 export async function GET(req: NextRequest) {
@@ -95,11 +95,15 @@ export async function GET(req: NextRequest) {
     } catch {
       try {
         await assertMenuAccess('/analytics/sales-report')
-      } catch (error) {
-        return NextResponse.json(
-          { error: error instanceof Error ? error.message : '상품·재고 인텔리전스 조회 권한이 없습니다.' },
-          { status: 403, headers: NO_STORE },
-        )
+      } catch {
+        try {
+          await assertMenuAccess('/inventory/dead-stock')
+        } catch (error) {
+          return NextResponse.json(
+            { error: error instanceof Error ? error.message : '상품·재고 인텔리전스 조회 권한이 없습니다.' },
+            { status: 403, headers: NO_STORE },
+          )
+        }
       }
     }
     workspaceUserId = await getWorkspaceUserId(identity.sessionUserId)
@@ -111,7 +115,8 @@ export async function GET(req: NextRequest) {
   const section = parseSection(sp.get('section'))
   const period = sp.get('period')?.trim() || 'latest_month'
   const entity = sp.get('entity')?.trim() || 'all'
-  const limit = parseLimit(sp.get('limit'), 50)
+  const maxLimit = section === 'dead_stock' ? 5000 : 500
+  const limit = parseLimit(sp.get('limit'), 50, maxLimit)
   const sku = sp.get('sku')?.trim() || ''
 
   try {
@@ -141,6 +146,7 @@ export async function GET(req: NextRequest) {
 
     const full = await getProductIntelligenceData({
       workspaceUserId,
+      section: section === 'dead_stock' ? 'dead_stock' : undefined,
       period,
       entity,
       bestSort: parseBestSort(sp.get('bestSort')),

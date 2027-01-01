@@ -286,7 +286,17 @@ it('maps /marketing/calendar page and bot/web marketing calendar APIs cleanly', 
 it('maps /analytics product-intelligence web, export, and bot APIs cleanly', () => {
   const analyticsAccess = { superAdmin: false, allowedMenus: ['/analytics'] }
   const reportAccess = { superAdmin: false, allowedMenus: ['/analytics/sales-report'] }
+  const deadStockAccess = { superAdmin: false, allowedMenus: ['/inventory/dead-stock'] }
+  const inventoryOnly = { superAdmin: false, allowedMenus: ['/inventory'] }
   const ordersOnly = { superAdmin: false, allowedMenus: ['/orders'] }
+
+  expect(canAccessPage(deadStockAccess, '/inventory/dead-stock')).toBe(true)
+  expect(canAccessPage(deadStockAccess, '/analytics/dead-stock')).toBe(true)
+  expect(canAccessPage(analyticsAccess, '/inventory/dead-stock')).toBe(true)
+  expect(canAccessPage(analyticsAccess, '/analytics/dead-stock')).toBe(true)
+  expect(canAccessPage(inventoryOnly, '/inventory/dead-stock')).toBe(false)
+  expect(canAccessPage(ordersOnly, '/inventory/dead-stock')).toBe(false)
+  expect(canAccessPage(ordersOnly, '/analytics/dead-stock')).toBe(false)
 
   for (const apiPath of [
     '/api/analytics/product-intelligence',
@@ -295,6 +305,7 @@ it('maps /analytics product-intelligence web, export, and bot APIs cleanly', () 
   ]) {
     expect(canAccessApi(analyticsAccess, apiPath, 'GET')).toBe(true)
     expect(canAccessApi(reportAccess, apiPath, 'GET')).toBe(true)
+    expect(canAccessApi(deadStockAccess, apiPath, 'GET')).toBe(true)
     expect(canAccessApi(ordersOnly, apiPath, 'GET')).toBe(false)
   }
 })

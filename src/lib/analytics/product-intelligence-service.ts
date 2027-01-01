@@ -60,6 +60,7 @@ import type {
   NewProductRow,
   ProductIntelligencePeriodKey,
   ProductIntelligenceResponse,
+  ProductIntelligenceSection,
   SkuIntelligenceDetail,
   SkuMonthlyTrendPoint,
   UnitCostSource,
@@ -219,6 +220,7 @@ type TrailingSkuSalesRow = {
 
 export interface ProductIntelligenceQueryOptions {
   workspaceUserId: string
+  section?: ProductIntelligenceSection
   period?: ProductIntelligencePeriodKey | null
   entity?: string | null
   bestSort?: BestProductSort
@@ -262,10 +264,11 @@ export async function getProductIntelligenceData(
   const bestSort: BestProductSort = options.bestSort ?? 'sales'
   const bestLimit = Math.max(1, Math.min(500, options.bestLimit ?? 100))
   const newLimit = Math.max(1, Math.min(500, options.newLimit ?? 150))
-  const deadStockLimit = Math.max(1, Math.min(1000, options.deadStockLimit ?? 300))
+  const deadStockLimit = Math.max(1, Math.min(5000, options.deadStockLimit ?? 300))
+  const isDeadStockOnly = options.section === 'dead_stock'
 
   // Step 1: Load snapshots (and monthly history only when annual comparison needs it)
-  const needsMonthlyHistory = (options.period ?? '').toLowerCase().startsWith('annual_')
+  const needsMonthlyHistory = !isDeadStockOnly && (options.period ?? '').toLowerCase().startsWith('annual_')
   const [allSnapshots, monthlyHistory] = await Promise.all([
     listSalesReportSnapshots(options.workspaceUserId),
     needsMonthlyHistory ? listSalesReportMonthlyHistory(options.workspaceUserId) : Promise.resolve([]),
@@ -360,7 +363,7 @@ export async function getProductIntelligenceData(
     unifiedChannelLinesRaw,
   ] = await Promise.all([
     // 2a. Selected period sales_report_channel_rows
-    selectedSnapshotIds.length > 0 && !isLiveAggregate
+    !isDeadStockOnly && selectedSnapshotIds.length > 0 && !isLiveAggregate
       ? db
           .select()
           .from(salesReportChannelRows)
@@ -410,7 +413,7 @@ export async function getProductIntelligenceData(
       : Promise.resolve([]),
 
     // 2c. Live aggregate ONLY when live mode requested
-    isLiveAggregate
+    !isDeadStockOnly && isLiveAggregate
       ? aggregateLiveSaasSalesReport({
           workspaceUserId: wsId,
           reportMonth: resolvedPeriod.targetMonths[0] ?? currentKstMonth,
@@ -877,31 +880,33 @@ export async function getProductIntelligenceData(
     isNewProduct: boolean
   }
 
-  const rawPeriodSkus: RawBestSku[] = isLiveAggregate
-    ? (liveAggregateResult?.snapshot.skus ?? []).map((s) => ({
-        sku: s.sku,
-        productName: s.productName,
-        optionName: s.optionName ?? null,
-        quantity: s.quantity,
-        orderCount: s.orderCount,
-        salesKrw: s.salesKrw,
-        netProfitKrw: s.netProfitKrw,
-        unitCostKrw: s.unitCostKrw,
-        isNewProduct: Boolean(s.isNewProduct),
-      }))
-    : Array.from(srTrailingBySku.values())
-        .filter((r) => r.periodQty > 0 || r.periodSalesKrw > 0)
-        .map((r) => ({
-          sku: r.sku,
-          productName: r.productName ?? r.sku,
-          optionName: r.optionName,
-          quantity: r.periodQty,
-          orderCount: r.periodOrderCount,
-          salesKrw: r.periodSalesKrw,
-          netProfitKrw: r.periodProfitKrw,
-          unitCostKrw: r.periodUnitCostKrw,
-          isNewProduct: r.isNewFlagged,
+  const rawPeriodSkus: RawBestSku[] = isDeadStockOnly
+    ? []
+    : isLiveAggregate
+      ? (liveAggregateResult?.snapshot.skus ?? []).map((s) => ({
+          sku: s.sku,
+          productName: s.productName,
+          optionName: s.optionName ?? null,
+          quantity: s.quantity,
+          orderCount: s.orderCount,
+          salesKrw: s.salesKrw,
+          netProfitKrw: s.netProfitKrw,
+          unitCostKrw: s.unitCostKrw,
+          isNewProduct: Boolean(s.isNewProduct),
         }))
+      : Array.from(srTrailingBySku.values())
+          .filter((r) => r.periodQty > 0 || r.periodSalesKrw > 0)
+          .map((r) => ({
+            sku: r.sku,
+            productName: r.productName ?? r.sku,
+            optionName: r.optionName,
+            quantity: r.periodQty,
+            orderCount: r.periodOrderCount,
+            salesKrw: r.periodSalesKrw,
+            netProfitKrw: r.periodProfitKrw,
+            unitCostKrw: r.periodUnitCostKrw,
+            isNewProduct: r.isNewFlagged,
+          }))
 
   const totalPeriodSkuSales = rawPeriodSkus.reduce((sum, s) => sum + Math.max(0, s.salesKrw), 0)
   const totalSoldQty = rawPeriodSkus.reduce((sum, s) => sum + Math.max(0, s.quantity), 0)
@@ -996,7 +1001,7 @@ export async function getProductIntelligenceData(
 
   // Step 6: Build Tab 2 — New Product Launch & Initial Reaction Tracker
   const newProductRowsAll: NewProductRow[] = []
-  for (const m of masterBySku.values()) {
+  if (!isDeadStockOnly) for (const m of masterBySku.values()) {
     const firstImportDate = toDateStr(m.firstImportDate)
     const createdDate = toDateStr(m.productCreatedAt)
     const daysSinceImport = daysBetween(firstImportDate, todayKst)

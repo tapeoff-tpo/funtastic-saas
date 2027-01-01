@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Sidebar } from './sidebar'
-import type { SidebarMenuOrder } from './sidebar-menu-order'
+import { SIDEBAR_MENU_ORDER_VERSION, type SidebarMenuOrder } from './sidebar-menu-order'
 
 const { prefetch, saveOrder, loadOrder } = vi.hoisted(() => ({
   prefetch: vi.fn(), saveOrder: vi.fn(), loadOrder: vi.fn<() => Promise<SidebarMenuOrder | null>>(async () => null),
@@ -61,15 +61,17 @@ it('places order-related always expanded at the top without duplicate grey heade
   expect(navSections.some((section) => section.title === '설정')).toBe(false)
   expect(routes).toContain('/analytics/sales-report')
   expect(routes).toContain('/analytics')
+  expect(routes).toContain('/inventory/dead-stock')
+  expect(SIDEBAR_MENU_ORDER_VERSION).toBe(8)
 
-  const flow = ['/operations/sourcing', '/purchasing/orders', '/purchasing/china-inventory', '/inventory', '/costs', '/analytics/price-table', '/operations/detail-pages', '/operations/marketplace-registration', '/operations/coupang-registration', '/analytics/sales-report', '/analytics']
+  const flow = ['/operations/sourcing', '/purchasing/orders', '/purchasing/china-inventory', '/inventory', '/inventory/dead-stock', '/costs', '/analytics/price-table', '/operations/detail-pages', '/operations/marketplace-registration', '/operations/coupang-registration', '/analytics/sales-report', '/analytics']
   for (let i = 1; i < flow.length; i++) expect(routes.indexOf(flow[i])).toBeGreaterThan(routes.indexOf(flow[i - 1]))
   expect(new Set(routes).size).toBe(routes.length)
 })
 
 it('puts operational links in 운영 and renders settings as a compact bottom-left gear icon', async () => {
   loadOrder.mockResolvedValueOnce({
-    version: 7,
+    version: 8,
     sections: ['inventory-flow', 'operations'],
     items: {
       'inventory-flow': ['/outbound-reflection'],
@@ -170,7 +172,7 @@ it('moves China stock into purchasing by dropping it on the category title and r
 it('uses SSR initialMenuOrder without calling /api/settings/menu-order on mount and still reacts to client menu-order updates', async () => {
   loadOrder.mockClear()
   const ssrOrder: SidebarMenuOrder = {
-    version: 7,
+    version: 8,
     sections: ['purchasing', 'product-preparation'],
     items: {
       purchasing: ['/purchasing/orders', '/purchasing/purchases'],

@@ -68,11 +68,15 @@ export async function GET(req: NextRequest) {
   } catch {
     try {
       await assertMenuAccess('/analytics/sales-report')
-    } catch (error) {
-      return NextResponse.json(
-        { error: error instanceof Error ? error.message : '매출·상품 분석 조회 권한이 없습니다.' },
-        { status: 403, headers: NO_STORE },
-      )
+    } catch {
+      try {
+        await assertMenuAccess('/inventory/dead-stock')
+      } catch (error) {
+        return NextResponse.json(
+          { error: error instanceof Error ? error.message : '매출·상품 분석 조회 권한이 없습니다.' },
+          { status: 403, headers: NO_STORE },
+        )
+      }
     }
   }
 
@@ -95,8 +99,10 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ ok: true, detail }, { status: 200, headers: NO_STORE })
     }
 
+    const isDeadStockSection = section === 'dead_stock'
     const data = await getProductIntelligenceData({
       workspaceUserId,
+      section: isDeadStockSection ? 'dead_stock' : undefined,
       period,
       entity: sp.get('entity')?.trim() || 'all',
       bestSort: parseBestSort(sp.get('bestSort')),
@@ -107,7 +113,11 @@ export async function GET(req: NextRequest) {
       deadStockFilter: parseDeadStockFilter(sp.get('deadStockFilter')),
       bestLimit: parseLimit(sp.get('bestLimit') ?? sp.get('limit'), 150, 500),
       newLimit: parseLimit(sp.get('newLimit') ?? sp.get('limit'), 200, 500),
-      deadStockLimit: parseLimit(sp.get('deadStockLimit') ?? sp.get('limit'), 400, 1000),
+      deadStockLimit: parseLimit(
+        sp.get('deadStockLimit') ?? sp.get('limit'),
+        isDeadStockSection ? 5000 : 400,
+        5000,
+      ),
     })
 
     return NextResponse.json(data, { status: 200, headers: NO_STORE })

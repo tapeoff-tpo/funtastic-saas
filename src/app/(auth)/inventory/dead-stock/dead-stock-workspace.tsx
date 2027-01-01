@@ -1,0 +1,1388 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Calculator,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Loader2,
+  PackageCheck,
+  PackageX,
+  RefreshCw,
+  Search,
+  TrendingUp,
+  Warehouse,
+  X,
+} from 'lucide-react'
+import {
+  CLEARANCE_CHANNEL_FEE_PRESETS,
+  calculateClearanceBundleSimulation,
+  formatDeadStockActionPrescription,
+  formatUnitCostSourceLabel,
+  sortDeadStockRows,
+  type ClearanceChannelPresetKey,
+  type DeadStockSortKey,
+} from '@/lib/analytics/product-intelligence-formulas'
+import type {
+  DeadStockFilter,
+  DeadStockGrade,
+  DeadStockRow,
+  DeadStockSummary,
+  ProductIntelligenceResponse,
+  SkuIntelligenceDetail,
+} from '@/lib/analytics/product-intelligence-types'
+
+type ActiveDeadGradeFilter = 'all_risk' | 'critical_90d' | 'warning_60d' | 'overstock_180d'
+
+const wonFmt = new Intl.NumberFormat('ko-KR')
+
+function formatWon(value: number): string {
+  return `${wonFmt.format(Math.round(value))}원`
+}
+
+function formatCompactWon(value: number): string {
+  const abs = Math.abs(value)
+  const sign = value < 0 ? '-' : ''
+  if (abs >= 100_000_000) return `${sign}${(abs / 100_000_000).toFixed(2)}억`
+  if (abs >= 10_000) return `${sign}${Math.round(abs / 10_000).toLocaleString('ko-KR')}만`
+  return formatWon(value)
+}
+
+function formatPct(ratio: number, digits = 1): string {
+  return `${(ratio * 100).toFixed(digits)}%`
+}
+
+function normalizeGradeFilter(filter: DeadStockFilter): ActiveDeadGradeFilter {
+  if (filter === 'critical_90d' || filter === 'warning_60d' || filter === 'overstock_180d') {
+    return filter
+  }
+  return 'all_risk'
+}
+
+function getGradeDisplay(grade: DeadStockGrade): {
+  shortLabel: string
+  badgeClass: string
+  dotClass: string
+} {
+  switch (grade) {
+    case 'critical_90d':
+      return {
+        shortLabel: '3개월 무회전',
+        badgeClass: 'border-rose-200 bg-rose-100 text-rose-800',
+        dotClass: 'bg-rose-600',
+      }
+    case 'warning_60d':
+      return {
+        shortLabel: '2개월 무회전',
+        badgeClass: 'border-amber-200 bg-amber-100 text-amber-900',
+        dotClass: 'bg-amber-500',
+      }
+    case 'overstock_180d':
+      return {
+        shortLabel: '저회전 180일+',
+        badgeClass: 'border-yellow-300 bg-yellow-100 text-yellow-900',
+        dotClass: 'bg-yellow-500',
+      }
+    default:
+      return {
+        shortLabel: '정상 회전',
+        badgeClass: 'border-slate-200 bg-slate-100 text-slate-700',
+        dotClass: 'bg-slate-400',
+      }
+  }
+}
+
+function formatWarehouseDisplay(row: Pick<DeadStockRow, 'warehouseZones' | 'warehouseLocation'>): {
+  primary: string
+  secondary: string | null
+} {
+  const zones = row.warehouseZones.join(', ')
+  const loc = row.warehouseLocation && row.warehouseLocation !== '미지정' ? row.warehouseLocation : ''
+  if (zones && loc && loc !== zones) {
+    return { primary: `${zones} (${loc})`, secondary: null }
+  }
+  if (loc) return { primary: loc, secondary: zones || null }
+  if (zones) return { primary: zones, secondary: null }
+  return { primary: '미지정', secondary: null }
+}
+
+function formatClearanceDisplay(row: Pick<DeadStockRow, 'estimatedClearanceDays' | 'estimatedClearanceMonths'>): {
+  text: string
+  isNoSale: boolean
+} {
+  if (row.estimatedClearanceDays === null || row.estimatedClearanceMonths === null) {
+    return { text: '무회전(판매없음)', isNoSale: true }
+  }
+  return {
+    text: `약 ${wonFmt.format(row.estimatedClearanceDays)}일 (${row.estimatedClearanceMonths}개월)`,
+    isNoSale: false,
+  }
+}
+
+function formatLastSaleDisplay(row: Pick<DeadStockRow, 'lastSoldDate' | 'lastSoldChannel' | 'daysSinceLastSale'>): {
+  headline: string
+  subline: string | null
+  isNone: boolean
+} {
+  if (!row.lastSoldDate) {
+    return {
+      headline: '최근 1년 판매기록 없음',
+      subline: null,
+      isNone: true,
+    }
+  }
+  const daysText =
+    row.daysSinceLastSale !== null ? `${wonFmt.format(row.daysSinceLastSale)}일 전` : row.lastSoldDate
+  const channelPart = row.lastSoldChannel ? ` · ${row.lastSoldChannel}` : ''
+  return {
+    headline: daysText,
+    subline: `${row.lastSoldDate}${channelPart}`,
+    isNone: false,
+  }
+}
+
+function getPrescriptionStyle(code: DeadStockRow['prescriptionCode']): string {
+  switch (code) {
+    case 'b2b_bulk':
+      return 'border-indigo-200 bg-indigo-50 text-indigo-800'
+    case 'b2c_bundle':
+      return 'border-pink-200 bg-pink-50 text-pink-800'
+    case 'gift_conversion':
+      return 'border-teal-200 bg-teal-50 text-teal-800'
+    default:
+      return 'border-slate-200 bg-slate-50 text-slate-700'
+  }
+}
+
+export function DeadStockWorkspace({
+  initialData,
+  initialFilter = 'all_risk',
+  initialSearch = '',
+}: {
+  initialData: ProductIntelligenceResponse
+  initialFilter?: DeadStockFilter
+  initialSearch?: string
+}) {
+  const [summary, setSummary] = useState<DeadStockSummary>(initialData.deadStockSummary)
+  const [allRiskRows, setAllRiskRows] = useState<DeadStockRow[]>(initialData.deadStock)
+  const [generatedAt, setGeneratedAt] = useState<string>(initialData.generatedAt)
+  const [loading, setLoading] = useState(false)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+
+  // Filter, sort & pagination state
+  const [gradeFilter, setGradeFilter] = useState<ActiveDeadGradeFilter>(
+    normalizeGradeFilter(initialFilter),
+  )
+  const [excludeRecentArrivals, setExcludeRecentArrivals] = useState<boolean>(
+    initialData.deadStockSummary.excludeRecentArrivals,
+  )
+  const [zoneFilter, setZoneFilter] = useState<string>('all')
+  const [search, setSearch] = useState<string>(initialSearch)
+  const [sortKey, setSortKey] = useState<DeadStockSortKey>('capital')
+  const [page, setPage] = useState<number>(1)
+  const [pageSize, setPageSize] = useState<number>(50)
+
+  // Detail Drawer / Mobile Fullscreen Sheet state
+  const [selectedRow, setSelectedRow] = useState<DeadStockRow | null>(null)
+  const [drawerDetail, setDrawerDetail] = useState<SkuIntelligenceDetail | null>(null)
+  const [drawerLoading, setDrawerLoading] = useState<boolean>(false)
+
+  const fetchDeadStock = useCallback(
+    async (overrides?: { excludeRecentArrivals?: boolean }) => {
+      const nextExcludeRecent = overrides?.excludeRecentArrivals ?? excludeRecentArrivals
+      setLoading(true)
+      setErrorMsg(null)
+      try {
+        const qs = new URLSearchParams({
+          section: 'dead_stock',
+          deadStockFilter: 'all_risk',
+          excludeRecentArrivals: nextExcludeRecent ? '1' : '0',
+          limit: '5000',
+        })
+        const res = await fetch(`/api/analytics/product-intelligence?${qs.toString()}`, {
+          cache: 'no-store',
+        })
+        const json = await res.json()
+        if (!res.ok || !json?.ok) {
+          throw new Error(json?.error ?? '악성재고 데이터를 불러오지 못했습니다.')
+        }
+        setSummary(json.deadStockSummary as DeadStockSummary)
+        setAllRiskRows(json.deadStock as DeadStockRow[])
+        setGeneratedAt(json.generatedAt as string)
+        setPage(1)
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : '알 수 없는 오류가 발생했습니다.')
+      } finally {
+        setLoading(false)
+      }
+    },
+    [excludeRecentArrivals],
+  )
+
+  const openDetailDrawer = useCallback(async (row: DeadStockRow) => {
+    setSelectedRow(row)
+    setDrawerDetail(null)
+    setDrawerLoading(true)
+    try {
+      const qs = new URLSearchParams({
+        section: 'sku_detail',
+        sku: row.sku,
+        period: 'annual_2026',
+      })
+      const res = await fetch(`/api/analytics/product-intelligence?${qs.toString()}`, {
+        cache: 'no-store',
+      })
+      const json = await res.json()
+      if (res.ok && json?.detail) {
+        setDrawerDetail(json.detail as SkuIntelligenceDetail)
+      }
+    } catch {
+      // Keep drawer open with row-level data & bundle simulator
+    } finally {
+      setDrawerLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!selectedRow) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSelectedRow(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [selectedRow])
+
+  const handleSelectGrade = (next: ActiveDeadGradeFilter) => {
+    setGradeFilter(next)
+    setPage(1)
+  }
+
+  const handleToggleExcludeRecent = () => {
+    const next = !excludeRecentArrivals
+    setExcludeRecentArrivals(next)
+    void fetchDeadStock({ excludeRecentArrivals: next })
+  }
+
+  // Extract distinct warehouse zones present in data with counts
+  const availableZones = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const row of allRiskRows) {
+      for (const z of row.warehouseZones) {
+        if (!z) continue
+        counts.set(z, (counts.get(z) ?? 0) + 1)
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ko-KR'))
+      .map(([zone, count]) => ({ zone, count }))
+  }, [allRiskRows])
+
+  // Client-side instant filtering & sorting over ALL risk SKUs (zero missing items)
+  const filteredRows = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    const matched = allRiskRows.filter((row) => {
+      if (gradeFilter !== 'all_risk' && row.grade !== gradeFilter) return false
+      if (zoneFilter !== 'all' && !row.warehouseZones.includes(zoneFilter)) return false
+      if (!q) return true
+      return (
+        row.sku.toLowerCase().includes(q) ||
+        row.productName.toLowerCase().includes(q) ||
+        (row.optionName ?? '').toLowerCase().includes(q) ||
+        row.warehouseLocation.toLowerCase().includes(q) ||
+        row.warehouseZones.some((z) => z.toLowerCase().includes(q))
+      )
+    })
+    return sortDeadStockRows(matched, sortKey)
+  }, [allRiskRows, gradeFilter, zoneFilter, search, sortKey])
+
+  const filteredTotals = useMemo(() => {
+    let totalQty = 0
+    let totalCapital = 0
+    let maxCap = 1
+    for (const row of filteredRows) {
+      totalQty += row.currentStockQty
+      totalCapital += row.tiedUpCapitalKrw
+      if (row.tiedUpCapitalKrw > maxCap) maxCap = row.tiedUpCapitalKrw
+    }
+    return {
+      count: filteredRows.length,
+      totalQty,
+      totalCapital: Math.round(totalCapital),
+      maxCapital: maxCap,
+    }
+  }, [filteredRows])
+
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize))
+  const safePage = Math.min(page, totalPages)
+  const pageStartIdx = (safePage - 1) * pageSize
+  const pagedRows = useMemo(
+    () => filteredRows.slice(pageStartIdx, pageStartIdx + pageSize),
+    [filteredRows, pageStartIdx, pageSize],
+  )
+
+  const exportHref = useMemo(() => {
+    const qs = new URLSearchParams({
+      deadStockFilter: gradeFilter,
+      excludeRecentArrivals: excludeRecentArrivals ? '1' : '0',
+      sort: sortKey,
+    })
+    if (zoneFilter !== 'all') qs.set('zone', zoneFilter)
+    if (search.trim()) qs.set('search', search.trim())
+    return `/api/analytics/product-intelligence/export?${qs.toString()}`
+  }, [gradeFilter, excludeRecentArrivals, sortKey, zoneFilter, search])
+
+  const riskShareOfInventory =
+    summary.totalInventoryValueKrw > 0
+      ? summary.totalRiskValueKrw / summary.totalInventoryValueKrw
+      : 0
+
+  const generatedDateLabel = generatedAt.slice(0, 10)
+
+  const kpiCards: Array<{
+    key: ActiveDeadGradeFilter
+    title: string
+    subtitle: string
+    count: number
+    qty: number
+    valueKrw: number
+    accentClass: string
+    activeRingClass: string
+    valueClass: string
+  }> = [
+    {
+      key: 'all_risk',
+      title: '전체 악성·저회전 재고',
+      subtitle: `전체 재고자산 대비 ${formatPct(riskShareOfInventory, 1)}`,
+      count: summary.totalRiskSkuCount,
+      qty: summary.totalRiskQty,
+      valueKrw: summary.totalRiskValueKrw,
+      accentClass: 'border-slate-200 bg-card hover:border-slate-300',
+      activeRingClass: 'border-slate-900 ring-2 ring-slate-900/15 bg-slate-50/70',
+      valueClass: 'text-slate-900',
+    },
+    {
+      key: 'critical_90d',
+      title: '🚨 3개월(90일+) 무회전',
+      subtitle: '3개월간 판매 0건 · 최우선 소진',
+      count: summary.critical90Count,
+      qty: summary.critical90Qty,
+      valueKrw: summary.critical90ValueKrw,
+      accentClass: 'border-rose-200 bg-rose-50/40 hover:border-rose-300 hover:bg-rose-50/70',
+      activeRingClass: 'border-rose-600 ring-2 ring-rose-500/25 bg-rose-50',
+      valueClass: 'text-rose-700',
+    },
+    {
+      key: 'warning_60d',
+      title: '⚠️ 2개월(60~89일) 무회전',
+      subtitle: '악성 진입 경고 · 최근 60일 판매 0건',
+      count: summary.warning60Count,
+      qty: summary.warning60Qty,
+      valueKrw: summary.warning60ValueKrw,
+      accentClass: 'border-amber-200 bg-amber-50/40 hover:border-amber-300 hover:bg-amber-50/70',
+      activeRingClass: 'border-amber-500 ring-2 ring-amber-500/25 bg-amber-50',
+      valueClass: 'text-amber-800',
+    },
+    {
+      key: 'overstock_180d',
+      title: '🐢 저회전 과잉재고 (180일+)',
+      subtitle: '소진 예상 6개월 이상 현금 묶임',
+      count: summary.overstock180Count,
+      qty: summary.overstock180Qty,
+      valueKrw: summary.overstock180ValueKrw,
+      accentClass: 'border-yellow-200 bg-yellow-50/35 hover:border-yellow-300 hover:bg-yellow-50/70',
+      activeRingClass: 'border-yellow-600 ring-2 ring-yellow-500/25 bg-yellow-50',
+      valueClass: 'text-yellow-900',
+    },
+  ]
+
+  const quickTabs: Array<{ key: ActiveDeadGradeFilter; label: string; count: number }> = [
+    { key: 'all_risk', label: '전체', count: summary.totalRiskSkuCount },
+    { key: 'critical_90d', label: '🚨 3개월 무회전', count: summary.critical90Count },
+    { key: 'warning_60d', label: '⚠️ 2개월 무회전', count: summary.warning60Count },
+    { key: 'overstock_180d', label: '🐢 저회전 과잉(180일+)', count: summary.overstock180Count },
+  ]
+
+  return (
+    <div className="min-w-0 space-y-4 overflow-x-hidden">
+      {/* Header */}
+      <section className="rounded-xl border bg-card p-4 shadow-xs">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-bold tracking-tight text-foreground">악성재고</h1>
+              <span className="inline-flex items-center rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-semibold text-rose-700 ring-1 ring-inset ring-rose-200">
+                3개월 · 2개월 무회전 &amp; 저회전 과잉
+              </span>
+              {loading && (
+                <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                  <Loader2 className="size-3.5 animate-spin" />
+                  갱신 중...
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              전체 유재고 {wonFmt.format(summary.inStockSkuCount)}종 (총 재고자산{' '}
+              <span className="font-semibold text-foreground">{formatWon(summary.totalInventoryValueKrw)}</span>) 중
+              무회전·저회전 위험 재고를 즉시 선별해 묶음 박리다매·특가 소진 액션을 실행합니다.
+              {summary.costMissingSkuCount > 0 && (
+                <span className="ml-1 text-amber-700">
+                  (원가 미등록 {wonFmt.format(summary.costMissingSkuCount)}종 별도)
+                </span>
+              )}
+            </p>
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <span className="text-xs text-muted-foreground tabular-nums">기준일 {generatedDateLabel}</span>
+            <button
+              type="button"
+              onClick={() => fetchDeadStock()}
+              disabled={loading}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border bg-background px-3 text-xs font-medium hover:bg-muted disabled:opacity-50"
+            >
+              <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} />
+              새로고침
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {errorMsg && (
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* 4 Clickable Turnover / Dead-Stock KPI Cards */}
+      <section aria-label="악성재고 회전율 분류 요약 KPI" className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
+        {kpiCards.map((card) => {
+          const active = gradeFilter === card.key
+          return (
+            <button
+              key={card.key}
+              type="button"
+              aria-pressed={active}
+              onClick={() => handleSelectGrade(card.key)}
+              className={`group flex min-w-0 flex-col justify-between rounded-xl border p-3.5 text-left shadow-xs transition-all sm:p-4 ${
+                active ? card.activeRingClass : card.accentClass
+              }`}
+            >
+              <div className="flex items-start justify-between gap-1.5">
+                <span className="text-xs font-bold leading-snug text-foreground sm:text-[13px]">
+                  {card.title}
+                </span>
+                {active && (
+                  <span className="shrink-0 rounded-full bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                    선택됨
+                  </span>
+                )}
+              </div>
+
+              <div className={`mt-2 text-lg font-extrabold tabular-nums tracking-tight sm:text-2xl ${card.valueClass}`}>
+                {formatWon(card.valueKrw)}
+              </div>
+
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold tabular-nums text-foreground/85 sm:text-xs">
+                <span>{wonFmt.format(card.count)}종</span>
+                <span className="text-muted-foreground">·</span>
+                <span>{wonFmt.format(card.qty)}개</span>
+              </div>
+              <p className="mt-1 truncate text-[11px] text-muted-foreground">{card.subtitle}</p>
+            </button>
+          )
+        })}
+      </section>
+
+      {/* Main Workspace Card: Compact Control Bar + High-Density Table / Mobile Cards + Pagination */}
+      <section className="rounded-xl border bg-card shadow-xs">
+        {/* Compact Single-Row Control Bar (flex-wrap responsive) */}
+        <div className="space-y-2.5 border-b p-3 sm:p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* Quick Filter Tabs synced 1:1 with KPI Cards */}
+            <div
+              className="flex flex-wrap items-center gap-1.5"
+              role="tablist"
+              aria-label="악성재고 등급 빠른 필터"
+            >
+              {quickTabs.map((tab) => {
+                const active = gradeFilter === tab.key
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => handleSelectGrade(tab.key)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                      active
+                        ? tab.key === 'critical_90d'
+                          ? 'border-rose-600 bg-rose-600 text-white shadow-xs'
+                          : tab.key === 'warning_60d'
+                            ? 'border-amber-500 bg-amber-500 text-white shadow-xs'
+                            : tab.key === 'overstock_180d'
+                              ? 'border-yellow-600 bg-yellow-600 text-white shadow-xs'
+                              : 'border-slate-900 bg-slate-900 text-white shadow-xs'
+                        : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold tabular-nums ${
+                        active ? 'bg-white/20 text-white' : 'bg-muted text-foreground'
+                      }`}
+                    >
+                      {wonFmt.format(tab.count)}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+
+            {/* Excel Download Button */}
+            <a
+              href={exportHref}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700"
+            >
+              <Download className="size-3.5" />
+              엑셀(.xlsx) 다운로드
+            </a>
+          </div>
+
+          {/* Secondary Filters: 30d Recent Protection Switch + Warehouse Zone + Search + Sort */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* 30d Recent Arrival Protection Switch */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={excludeRecentArrivals}
+              onClick={handleToggleExcludeRecent}
+              disabled={loading}
+              className={`inline-flex h-9 items-center gap-2 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+                excludeRecentArrivals
+                  ? 'border-indigo-200 bg-indigo-50/70 text-indigo-900'
+                  : 'border-border bg-background text-muted-foreground'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                  excludeRecentArrivals ? 'bg-indigo-600' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`inline-block size-3 rounded-full bg-white shadow transition-transform ${
+                    excludeRecentArrivals ? 'translate-x-3.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </span>
+              <span>신규 입고 30일 이내 제외</span>
+              <span className="rounded-full bg-white/90 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-indigo-700 ring-1 ring-inset ring-indigo-200">
+                {wonFmt.format(summary.protectedRecentArrivalCount)}건 보호
+              </span>
+            </button>
+
+            {/* Warehouse Zone Filter */}
+            {availableZones.length > 0 && (
+              <select
+                aria-label="창고 구역 필터"
+                value={zoneFilter}
+                onChange={(e) => {
+                  setZoneFilter(e.target.value)
+                  setPage(1)
+                }}
+                className="h-9 rounded-md border bg-background px-2.5 text-base font-medium sm:text-xs"
+              >
+                <option value="all">창고 구역 전체 ({wonFmt.format(allRiskRows.length)})</option>
+                {availableZones.map((z) => (
+                  <option key={z.zone} value={z.zone}>
+                    {z.zone} ({wonFmt.format(z.count)}종)
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {/* Search Input (>= 16px on mobile to prevent iOS zoom) */}
+            <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="search"
+                aria-label="악성재고 검색"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value)
+                  setPage(1)
+                }}
+                placeholder="SKU · 상품명 · 옵션 · 창고 로케이션..."
+                className="h-9 w-full rounded-md border bg-background pl-8 pr-3 text-base sm:text-xs"
+              />
+            </div>
+
+            {/* Sort Select */}
+            <select
+              aria-label="정렬 기준"
+              value={sortKey}
+              onChange={(e) => {
+                setSortKey(e.target.value as DeadStockSortKey)
+                setPage(1)
+              }}
+              className="h-9 rounded-md border bg-background px-2.5 text-base font-medium sm:text-xs"
+            >
+              <option value="capital">묶인 원가 총액 큰 순</option>
+              <option value="stock">재고 수량 많은 순</option>
+              <option value="unsold_days">무판매 기간 긴 순</option>
+              <option value="clearance_days">예상 소진기간 긴 순</option>
+            </select>
+          </div>
+
+          {/* Filtered Summary Line */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <div className="tabular-nums">
+              조회 결과 <strong className="text-foreground">{wonFmt.format(filteredTotals.count)}종</strong> · 총 재고{' '}
+              <strong className="text-foreground">{wonFmt.format(filteredTotals.totalQty)}개</strong> · 묶인 원가 합계{' '}
+              <strong className="text-rose-700">{formatWon(filteredTotals.totalCapital)}</strong>
+            </div>
+            <div className="text-[11px]">
+              행을 클릭하면 상세 이력과 <strong className="text-foreground">박리다매 묶음 손익 시뮬레이터</strong>를 볼 수 있습니다.
+            </div>
+          </div>
+        </div>
+
+        {/* Desktop High-Density Table (hidden < md) */}
+        <div className="hidden overflow-x-auto md:block">
+          <table className="w-full min-w-[1320px] border-collapse text-sm">
+            <thead className="border-b bg-slate-50 text-xs text-slate-600">
+              <tr>
+                <th className="sticky left-0 z-20 w-[124px] border-r border-slate-200/80 bg-slate-50 px-3 py-2.5 text-left font-semibold">
+                  회전 상태
+                </th>
+                <th className="min-w-[230px] px-3 py-2.5 text-left font-semibold">
+                  SKU / 상품명 · 옵션명
+                </th>
+                <th className="min-w-[135px] px-3 py-2.5 text-left font-semibold">
+                  창고 위치
+                </th>
+                <th className="w-[96px] px-3 py-2.5 text-right font-semibold">
+                  현재 재고
+                </th>
+                <th className="w-[110px] px-3 py-2.5 text-right font-semibold">
+                  확정 단가
+                </th>
+                <th className="min-w-[168px] px-3 py-2.5 text-right font-semibold">
+                  묶인 재고원가 총액
+                </th>
+                <th className="min-w-[126px] px-3 py-2.5 text-right font-semibold">
+                  최근 판매 (30/90일/1년)
+                </th>
+                <th className="min-w-[160px] px-3 py-2.5 text-left font-semibold">
+                  마지막 판매일 · 쇼핑몰
+                </th>
+                <th className="min-w-[135px] px-3 py-2.5 text-right font-semibold">
+                  예상 소진기간
+                </th>
+                <th className="min-w-[215px] px-3 py-2.5 text-left font-semibold">
+                  소진 처방 제안
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {pagedRows.length === 0 ? (
+                <tr>
+                  <td colSpan={10} className="py-12 text-center text-sm text-muted-foreground">
+                    조건에 해당하는 악성·저회전 재고 품목이 없습니다.
+                  </td>
+                </tr>
+              ) : (
+                pagedRows.map((row) => {
+                  const gradeInfo = getGradeDisplay(row.grade)
+                  const wh = formatWarehouseDisplay(row)
+                  const lastSale = formatLastSaleDisplay(row)
+                  const clearance = formatClearanceDisplay(row)
+                  const prescription = formatDeadStockActionPrescription(row)
+                  const barPct = Math.min(
+                    100,
+                    Math.round((row.tiedUpCapitalKrw / filteredTotals.maxCapital) * 100),
+                  )
+
+                  return (
+                    <tr
+                      key={row.sku}
+                      onClick={() => openDetailDrawer(row)}
+                      className="group cursor-pointer transition-colors hover:bg-rose-50/40"
+                    >
+                      <td className="sticky left-0 z-10 border-r border-slate-100 bg-card px-3 py-2.5 align-top group-hover:bg-rose-50">
+                        <span
+                          className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-bold ${gradeInfo.badgeClass}`}
+                        >
+                          <span className={`size-1.5 rounded-full ${gradeInfo.dotClass}`} />
+                          {gradeInfo.shortLabel}
+                        </span>
+                      </td>
+
+                      <td className="max-w-[270px] px-3 py-2.5 align-top">
+                        <div className="truncate font-semibold text-foreground" title={row.productName}>
+                          {row.productName}
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+                          <span className="font-mono font-medium text-slate-600">{row.sku}</span>
+                          {row.optionName && (
+                            <span className="truncate" title={row.optionName}>
+                              · {row.optionName}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      <td className="px-3 py-2.5 align-top text-xs">
+                        <div className="font-mono font-semibold text-foreground">{wh.primary}</div>
+                        {wh.secondary && (
+                          <div className="text-[11px] text-muted-foreground">{wh.secondary}</div>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-2.5 text-right align-top tabular-nums">
+                        <div className="font-bold text-foreground">
+                          {wonFmt.format(row.currentStockQty)}개
+                        </div>
+                        {row.availableStockQty !== row.currentStockQty && (
+                          <div className="text-[10px] text-muted-foreground">
+                            가용 {wonFmt.format(row.availableStockQty)}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-2.5 text-right align-top tabular-nums">
+                        {row.unitCostKrw !== null ? (
+                          <>
+                            <div className="font-medium text-foreground">
+                              {formatWon(row.unitCostKrw)}
+                            </div>
+                            <div className="text-[10px] text-muted-foreground">
+                              {formatUnitCostSourceLabel(row.costSource)}
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-xs font-medium text-amber-700">원가 미등록</span>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-2.5 text-right align-top">
+                        <div className="font-extrabold tabular-nums text-rose-700">
+                          {formatWon(row.tiedUpCapitalKrw)}
+                        </div>
+                        <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-rose-100">
+                          <div
+                            className="h-full rounded-full bg-rose-500"
+                            style={{ width: `${Math.max(row.tiedUpCapitalKrw > 0 ? 4 : 0, barPct)}%` }}
+                          />
+                        </div>
+                      </td>
+
+                      <td className="px-3 py-2.5 text-right align-top text-xs tabular-nums">
+                        <div>
+                          <span className="text-muted-foreground">30일 </span>
+                          <strong className={row.sold30dQty === 0 ? 'text-rose-700' : 'text-foreground'}>
+                            {wonFmt.format(row.sold30dQty)}
+                          </strong>
+                          <span className="mx-1 text-muted-foreground">/</span>
+                          <span className="text-muted-foreground">90일 </span>
+                          <strong className={row.sold90dQty === 0 ? 'text-rose-700' : 'text-foreground'}>
+                            {wonFmt.format(row.sold90dQty)}
+                          </strong>
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-muted-foreground">
+                          1년 {wonFmt.format(row.sold365dQty)}개
+                        </div>
+                      </td>
+
+                      <td className="px-3 py-2.5 align-top text-xs">
+                        <div className={`font-semibold ${lastSale.isNone ? 'text-rose-700' : 'text-foreground'}`}>
+                          {lastSale.headline}
+                        </div>
+                        {lastSale.subline && (
+                          <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                            {lastSale.subline}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-2.5 text-right align-top text-xs font-semibold tabular-nums">
+                        <span className={clearance.isNoSale ? 'text-rose-700' : 'text-amber-800'}>
+                          {clearance.text}
+                        </span>
+                      </td>
+
+                      <td className="px-3 py-2.5 align-top">
+                        <span
+                          title={prescription.detailHint}
+                          className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-semibold ${getPrescriptionStyle(
+                            row.prescriptionCode,
+                          )}`}
+                        >
+                          {prescription.badgeLabel}
+                        </span>
+                      </td>
+                    </tr>
+                  )
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Mobile Card List (< md, zero horizontal overflow on 390x844) */}
+        <div className="divide-y md:hidden">
+          {pagedRows.length === 0 ? (
+            <div className="py-12 text-center text-sm text-muted-foreground">
+              조건에 해당하는 악성·저회전 재고 품목이 없습니다.
+            </div>
+          ) : (
+            pagedRows.map((row) => {
+              const gradeInfo = getGradeDisplay(row.grade)
+              const wh = formatWarehouseDisplay(row)
+              const lastSale = formatLastSaleDisplay(row)
+              const clearance = formatClearanceDisplay(row)
+              const prescription = formatDeadStockActionPrescription(row)
+
+              return (
+                <button
+                  key={row.sku}
+                  type="button"
+                  onClick={() => openDetailDrawer(row)}
+                  className="flex w-full min-w-0 flex-col gap-2 p-3.5 text-left transition-colors active:bg-rose-50/50"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-bold ${gradeInfo.badgeClass}`}
+                      >
+                        <span className={`size-1.5 rounded-full ${gradeInfo.dotClass}`} />
+                        {gradeInfo.shortLabel}
+                      </span>
+                      <span className="font-mono text-xs font-medium text-muted-foreground">
+                        {row.sku}
+                      </span>
+                    </div>
+                    <span className="shrink-0 text-sm font-extrabold tabular-nums text-rose-700">
+                      {formatWon(row.tiedUpCapitalKrw)}
+                    </span>
+                  </div>
+
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-bold text-foreground">
+                      {row.productName}
+                    </div>
+                    {row.optionName && (
+                      <div className="truncate text-xs text-muted-foreground">{row.optionName}</div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 rounded-lg bg-slate-50 px-2.5 py-2 text-[11px] tabular-nums">
+                    <div>
+                      <div className="text-muted-foreground">현재 재고</div>
+                      <div className="font-bold text-foreground">{wonFmt.format(row.currentStockQty)}개</div>
+                    </div>
+                    <div>
+                      <div className="text-muted-foreground">확정 단가</div>
+                      <div className="font-semibold text-foreground">
+                        {row.unitCostKrw !== null ? formatWon(row.unitCostKrw) : '미등록'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-muted-foreground">30 / 90 / 1년</div>
+                      <div className="font-semibold text-foreground">
+                        {wonFmt.format(row.sold30dQty)} / {wonFmt.format(row.sold90dQty)} / {wonFmt.format(row.sold365dQty)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                    <span className="font-mono font-medium text-slate-600">{wh.primary}</span>
+                    <span className={clearance.isNoSale ? 'font-semibold text-rose-700' : 'font-medium text-amber-800'}>
+                      {clearance.text}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                    <span className="truncate text-muted-foreground">
+                      {lastSale.headline}
+                      {lastSale.subline ? ` (${lastSale.subline})` : ''}
+                    </span>
+                    <span
+                      className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-semibold ${getPrescriptionStyle(
+                        row.prescriptionCode,
+                      )}`}
+                    >
+                      {prescription.badgeLabel}
+                    </span>
+                  </div>
+                </button>
+              )
+            })
+          )}
+        </div>
+
+        {/* Pagination Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-3 text-xs sm:px-4">
+          <div className="flex items-center gap-2 text-muted-foreground tabular-nums">
+            <span>
+              {filteredRows.length === 0
+                ? '0건'
+                : `${wonFmt.format(pageStartIdx + 1)}~${wonFmt.format(
+                    Math.min(pageStartIdx + pageSize, filteredRows.length),
+                  )} / 총 ${wonFmt.format(filteredRows.length)}종`}
+            </span>
+            <select
+              aria-label="페이지당 표시 행 수"
+              value={pageSize}
+              onChange={(e) => {
+                setPageSize(Number(e.target.value))
+                setPage(1)
+              }}
+              className="h-8 rounded border bg-background px-2 text-xs font-medium text-foreground"
+            >
+              <option value={50}>50개씩</option>
+              <option value={100}>100개씩</option>
+              <option value={200}>200개씩</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              disabled={safePage <= 1}
+              className="inline-flex h-8 items-center gap-1 rounded border bg-background px-2.5 font-medium hover:bg-muted disabled:opacity-40"
+            >
+              <ChevronLeft className="size-3.5" />
+              이전
+            </button>
+            <span className="px-2 font-semibold tabular-nums text-foreground">
+              {safePage} / {totalPages}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              disabled={safePage >= totalPages}
+              className="inline-flex h-8 items-center gap-1 rounded border bg-background px-2.5 font-medium hover:bg-muted disabled:opacity-40"
+            >
+              다음
+              <ChevronRight className="size-3.5" />
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Row Click Detail Drawer (Desktop Right Slide-over / Mobile 390x844 Fullscreen Sheet) */}
+      {selectedRow && (
+        <DeadStockDetailSheet
+          row={selectedRow}
+          detail={drawerDetail}
+          loading={drawerLoading}
+          onClose={() => setSelectedRow(null)}
+        />
+      )}
+    </div>
+  )
+}
+
+function DeadStockDetailSheet({
+  row,
+  detail,
+  loading,
+  onClose,
+}: {
+  row: DeadStockRow
+  detail: SkuIntelligenceDetail | null
+  loading: boolean
+  onClose: () => void
+}) {
+  const [channelPreset, setChannelPreset] = useState<ClearanceChannelPresetKey>('always')
+  const [shippingAndBoxKrw, setShippingAndBoxKrw] = useState<number>(2000)
+
+  const selectedPreset =
+    CLEARANCE_CHANNEL_FEE_PRESETS.find((p) => p.key === channelPreset) ??
+    CLEARANCE_CHANNEL_FEE_PRESETS[0]
+
+  const effectiveUnitCost = detail?.unitCostKrw ?? row.unitCostKrw
+  const effectiveCostSource = detail?.costSource ?? row.costSource
+  const simulationTiers = useMemo(
+    () =>
+      calculateClearanceBundleSimulation({
+        unitCostKrw: effectiveUnitCost,
+        currentStockQty: row.currentStockQty,
+        shippingAndBoxKrw,
+        feeRate: selectedPreset.feeRate,
+      }),
+    [effectiveUnitCost, row.currentStockQty, shippingAndBoxKrw, selectedPreset.feeRate],
+  )
+
+  const gradeInfo = getGradeDisplay(row.grade)
+  const wh = formatWarehouseDisplay(row)
+  const lastSale = formatLastSaleDisplay(row)
+  const clearance = formatClearanceDisplay(row)
+  const prescription = formatDeadStockActionPrescription(row)
+
+  const maxMonthSales = useMemo(
+    () => Math.max(1, ...(detail?.monthlyTrend.map((m) => m.salesKrw) ?? [1])),
+    [detail],
+  )
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-black/45"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${row.sku} 악성재고 상세`}
+      onClick={onClose}
+    >
+      <div
+        className="flex h-dvh w-full flex-col bg-background shadow-2xl lg:max-w-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Sticky Top Bar with [← 목록으로] (Fullscreen on mobile, clean drawer header on desktop) */}
+        <div className="flex items-center justify-between gap-2 border-b bg-background px-3 py-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold text-foreground hover:bg-muted"
+          >
+            <ArrowLeft className="size-4" />
+            <span>목록으로</span>
+          </button>
+
+          <span
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-bold ${gradeInfo.badgeClass}`}
+          >
+            <span className={`size-1.5 rounded-full ${gradeInfo.dotClass}`} />
+            {gradeInfo.shortLabel}
+          </span>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="상세 닫기"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <X className="size-5" />
+          </button>
+        </div>
+
+        {/* Scrollable Detail Content */}
+        <div className="flex-1 space-y-5 overflow-y-auto overscroll-contain p-4 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:p-5">
+          {/* Product Heading */}
+          <div>
+            <div className="font-mono text-xs font-semibold text-indigo-600">{row.sku}</div>
+            <h2 className="mt-0.5 text-lg font-bold leading-snug text-foreground">
+              {row.productName}
+            </h2>
+            {row.optionName && (
+              <p className="mt-0.5 text-xs text-muted-foreground">{row.optionName}</p>
+            )}
+          </div>
+
+          {/* Stock, Cost & Location Grid */}
+          <div className="grid grid-cols-2 gap-3 rounded-xl border bg-muted/20 p-3.5 text-xs">
+            <div>
+              <div className="flex items-center gap-1 text-muted-foreground">
+                <Warehouse className="size-3.5" />
+                창고 로케이션
+              </div>
+              <div className="mt-1 font-mono text-sm font-bold text-foreground">{wh.primary}</div>
+              <div className="text-[11px] text-muted-foreground">
+                {row.warehouseZones.join(', ') || '구역 미지정'}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-muted-foreground">현재 재고 / 가용 재고</div>
+              <div className="mt-1 text-sm font-bold tabular-nums text-foreground">
+                {wonFmt.format(row.currentStockQty)}개
+                <span className="ml-1 text-xs font-normal text-muted-foreground">
+                  (가용 {wonFmt.format(row.availableStockQty)}개)
+                </span>
+              </div>
+              <div className="text-[11px] font-semibold text-rose-700 tabular-nums">
+                묶인 원가 {formatWon(row.tiedUpCapitalKrw)}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-muted-foreground">확정 단가 (원가)</div>
+              <div className="mt-1 text-sm font-bold tabular-nums text-foreground">
+                {effectiveUnitCost !== null ? formatWon(effectiveUnitCost) : '원가 미등록'}
+              </div>
+              <div className="text-[11px] text-muted-foreground">
+                {formatUnitCostSourceLabel(effectiveCostSource)}
+                {detail?.latestImportBatchCode ? ` · 항차 ${detail.latestImportBatchCode}` : ''}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-muted-foreground">최근 판매 · 마지막 판매일</div>
+              <div className="mt-1 text-sm font-bold tabular-nums text-foreground">
+                30일 {wonFmt.format(row.sold30dQty)} · 90일 {wonFmt.format(row.sold90dQty)} · 1년{' '}
+                {wonFmt.format(row.sold365dQty)}
+              </div>
+              <div className="truncate text-[11px] text-muted-foreground">
+                {lastSale.headline}
+                {lastSale.subline ? ` (${lastSale.subline})` : ''}
+              </div>
+            </div>
+          </div>
+
+          {/* Action Prescription Callout */}
+          <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-bold text-rose-900">
+                <AlertTriangle className="size-4 text-rose-600" />
+                추천 소진 처방
+              </span>
+              <span className="font-semibold tabular-nums text-rose-800">{clearance.text}</span>
+            </div>
+            <div className="mt-2">
+              <span
+                className={`inline-flex rounded-md border px-2 py-0.5 text-xs font-bold ${getPrescriptionStyle(
+                  row.prescriptionCode,
+                )}`}
+              >
+                {prescription.badgeLabel}
+              </span>
+              <p className="mt-1.5 text-[11px] leading-relaxed text-rose-900/85">
+                {prescription.detailHint}
+              </p>
+            </div>
+          </div>
+
+          {/* Read-Only Clearance Bundle Break-Even Simulator */}
+          <section
+            aria-label="박리다매 묶음 손익 빠른 시뮬레이터"
+            className="rounded-xl border border-indigo-200 bg-indigo-50/30 p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="flex items-center gap-1.5 text-sm font-bold text-indigo-950">
+                <Calculator className="size-4 text-indigo-600" />
+                박리다매 묶음 손익 빠른 시뮬레이터
+              </h3>
+              <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
+                읽기 전용 계산
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-indigo-950/75">
+              확정 원가({effectiveUnitCost !== null ? formatWon(effectiveUnitCost) : '미등록'}) +
+              택배·박스비({formatWon(shippingAndBoxKrw)}) + 채널 수수료({Math.round(selectedPreset.feeRate * 100)}%) 기준
+              무료배송 손익분기(원금 회수가) 및 권장 특가가입니다.
+            </p>
+
+            {/* Channel Fee Rate Preset Toggle & Shipping Cost Toggle */}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1" role="group" aria-label="채널 수수료율 선택">
+                {CLEARANCE_CHANNEL_FEE_PRESETS.map((preset) => {
+                  const active = channelPreset === preset.key
+                  return (
+                    <button
+                      key={preset.key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setChannelPreset(preset.key)}
+                      className={`rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                        active
+                          ? 'border-indigo-600 bg-indigo-600 text-white'
+                          : 'border-indigo-200 bg-white text-indigo-900 hover:bg-indigo-50'
+                      }`}
+                    >
+                      {preset.label} {Math.round(preset.feeRate * 100)}%
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className="flex items-center gap-1 text-[11px]">
+                <span className="text-muted-foreground">택배+박스</span>
+                {([2000, 2500, 3000] as const).map((cost) => (
+                  <button
+                    key={cost}
+                    type="button"
+                    aria-pressed={shippingAndBoxKrw === cost}
+                    onClick={() => setShippingAndBoxKrw(cost)}
+                    className={`rounded border px-1.5 py-0.5 font-semibold tabular-nums ${
+                      shippingAndBoxKrw === cost
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {wonFmt.format(cost)}원
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {simulationTiers.length === 0 ? (
+              <div className="mt-3 flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                <PackageX className="size-4 shrink-0 text-amber-600" />
+                확정 단가(원가)가 미등록 상태여서 자동 손익 시뮬레이션을 계산할 수 없습니다.
+              </div>
+            ) : (
+              <div className="mt-3 grid gap-2.5 sm:grid-cols-3">
+                {simulationTiers.map((tier) => (
+                  <div
+                    key={tier.bundleQty}
+                    className={`rounded-lg border bg-white p-3 shadow-2xs ${
+                      tier.bundleQty === 2
+                        ? 'border-indigo-400 ring-1 ring-indigo-300'
+                        : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-bold text-slate-900">{tier.label}</span>
+                      {tier.perUnitSavingsRateVsSingle > 0 && (
+                        <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                          개당 -{Math.round(tier.perUnitSavingsRateVsSingle * 100)}%
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="mt-2 space-y-1.5 text-[11px] tabular-nums">
+                      <div className="flex items-center justify-between text-muted-foreground">
+                        <span>원가+배송/박스</span>
+                        <span className="font-medium text-foreground">
+                          {formatWon(tier.totalDirectCostKrw)}
+                        </span>
+                      </div>
+                      <div className="rounded-md bg-slate-50 px-2 py-1.5">
+                        <div className="text-[10px] text-slate-500">손익분기 (원금 회수가)</div>
+                        <div className="text-sm font-extrabold text-slate-900">
+                          {formatWon(tier.breakEvenPriceKrw)}
+                        </div>
+                        <div className="text-[10px] text-slate-600">
+                          개당 {formatWon(tier.breakEvenPerUnitKrw)}
+                        </div>
+                      </div>
+                      <div className="rounded-md bg-indigo-50/70 px-2 py-1.5">
+                        <div className="text-[10px] text-indigo-700">권장 특가가 (+10% 마진)</div>
+                        <div className="text-sm font-extrabold text-indigo-700">
+                          {formatWon(tier.recommendedPriceKrw)}
+                        </div>
+                        <div className="text-[10px] text-indigo-900/80">
+                          순익 +{formatWon(tier.recommendedNetProfitKrw)} ({formatPct(tier.recommendedMarginRate, 1)})
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between pt-0.5 text-[10px] text-muted-foreground">
+                        <span>전량 소진 주문수</span>
+                        <span className="font-semibold text-foreground">
+                          약 {wonFmt.format(tier.estimatedOrdersToClear)}건
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Past Channel Sales History */}
+          <div>
+            <h3 className="mb-2 flex items-center gap-1.5 text-sm font-bold text-foreground">
+              <PackageCheck className="size-4 text-indigo-600" />
+              과거 판매 채널 이력 (연간 기준)
+            </h3>
+            {loading ? (
+              <div className="flex items-center justify-center rounded-lg border py-6 text-xs text-muted-foreground">
+                <Loader2 className="mr-2 size-4 animate-spin" />
+                과거 판매 채널 및 월별 추이 불러오는 중...
+              </div>
+            ) : !detail || detail.channels.length === 0 ? (
+              <p className="rounded-lg border py-5 text-center text-xs text-muted-foreground">
+                최근 1년 내 세분 채널 출고 이력이 없습니다.
+              </p>
+            ) : (
+              <div className="overflow-hidden rounded-lg border">
+                <table className="w-full text-xs">
+                  <thead className="bg-muted/50 text-muted-foreground">
+                    <tr>
+                      <th className="px-3 py-2 text-left font-semibold">쇼핑몰</th>
+                      <th className="px-3 py-2 text-right font-semibold">비중</th>
+                      <th className="px-3 py-2 text-right font-semibold">수량</th>
+                      <th className="px-3 py-2 text-right font-semibold">매출액</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {detail.channels.map((ch) => (
+                      <tr key={ch.channelName}>
+                        <td className="px-3 py-2 font-medium">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span
+                              className="size-2.5 rounded-full"
+                              style={{ backgroundColor: ch.color }}
+                            />
+                            {ch.channelName}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-right font-semibold tabular-nums">
+                          {formatPct(ch.share, 1)}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums">
+                          {wonFmt.format(ch.quantity)}개
+                        </td>
+                        <td className="px-3 py-2 text-right font-semibold tabular-nums">
+                          {formatWon(ch.salesKrw)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* 12-Month Sales Trend */}
+          <div>
+            <h3 className="mb-2 flex items-center gap-1.5 text-sm font-bold text-foreground">
+              <TrendingUp className="size-4 text-emerald-600" />
+              월별 확정 판매 추이 (최근 12개월)
+            </h3>
+            {loading ? (
+              <div className="rounded-lg border py-5 text-center text-xs text-muted-foreground">
+                불러오는 중...
+              </div>
+            ) : !detail || detail.monthlyTrend.length === 0 ? (
+              <p className="rounded-lg border py-5 text-center text-xs text-muted-foreground">
+                최근 12개월 월별 매출보고 판매 이력이 없습니다.
+              </p>
+            ) : (
+              <div className="space-y-1.5 rounded-lg border p-3">
+                {detail.monthlyTrend.map((m) => {
+                  const widthPct = Math.max(
+                    m.salesKrw > 0 ? 4 : 0,
+                    Math.round((m.salesKrw / maxMonthSales) * 100),
+                  )
+                  return (
+                    <div
+                      key={m.reportMonth}
+                      className="grid grid-cols-[64px_1fr_84px] items-center gap-2 text-xs"
+                    >
+                      <span className="font-mono text-muted-foreground">{m.reportMonth}</span>
+                      <div className="h-4 overflow-hidden rounded bg-muted">
+                        <div
+                          className="flex h-full items-center rounded bg-indigo-500 px-1.5 text-[10px] font-semibold text-white"
+                          style={{ width: `${widthPct}%` }}
+                        >
+                          {widthPct >= 28 ? `${wonFmt.format(m.quantity)}개` : ''}
+                        </div>
+                      </div>
+                      <span className="text-right font-semibold tabular-nums">
+                        {formatCompactWon(m.salesKrw)}
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

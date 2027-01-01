@@ -301,6 +301,7 @@ it('maps /analytics product-intelligence web, export, and bot APIs cleanly', () 
   for (const apiPath of [
     '/api/analytics/product-intelligence',
     '/api/analytics/product-intelligence/export',
+    '/api/analytics/dead-stock/reserve-exclusions',
     '/api/bot/analytics/product-intelligence',
   ]) {
     expect(canAccessApi(analyticsAccess, apiPath, 'GET')).toBe(true)
@@ -308,6 +309,15 @@ it('maps /analytics product-intelligence web, export, and bot APIs cleanly', () 
     expect(canAccessApi(deadStockAccess, apiPath, 'GET')).toBe(true)
     expect(canAccessApi(ordersOnly, apiPath, 'GET')).toBe(false)
   }
+
+  expect(canAccessApi(deadStockAccess, '/api/analytics/dead-stock/reserve-exclusions', 'POST')).toBe(true)
+  expect(
+    canAccessApi(
+      { ...deadStockAccess, readOnlyMenus: ['/inventory/dead-stock'] },
+      '/api/analytics/dead-stock/reserve-exclusions',
+      'POST',
+    ),
+  ).toBe(false)
 })
 
 it('maps /analytics/settlements page and bot/web settlement calendar APIs cleanly', () => {

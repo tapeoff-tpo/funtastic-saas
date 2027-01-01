@@ -161,6 +161,14 @@ const MOCK_RESPONSE: ProductIntelligenceResponse = {
     deadStockDaysThreshold: 90,
     excludeRecentArrivals: true,
     protectedRecentArrivalCount: 13,
+    warehouseScope: 'general_only',
+    includeReserveExcluded: false,
+    reserveExcludedSkuCount: 3,
+    reserveExcludedQty: 6953,
+    reserveExcludedValueKrw: 19_639_096,
+    coupangZoneOnlySkuCount: 12,
+    coupangZoneStockQty: 2400,
+    coupangZoneValueKrw: 5_200_000,
     inStockSkuCount: 2637,
     totalInventoryValueKrw: 302_221_123,
     costMissingSkuCount: 28,
@@ -180,6 +188,40 @@ const MOCK_RESPONSE: ProductIntelligenceResponse = {
     totalRiskValueKrw: 10_675_500,
   },
   deadStock: SAMPLE_ROWS,
+  reserveExcludedDeadStock: [
+    {
+      sku: '103341-0001',
+      productName: '디터드 3단 칼갈이',
+      optionName: '블랙',
+      grade: 'overstock_180d',
+      gradeLabel: '🐢 과잉 저회전 (소진예상 180일+)',
+      warehouseZones: ['1창고'],
+      warehouseLocation: '(F2-S-2-3)',
+      currentStockQty: 3100,
+      availableStockQty: 3100,
+      unitCostKrw: 2043,
+      costSource: 'works_cost',
+      tiedUpCapitalKrw: 6_333_300,
+      sold30dQty: 17,
+      sold60dQty: 167,
+      sold90dQty: 170,
+      sold365dQty: 6607,
+      lastSoldDate: '2026-12-31',
+      lastSoldChannel: '쿠팡(윙)',
+      daysSinceLastSale: 1,
+      estimatedClearanceDays: 1641,
+      estimatedClearanceMonths: 54.7,
+      isRecentArrival30d: false,
+      firstImportDate: null,
+      prescriptionCode: 'b2b_bulk',
+      prescriptionLabel: '도매꾹/펀타스틱B2B 대량 묶음·쇼케이스 특가 추천',
+      isReserveExcluded: true,
+      reserveExclusionReason: '쿠팡 납품 비축용 (디터드 3단 칼갈이)',
+      reserveExclusionSource: 'default_coupang',
+      coupangStockQty: 1632,
+      generalStockQty: 3100,
+    },
+  ],
   marketingHighlights: {
     topExpansionTargets: [],
     topStockoutAlerts: [],
@@ -315,6 +357,103 @@ describe('DeadStockWorkspace dedicated /inventory/dead-stock UI', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '목록으로' }))
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: '101070-0005 악성재고 상세' })).not.toBeInTheDocument()
+    })
+  })
+
+  it('supports warehouse scope switching (1창고 순수 vs 전체), reserve-excluded viewer, and 1-click exclude/restore toggle', async () => {
+    let excludedAdded = false
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/analytics/dead-stock/reserve-exclusions')) {
+        excludedAdded = true
+        return {
+          ok: true,
+          json: async () => ({ ok: true, sku: '101070-0005', excluded: true }),
+        }
+      }
+      if (excludedAdded) {
+        return {
+          ok: true,
+          json: async () => ({
+            ...MOCK_RESPONSE,
+            deadStockSummary: {
+              ...MOCK_RESPONSE.deadStockSummary,
+              reserveExcludedSkuCount: 4,
+              totalRiskSkuCount: 2,
+              totalRiskValueKrw: 1_185_000,
+            },
+            deadStock: SAMPLE_ROWS.slice(1),
+            reserveExcludedDeadStock: [
+              ...(MOCK_RESPONSE.reserveExcludedDeadStock ?? []),
+              {
+                ...SAMPLE_ROWS[0],
+                isReserveExcluded: true,
+                reserveExclusionReason: '쿠팡·전용 비축재고',
+                reserveExclusionSource: 'manual',
+              },
+            ],
+          }),
+        }
+      }
+      if (url.includes('warehouseScope=all')) {
+        return {
+          ok: true,
+          json: async () => ({
+            ...MOCK_RESPONSE,
+            deadStockSummary: {
+              ...MOCK_RESPONSE.deadStockSummary,
+              warehouseScope: 'all',
+              totalRiskValueKrw: 15_875_500,
+            },
+          }),
+        }
+      }
+      return {
+        ok: true,
+        json: async () => MOCK_RESPONSE,
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<DeadStockWorkspace initialData={MOCK_RESPONSE} />)
+
+    // Default warehouse scope is 1창고 순수 재고 (쿠팡존 제외)
+    const scopeGroup = screen.getByRole('group', { name: '창고 재고 산정 기준' })
+    expect(within(scopeGroup).getByRole('button', { name: '1창고 순수 재고 (쿠팡존 제외)' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('link', { name: /엑셀\(\.xlsx\) 다운로드/ })).toHaveAttribute(
+      'href',
+      expect.stringContaining('warehouseScope=general_only'),
+    )
+
+    // Switch to 전체 창고 (쿠팡존 포함)
+    fireEvent.click(within(scopeGroup).getByRole('button', { name: '전체 창고 (쿠팡존 포함)' }))
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('warehouseScope=all'),
+        expect.any(Object),
+      )
+    })
+    expect(screen.getByText('15,875,500원')).toBeInTheDocument()
+
+    // Open 쿠팡·비축 제외 품목 보기 (3종) -> shows pre-seeded 디터드 3단 칼갈이
+    fireEvent.click(screen.getByRole('button', { name: /쿠팡·비축 제외 품목 보기/ }))
+    expect(screen.getAllByText('디터드 3단 칼갈이').length).toBeGreaterThanOrEqual(1)
+
+    // Return to active list and 1-click exclude 101070-0005 -> KPI total drops cleanly
+    fireEvent.click(screen.getByRole('button', { name: '악성재고 목록으로 돌아가기' }))
+    const excludeBtns = screen.getAllByRole('button', { name: '쿠팡/비축 제외' })
+    fireEvent.click(excludeBtns[0])
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/analytics/dead-stock/reserve-exclusions',
+        expect.objectContaining({ method: 'POST' }),
+      )
+    })
+    await waitFor(() => {
+      const kpiRegion = screen.getByRole('region', { name: '악성재고 회전율 분류 요약 KPI' })
+      expect(within(kpiRegion).getByText('1,185,000원')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /쿠팡·비축 제외 품목 보기 \(4종\)/ })).toBeInTheDocument()
     })
   })
 })

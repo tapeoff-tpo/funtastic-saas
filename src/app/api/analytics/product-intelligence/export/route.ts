@@ -13,6 +13,7 @@ import { getProductIntelligenceData } from '@/lib/analytics/product-intelligence
 import { buildDeadStockExcelBuffer } from '@/lib/analytics/product-intelligence-export'
 import {
   getCurrentKstDateString,
+  parseDeadStockWarehouseScope,
   sortDeadStockRows,
   type DeadStockSortKey,
 } from '@/lib/analytics/product-intelligence-formulas'
@@ -76,6 +77,9 @@ export async function GET(req: NextRequest) {
   const deadStockDays: 60 | 90 = Number(sp.get('deadStockDays')) === 60 ? 60 : 90
   const excludeRecentArrivals =
     sp.get('excludeRecentArrivals') !== '0' && sp.get('excludeRecentArrivals') !== 'false'
+  const warehouseScope = parseDeadStockWarehouseScope(sp.get('warehouseScope'), 'general_only')
+  const includeReserveExcluded =
+    sp.get('includeReserveExcluded') === '1' || sp.get('includeReserveExcluded') === 'true'
   const search = (sp.get('search') ?? '').trim().toLowerCase()
   const zone = (sp.get('zone') ?? '').trim()
   const sortKey = parseSortKey(sp.get('sort'))
@@ -87,6 +91,8 @@ export async function GET(req: NextRequest) {
       period: sp.get('period')?.trim() || 'latest_month',
       deadStockDays,
       excludeRecentArrivals,
+      warehouseScope,
+      includeReserveExcluded,
       deadStockFilter,
       bestLimit: 10,
       newLimit: 10,

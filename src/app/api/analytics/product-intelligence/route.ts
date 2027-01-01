@@ -10,6 +10,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getCurrentUser } from '@/lib/auth/current-user'
 import { assertMenuAccess } from '@/lib/auth/menu-access'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
+import { parseDeadStockWarehouseScope } from '@/lib/analytics/product-intelligence-formulas'
 import {
   getProductIntelligenceData,
   getSkuIntelligenceDetail,
@@ -110,6 +111,9 @@ export async function GET(req: NextRequest) {
       skuPrefixMode: sp.get('skuPrefixMode') === 'prefix_112' ? 'prefix_112' : 'window',
       deadStockDays: parseDeadStockDays(sp.get('deadStockDays')),
       excludeRecentArrivals: sp.get('excludeRecentArrivals') !== '0' && sp.get('excludeRecentArrivals') !== 'false',
+      warehouseScope: parseDeadStockWarehouseScope(sp.get('warehouseScope'), 'general_only'),
+      includeReserveExcluded:
+        sp.get('includeReserveExcluded') === '1' || sp.get('includeReserveExcluded') === 'true',
       deadStockFilter: parseDeadStockFilter(sp.get('deadStockFilter')),
       bestLimit: parseLimit(sp.get('bestLimit') ?? sp.get('limit'), 150, 500),
       newLimit: parseLimit(sp.get('newLimit') ?? sp.get('limit'), 200, 500),

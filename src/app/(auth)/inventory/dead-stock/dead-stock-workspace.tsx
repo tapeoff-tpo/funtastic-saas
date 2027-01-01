@@ -12,7 +12,9 @@ import {
   PackageCheck,
   PackageX,
   RefreshCw,
+  RotateCcw,
   Search,
+  ShieldCheck,
   TrendingUp,
   Warehouse,
   X,
@@ -31,6 +33,7 @@ import type {
   DeadStockGrade,
   DeadStockRow,
   DeadStockSummary,
+  DeadStockWarehouseScope,
   ProductIntelligenceResponse,
   SkuIntelligenceDetail,
 } from '@/lib/analytics/product-intelligence-types'
@@ -168,13 +171,22 @@ export function DeadStockWorkspace({
 }) {
   const [summary, setSummary] = useState<DeadStockSummary>(initialData.deadStockSummary)
   const [allRiskRows, setAllRiskRows] = useState<DeadStockRow[]>(initialData.deadStock)
+  const [reserveExcludedRows, setReserveExcludedRows] = useState<DeadStockRow[]>(
+    initialData.reserveExcludedDeadStock ?? [],
+  )
   const [generatedAt, setGeneratedAt] = useState<string>(initialData.generatedAt)
   const [loading, setLoading] = useState(false)
+  const [togglingSku, setTogglingSku] = useState<string | null>(null)
+  const [statusToast, setStatusToast] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
-  // Filter, sort & pagination state
+  // Filter, warehouse scope, view mode, sort & pagination state
   const [gradeFilter, setGradeFilter] = useState<ActiveDeadGradeFilter>(
     normalizeGradeFilter(initialFilter),
+  )
+  const [viewMode, setViewMode] = useState<'active' | 'reserve_excluded'>('active')
+  const [warehouseScope, setWarehouseScope] = useState<DeadStockWarehouseScope>(
+    initialData.deadStockSummary.warehouseScope ?? 'general_only',
   )
   const [excludeRecentArrivals, setExcludeRecentArrivals] = useState<boolean>(
     initialData.deadStockSummary.excludeRecentArrivals,
@@ -191,8 +203,12 @@ export function DeadStockWorkspace({
   const [drawerLoading, setDrawerLoading] = useState<boolean>(false)
 
   const fetchDeadStock = useCallback(
-    async (overrides?: { excludeRecentArrivals?: boolean }) => {
+    async (overrides?: {
+      excludeRecentArrivals?: boolean
+      warehouseScope?: DeadStockWarehouseScope
+    }) => {
       const nextExcludeRecent = overrides?.excludeRecentArrivals ?? excludeRecentArrivals
+      const nextScope = overrides?.warehouseScope ?? warehouseScope
       setLoading(true)
       setErrorMsg(null)
       try {
@@ -200,6 +216,8 @@ export function DeadStockWorkspace({
           section: 'dead_stock',
           deadStockFilter: 'all_risk',
           excludeRecentArrivals: nextExcludeRecent ? '1' : '0',
+          warehouseScope: nextScope,
+          includeReserveExcluded: '0',
           limit: '5000',
         })
         const res = await fetch(`/api/analytics/product-intelligence?${qs.toString()}`, {
@@ -209,9 +227,21 @@ export function DeadStockWorkspace({
         if (!res.ok || !json?.ok) {
           throw new Error(json?.error ?? '악성재고 데이터를 불러오지 못했습니다.')
         }
-        setSummary(json.deadStockSummary as DeadStockSummary)
-        setAllRiskRows(json.deadStock as DeadStockRow[])
+        const nextSummary = json.deadStockSummary as DeadStockSummary
+        const nextRows = json.deadStock as DeadStockRow[]
+        const nextExcluded = (json.reserveExcludedDeadStock ?? []) as DeadStockRow[]
+        setSummary(nextSummary)
+        setAllRiskRows(nextRows)
+        setReserveExcludedRows(nextExcluded)
         setGeneratedAt(json.generatedAt as string)
+        setSelectedRow((current) => {
+          if (!current) return null
+          return (
+            nextRows.find((r) => r.sku === current.sku) ??
+            nextExcluded.find((r) => r.sku === current.sku) ??
+            null
+          )
+        })
         setPage(1)
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : '알 수 없는 오류가 발생했습니다.')
@@ -219,7 +249,41 @@ export function DeadStockWorkspace({
         setLoading(false)
       }
     },
-    [excludeRecentArrivals],
+    [excludeRecentArrivals, warehouseScope],
+  )
+
+  const handleToggleReserveExclusion = useCallback(
+    async (row: DeadStockRow, nextExcluded: boolean) => {
+      setTogglingSku(row.sku)
+      setErrorMsg(null)
+      setStatusToast(null)
+      try {
+        const res = await fetch('/api/analytics/dead-stock/reserve-exclusions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sku: row.sku,
+            excluded: nextExcluded,
+            reason: nextExcluded ? '쿠팡·전용 비축재고' : undefined,
+          }),
+        })
+        const json = await res.json()
+        if (!res.ok || !json?.ok) {
+          throw new Error(json?.error ?? '쿠팡·비축 제외 상태를 변경하지 못했습니다.')
+        }
+        setStatusToast(
+          nextExcluded
+            ? `${row.productName} (${row.sku})을 쿠팡·전용 비축재고로 악성 목록에서 제외했습니다.`
+            : `${row.productName} (${row.sku})의 비축 제외를 해제해 악성재고 분석에 복원했습니다.`,
+        )
+        await fetchDeadStock()
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : '비축 제외 처리 중 오류가 발생했습니다.')
+      } finally {
+        setTogglingSku(null)
+      }
+    },
+    [fetchDeadStock],
   )
 
   const openDetailDrawer = useCallback(async (row: DeadStockRow) => {
@@ -256,6 +320,7 @@ export function DeadStockWorkspace({
   }, [selectedRow])
 
   const handleSelectGrade = (next: ActiveDeadGradeFilter) => {
+    setViewMode('active')
     setGradeFilter(next)
     setPage(1)
   }
@@ -266,10 +331,19 @@ export function DeadStockWorkspace({
     void fetchDeadStock({ excludeRecentArrivals: next })
   }
 
-  // Extract distinct warehouse zones present in data with counts
+  const handleWarehouseScopeChange = (nextScope: DeadStockWarehouseScope) => {
+    if (nextScope === warehouseScope) return
+    setWarehouseScope(nextScope)
+    setZoneFilter('all')
+    void fetchDeadStock({ warehouseScope: nextScope })
+  }
+
+  const activePoolRows = viewMode === 'reserve_excluded' ? reserveExcludedRows : allRiskRows
+
+  // Extract distinct warehouse zones present in current pool with counts
   const availableZones = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const row of allRiskRows) {
+    for (const row of activePoolRows) {
       for (const z of row.warehouseZones) {
         if (!z) continue
         counts.set(z, (counts.get(z) ?? 0) + 1)
@@ -278,13 +352,13 @@ export function DeadStockWorkspace({
     return Array.from(counts.entries())
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ko-KR'))
       .map(([zone, count]) => ({ zone, count }))
-  }, [allRiskRows])
+  }, [activePoolRows])
 
   // Client-side instant filtering & sorting over ALL risk SKUs (zero missing items)
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase()
-    const matched = allRiskRows.filter((row) => {
-      if (gradeFilter !== 'all_risk' && row.grade !== gradeFilter) return false
+    const matched = activePoolRows.filter((row) => {
+      if (viewMode === 'active' && gradeFilter !== 'all_risk' && row.grade !== gradeFilter) return false
       if (zoneFilter !== 'all' && !row.warehouseZones.includes(zoneFilter)) return false
       if (!q) return true
       return (
@@ -292,11 +366,12 @@ export function DeadStockWorkspace({
         row.productName.toLowerCase().includes(q) ||
         (row.optionName ?? '').toLowerCase().includes(q) ||
         row.warehouseLocation.toLowerCase().includes(q) ||
-        row.warehouseZones.some((z) => z.toLowerCase().includes(q))
+        row.warehouseZones.some((z) => z.toLowerCase().includes(q)) ||
+        (row.reserveExclusionReason ?? '').toLowerCase().includes(q)
       )
     })
     return sortDeadStockRows(matched, sortKey)
-  }, [allRiskRows, gradeFilter, zoneFilter, search, sortKey])
+  }, [activePoolRows, viewMode, gradeFilter, zoneFilter, search, sortKey])
 
   const filteredTotals = useMemo(() => {
     let totalQty = 0
@@ -327,18 +402,24 @@ export function DeadStockWorkspace({
     const qs = new URLSearchParams({
       deadStockFilter: gradeFilter,
       excludeRecentArrivals: excludeRecentArrivals ? '1' : '0',
+      warehouseScope,
+      includeReserveExcluded: '0',
       sort: sortKey,
     })
     if (zoneFilter !== 'all') qs.set('zone', zoneFilter)
     if (search.trim()) qs.set('search', search.trim())
     return `/api/analytics/product-intelligence/export?${qs.toString()}`
-  }, [gradeFilter, excludeRecentArrivals, sortKey, zoneFilter, search])
+  }, [gradeFilter, excludeRecentArrivals, warehouseScope, sortKey, zoneFilter, search])
 
   const riskShareOfInventory =
     summary.totalInventoryValueKrw > 0
       ? summary.totalRiskValueKrw / summary.totalInventoryValueKrw
       : 0
 
+  const reserveExcludedCount = summary.reserveExcludedSkuCount ?? reserveExcludedRows.length
+  const reserveExcludedValueKrw = summary.reserveExcludedValueKrw ?? 0
+  const coupangZoneStockQty = summary.coupangZoneStockQty ?? 0
+  const coupangZoneValueKrw = summary.coupangZoneValueKrw ?? 0
   const generatedDateLabel = generatedAt.slice(0, 10)
 
   const kpiCards: Array<{
@@ -414,7 +495,9 @@ export function DeadStockWorkspace({
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-xl font-bold tracking-tight text-foreground">악성재고</h1>
               <span className="inline-flex items-center rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-semibold text-rose-700 ring-1 ring-inset ring-rose-200">
-                3개월 · 2개월 무회전 &amp; 저회전 과잉
+                {warehouseScope === 'general_only'
+                  ? '1창고 순수 재고 기준 (쿠팡존 제외)'
+                  : '전체 창고 기준 (쿠팡존 포함)'}
               </span>
               {loading && (
                 <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
@@ -426,7 +509,8 @@ export function DeadStockWorkspace({
             <p className="mt-1 text-xs text-muted-foreground">
               전체 유재고 {wonFmt.format(summary.inStockSkuCount)}종 (총 재고자산{' '}
               <span className="font-semibold text-foreground">{formatWon(summary.totalInventoryValueKrw)}</span>) 중
-              무회전·저회전 위험 재고를 즉시 선별해 묶음 박리다매·특가 소진 액션을 실행합니다.
+              쿠팡·전용 비축재고({wonFmt.format(reserveExcludedCount)}종 · {formatCompactWon(reserveExcludedValueKrw)})를 제외하고
+              실제 무회전·저회전 위험 재고만 정확히 선별합니다.
               {summary.costMissingSkuCount > 0 && (
                 <span className="ml-1 text-amber-700">
                   (원가 미등록 {wonFmt.format(summary.costMissingSkuCount)}종 별도)
@@ -450,6 +534,23 @@ export function DeadStockWorkspace({
         </div>
       </section>
 
+      {statusToast && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs font-medium text-sky-900"
+        >
+          <span>{statusToast}</span>
+          <button
+            type="button"
+            onClick={() => setStatusToast(null)}
+            aria-label="안내 닫기"
+            className="rounded p-1 text-sky-700 hover:bg-sky-100"
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+      )}
+
       {errorMsg && (
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
           {errorMsg}
@@ -459,7 +560,7 @@ export function DeadStockWorkspace({
       {/* 4 Clickable Turnover / Dead-Stock KPI Cards */}
       <section aria-label="악성재고 회전율 분류 요약 KPI" className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
         {kpiCards.map((card) => {
-          const active = gradeFilter === card.key
+          const active = viewMode === 'active' && gradeFilter === card.key
           return (
             <button
               key={card.key}
@@ -498,7 +599,7 @@ export function DeadStockWorkspace({
 
       {/* Main Workspace Card: Compact Control Bar + High-Density Table / Mobile Cards + Pagination */}
       <section className="rounded-xl border bg-card shadow-xs">
-        {/* Compact Single-Row Control Bar (flex-wrap responsive) */}
+        {/* Compact Control Bar (flex-wrap responsive) */}
         <div className="space-y-2.5 border-b p-3 sm:p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             {/* Quick Filter Tabs synced 1:1 with KPI Cards */}
@@ -508,7 +609,7 @@ export function DeadStockWorkspace({
               aria-label="악성재고 등급 빠른 필터"
             >
               {quickTabs.map((tab) => {
-                const active = gradeFilter === tab.key
+                const active = viewMode === 'active' && gradeFilter === tab.key
                 return (
                   <button
                     key={tab.key}
@@ -541,18 +642,72 @@ export function DeadStockWorkspace({
               })}
             </div>
 
-            {/* Excel Download Button */}
-            <a
-              href={exportHref}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700"
-            >
-              <Download className="size-3.5" />
-              엑셀(.xlsx) 다운로드
-            </a>
+            {/* Right Actions: Reserve-Excluded View Toggle + Excel Download */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                aria-pressed={viewMode === 'reserve_excluded'}
+                onClick={() => {
+                  setViewMode((m) => (m === 'reserve_excluded' ? 'active' : 'reserve_excluded'))
+                  setZoneFilter('all')
+                  setPage(1)
+                }}
+                className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-semibold transition-colors ${
+                  viewMode === 'reserve_excluded'
+                    ? 'border-sky-600 bg-sky-600 text-white shadow-xs'
+                    : 'border-sky-200 bg-sky-50/70 text-sky-900 hover:bg-sky-100'
+                }`}
+              >
+                <ShieldCheck className="size-3.5" />
+                <span>쿠팡·비축 제외 품목 보기 ({wonFmt.format(reserveExcludedCount)}종)</span>
+              </button>
+
+              <a
+                href={exportHref}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700"
+              >
+                <Download className="size-3.5" />
+                엑셀(.xlsx) 다운로드
+              </a>
+            </div>
           </div>
 
-          {/* Secondary Filters: 30d Recent Protection Switch + Warehouse Zone + Search + Sort */}
+          {/* Warehouse Scope Selector + 30d Recent Switch + Zone + Search + Sort */}
           <div className="flex flex-wrap items-center gap-2">
+            {/* Warehouse Scope Segmented Filter */}
+            <div
+              className="inline-flex flex-wrap items-center rounded-lg border bg-muted/40 p-0.5 text-xs font-semibold"
+              role="group"
+              aria-label="창고 재고 산정 기준"
+            >
+              <button
+                type="button"
+                aria-pressed={warehouseScope === 'general_only'}
+                disabled={loading}
+                onClick={() => handleWarehouseScopeChange('general_only')}
+                className={`rounded-md px-2.5 py-1.5 transition-colors ${
+                  warehouseScope === 'general_only'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                1창고 순수 재고 (쿠팡존 제외)
+              </button>
+              <button
+                type="button"
+                aria-pressed={warehouseScope === 'all'}
+                disabled={loading}
+                onClick={() => handleWarehouseScopeChange('all')}
+                className={`rounded-md px-2.5 py-1.5 transition-colors ${
+                  warehouseScope === 'all'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                전체 창고 (쿠팡존 포함)
+              </button>
+            </div>
+
             {/* 30d Recent Arrival Protection Switch */}
             <button
               type="button"
@@ -595,7 +750,7 @@ export function DeadStockWorkspace({
                 }}
                 className="h-9 rounded-md border bg-background px-2.5 text-base font-medium sm:text-xs"
               >
-                <option value="all">창고 구역 전체 ({wonFmt.format(allRiskRows.length)})</option>
+                <option value="all">창고 구역 전체 ({wonFmt.format(activePoolRows.length)})</option>
                 {availableZones.map((z) => (
                   <option key={z.zone} value={z.zone}>
                     {z.zone} ({wonFmt.format(z.count)}종)
@@ -637,12 +792,42 @@ export function DeadStockWorkspace({
             </select>
           </div>
 
+          {/* Reserve-Excluded Mode Banner */}
+          {viewMode === 'reserve_excluded' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 text-xs text-sky-950">
+              <div className="flex items-center gap-1.5 font-medium">
+                <ShieldCheck className="size-4 shrink-0 text-sky-600" />
+                <span>
+                  쿠팡 납품·전용 비축재고로 지정되어 <strong>악성·과잉재고 집계에서 제외된 품목</strong>입니다.
+                  언제든 <strong className="text-sky-800">악성 복원</strong> 버튼으로 다시 포함할 수 있습니다.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewMode('active')}
+                className="rounded-md border border-sky-300 bg-white px-2.5 py-1 text-xs font-semibold text-sky-900 hover:bg-sky-50"
+              >
+                악성재고 목록으로 돌아가기
+              </button>
+            </div>
+          )}
+
           {/* Filtered Summary Line */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-            <div className="tabular-nums">
-              조회 결과 <strong className="text-foreground">{wonFmt.format(filteredTotals.count)}종</strong> · 총 재고{' '}
-              <strong className="text-foreground">{wonFmt.format(filteredTotals.totalQty)}개</strong> · 묶인 원가 합계{' '}
-              <strong className="text-rose-700">{formatWon(filteredTotals.totalCapital)}</strong>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
+              <span>
+                {viewMode === 'reserve_excluded' ? '비축 제외 품목' : '조회 결과'}{' '}
+                <strong className="text-foreground">{wonFmt.format(filteredTotals.count)}종</strong> · 총 재고{' '}
+                <strong className="text-foreground">{wonFmt.format(filteredTotals.totalQty)}개</strong> · 묶인 원가 합계{' '}
+                <strong className={viewMode === 'reserve_excluded' ? 'text-sky-700' : 'text-rose-700'}>
+                  {formatWon(filteredTotals.totalCapital)}
+                </strong>
+              </span>
+              {warehouseScope === 'general_only' && coupangZoneStockQty > 0 && (
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                  쿠팡존 재고 {wonFmt.format(coupangZoneStockQty)}개 ({formatCompactWon(coupangZoneValueKrw)}) 별도 분리됨
+                </span>
+              )}
             </div>
             <div className="text-[11px]">
               행을 클릭하면 상세 이력과 <strong className="text-foreground">박리다매 묶음 손익 시뮬레이터</strong>를 볼 수 있습니다.
@@ -652,11 +837,11 @@ export function DeadStockWorkspace({
 
         {/* Desktop High-Density Table (hidden < md) */}
         <div className="hidden overflow-x-auto md:block">
-          <table className="w-full min-w-[1320px] border-collapse text-sm">
+          <table className="w-full min-w-[1420px] border-collapse text-sm">
             <thead className="border-b bg-slate-50 text-xs text-slate-600">
               <tr>
                 <th className="sticky left-0 z-20 w-[124px] border-r border-slate-200/80 bg-slate-50 px-3 py-2.5 text-left font-semibold">
-                  회전 상태
+                  {viewMode === 'reserve_excluded' ? '제외 구분' : '회전 상태'}
                 </th>
                 <th className="min-w-[230px] px-3 py-2.5 text-left font-semibold">
                   SKU / 상품명 · 옵션명
@@ -664,34 +849,39 @@ export function DeadStockWorkspace({
                 <th className="min-w-[135px] px-3 py-2.5 text-left font-semibold">
                   창고 위치
                 </th>
-                <th className="w-[96px] px-3 py-2.5 text-right font-semibold">
+                <th className="w-[104px] px-3 py-2.5 text-right font-semibold">
                   현재 재고
                 </th>
                 <th className="w-[110px] px-3 py-2.5 text-right font-semibold">
                   확정 단가
                 </th>
-                <th className="min-w-[168px] px-3 py-2.5 text-right font-semibold">
+                <th className="min-w-[162px] px-3 py-2.5 text-right font-semibold">
                   묶인 재고원가 총액
                 </th>
                 <th className="min-w-[126px] px-3 py-2.5 text-right font-semibold">
                   최근 판매 (30/90일/1년)
                 </th>
-                <th className="min-w-[160px] px-3 py-2.5 text-left font-semibold">
+                <th className="min-w-[155px] px-3 py-2.5 text-left font-semibold">
                   마지막 판매일 · 쇼핑몰
                 </th>
-                <th className="min-w-[135px] px-3 py-2.5 text-right font-semibold">
+                <th className="min-w-[130px] px-3 py-2.5 text-right font-semibold">
                   예상 소진기간
                 </th>
-                <th className="min-w-[215px] px-3 py-2.5 text-left font-semibold">
-                  소진 처방 제안
+                <th className="min-w-[195px] px-3 py-2.5 text-left font-semibold">
+                  {viewMode === 'reserve_excluded' ? '비축 제외 사유' : '소진 처방 제안'}
+                </th>
+                <th className="w-[118px] px-3 py-2.5 text-center font-semibold">
+                  비축 관리
                 </th>
               </tr>
             </thead>
             <tbody className="divide-y">
               {pagedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-sm text-muted-foreground">
-                    조건에 해당하는 악성·저회전 재고 품목이 없습니다.
+                  <td colSpan={11} className="py-12 text-center text-sm text-muted-foreground">
+                    {viewMode === 'reserve_excluded'
+                      ? '쿠팡·전용 비축으로 제외된 품목이 없습니다.'
+                      : '조건에 해당하는 악성·저회전 재고 품목이 없습니다.'}
                   </td>
                 </tr>
               ) : (
@@ -701,6 +891,8 @@ export function DeadStockWorkspace({
                   const lastSale = formatLastSaleDisplay(row)
                   const clearance = formatClearanceDisplay(row)
                   const prescription = formatDeadStockActionPrescription(row)
+                  const isExcluded = Boolean(row.isReserveExcluded)
+                  const isToggling = togglingSku === row.sku
                   const barPct = Math.min(
                     100,
                     Math.round((row.tiedUpCapitalKrw / filteredTotals.maxCapital) * 100),
@@ -713,12 +905,19 @@ export function DeadStockWorkspace({
                       className="group cursor-pointer transition-colors hover:bg-rose-50/40"
                     >
                       <td className="sticky left-0 z-10 border-r border-slate-100 bg-card px-3 py-2.5 align-top group-hover:bg-rose-50">
-                        <span
-                          className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-bold ${gradeInfo.badgeClass}`}
-                        >
-                          <span className={`size-1.5 rounded-full ${gradeInfo.dotClass}`} />
-                          {gradeInfo.shortLabel}
-                        </span>
+                        {isExcluded ? (
+                          <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-sky-200 bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-900">
+                            <ShieldCheck className="size-3" />
+                            쿠팡·비축
+                          </span>
+                        ) : (
+                          <span
+                            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-bold ${gradeInfo.badgeClass}`}
+                          >
+                            <span className={`size-1.5 rounded-full ${gradeInfo.dotClass}`} />
+                            {gradeInfo.shortLabel}
+                          </span>
+                        )}
                       </td>
 
                       <td className="max-w-[270px] px-3 py-2.5 align-top">
@@ -739,6 +938,11 @@ export function DeadStockWorkspace({
                         <div className="font-mono font-semibold text-foreground">{wh.primary}</div>
                         {wh.secondary && (
                           <div className="text-[11px] text-muted-foreground">{wh.secondary}</div>
+                        )}
+                        {warehouseScope === 'general_only' && (row.coupangStockQty ?? 0) > 0 && (
+                          <div className="mt-0.5 text-[10px] font-medium text-sky-700">
+                            쿠팡존 별도 {wonFmt.format(row.coupangStockQty ?? 0)}개
+                          </div>
                         )}
                       </td>
 
@@ -769,12 +973,12 @@ export function DeadStockWorkspace({
                       </td>
 
                       <td className="px-3 py-2.5 text-right align-top">
-                        <div className="font-extrabold tabular-nums text-rose-700">
+                        <div className={`font-extrabold tabular-nums ${isExcluded ? 'text-sky-700' : 'text-rose-700'}`}>
                           {formatWon(row.tiedUpCapitalKrw)}
                         </div>
-                        <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-rose-100">
+                        <div className={`mt-1 h-1.5 w-full overflow-hidden rounded-full ${isExcluded ? 'bg-sky-100' : 'bg-rose-100'}`}>
                           <div
-                            className="h-full rounded-full bg-rose-500"
+                            className={`h-full rounded-full ${isExcluded ? 'bg-sky-500' : 'bg-rose-500'}`}
                             style={{ width: `${Math.max(row.tiedUpCapitalKrw > 0 ? 4 : 0, barPct)}%` }}
                           />
                         </div>
@@ -815,14 +1019,45 @@ export function DeadStockWorkspace({
                       </td>
 
                       <td className="px-3 py-2.5 align-top">
-                        <span
-                          title={prescription.detailHint}
-                          className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-semibold ${getPrescriptionStyle(
-                            row.prescriptionCode,
-                          )}`}
+                        {isExcluded ? (
+                          <span className="inline-flex rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-900">
+                            {row.reserveExclusionReason ?? '쿠팡·전용 비축재고'}
+                          </span>
+                        ) : (
+                          <span
+                            title={prescription.detailHint}
+                            className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-semibold ${getPrescriptionStyle(
+                              row.prescriptionCode,
+                            )}`}
+                          >
+                            {prescription.badgeLabel}
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-2.5 text-center align-top">
+                        <button
+                          type="button"
+                          disabled={isToggling || loading}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            void handleToggleReserveExclusion(row, !isExcluded)
+                          }}
+                          className={`inline-flex min-h-8 items-center justify-center gap-1 whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                            isExcluded
+                              ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                              : 'border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100'
+                          }`}
                         >
-                          {prescription.badgeLabel}
-                        </span>
+                          {isToggling ? (
+                            <Loader2 className="size-3 animate-spin" />
+                          ) : isExcluded ? (
+                            <RotateCcw className="size-3" />
+                          ) : (
+                            <ShieldCheck className="size-3" />
+                          )}
+                          <span>{isExcluded ? '악성 복원' : '쿠팡/비축 제외'}</span>
+                        </button>
                       </td>
                     </tr>
                   )
@@ -836,7 +1071,9 @@ export function DeadStockWorkspace({
         <div className="divide-y md:hidden">
           {pagedRows.length === 0 ? (
             <div className="py-12 text-center text-sm text-muted-foreground">
-              조건에 해당하는 악성·저회전 재고 품목이 없습니다.
+              {viewMode === 'reserve_excluded'
+                ? '쿠팡·전용 비축으로 제외된 품목이 없습니다.'
+                : '조건에 해당하는 악성·저회전 재고 품목이 없습니다.'}
             </div>
           ) : (
             pagedRows.map((row) => {
@@ -845,80 +1082,117 @@ export function DeadStockWorkspace({
               const lastSale = formatLastSaleDisplay(row)
               const clearance = formatClearanceDisplay(row)
               const prescription = formatDeadStockActionPrescription(row)
+              const isExcluded = Boolean(row.isReserveExcluded)
+              const isToggling = togglingSku === row.sku
 
               return (
-                <button
-                  key={row.sku}
-                  type="button"
-                  onClick={() => openDetailDrawer(row)}
-                  className="flex w-full min-w-0 flex-col gap-2 p-3.5 text-left transition-colors active:bg-rose-50/50"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <div key={row.sku} className="p-3.5">
+                  <button
+                    type="button"
+                    onClick={() => openDetailDrawer(row)}
+                    className="flex w-full min-w-0 flex-col gap-2 text-left transition-colors active:bg-rose-50/50"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        {isExcluded ? (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-900">
+                            <ShieldCheck className="size-3" />
+                            쿠팡·비축 제외
+                          </span>
+                        ) : (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-bold ${gradeInfo.badgeClass}`}
+                          >
+                            <span className={`size-1.5 rounded-full ${gradeInfo.dotClass}`} />
+                            {gradeInfo.shortLabel}
+                          </span>
+                        )}
+                        <span className="font-mono text-xs font-medium text-muted-foreground">
+                          {row.sku}
+                        </span>
+                      </div>
+                      <span className={`shrink-0 text-sm font-extrabold tabular-nums ${isExcluded ? 'text-sky-700' : 'text-rose-700'}`}>
+                        {formatWon(row.tiedUpCapitalKrw)}
+                      </span>
+                    </div>
+
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-bold text-foreground">
+                        {row.productName}
+                      </div>
+                      {row.optionName && (
+                        <div className="truncate text-xs text-muted-foreground">{row.optionName}</div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 rounded-lg bg-slate-50 px-2.5 py-2 text-[11px] tabular-nums">
+                      <div>
+                        <div className="text-muted-foreground">현재 재고</div>
+                        <div className="font-bold text-foreground">{wonFmt.format(row.currentStockQty)}개</div>
+                      </div>
+                      <div>
+                        <div className="text-muted-foreground">확정 단가</div>
+                        <div className="font-semibold text-foreground">
+                          {row.unitCostKrw !== null ? formatWon(row.unitCostKrw) : '미등록'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-muted-foreground">30 / 90 / 1년</div>
+                        <div className="font-semibold text-foreground">
+                          {wonFmt.format(row.sold30dQty)} / {wonFmt.format(row.sold90dQty)} / {wonFmt.format(row.sold365dQty)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                      <span className="font-mono font-medium text-slate-600">{wh.primary}</span>
+                      <span className={clearance.isNoSale ? 'font-semibold text-rose-700' : 'font-medium text-amber-800'}>
+                        {clearance.text}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                      <span className="truncate text-muted-foreground">
+                        {lastSale.headline}
+                        {lastSale.subline ? ` (${lastSale.subline})` : ''}
+                      </span>
                       <span
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-bold ${gradeInfo.badgeClass}`}
+                        className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                          isExcluded
+                            ? 'border-sky-200 bg-sky-50 text-sky-900'
+                            : getPrescriptionStyle(row.prescriptionCode)
+                        }`}
                       >
-                        <span className={`size-1.5 rounded-full ${gradeInfo.dotClass}`} />
-                        {gradeInfo.shortLabel}
-                      </span>
-                      <span className="font-mono text-xs font-medium text-muted-foreground">
-                        {row.sku}
+                        {isExcluded
+                          ? row.reserveExclusionReason ?? '쿠팡·전용 비축재고'
+                          : prescription.badgeLabel}
                       </span>
                     </div>
-                    <span className="shrink-0 text-sm font-extrabold tabular-nums text-rose-700">
-                      {formatWon(row.tiedUpCapitalKrw)}
-                    </span>
-                  </div>
+                  </button>
 
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-bold text-foreground">
-                      {row.productName}
-                    </div>
-                    {row.optionName && (
-                      <div className="truncate text-xs text-muted-foreground">{row.optionName}</div>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-2 rounded-lg bg-slate-50 px-2.5 py-2 text-[11px] tabular-nums">
-                    <div>
-                      <div className="text-muted-foreground">현재 재고</div>
-                      <div className="font-bold text-foreground">{wonFmt.format(row.currentStockQty)}개</div>
-                    </div>
-                    <div>
-                      <div className="text-muted-foreground">확정 단가</div>
-                      <div className="font-semibold text-foreground">
-                        {row.unitCostKrw !== null ? formatWon(row.unitCostKrw) : '미등록'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-muted-foreground">30 / 90 / 1년</div>
-                      <div className="font-semibold text-foreground">
-                        {wonFmt.format(row.sold30dQty)} / {wonFmt.format(row.sold90dQty)} / {wonFmt.format(row.sold365dQty)}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
-                    <span className="font-mono font-medium text-slate-600">{wh.primary}</span>
-                    <span className={clearance.isNoSale ? 'font-semibold text-rose-700' : 'font-medium text-amber-800'}>
-                      {clearance.text}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
-                    <span className="truncate text-muted-foreground">
-                      {lastSale.headline}
-                      {lastSale.subline ? ` (${lastSale.subline})` : ''}
-                    </span>
-                    <span
-                      className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-semibold ${getPrescriptionStyle(
-                        row.prescriptionCode,
-                      )}`}
+                  {/* Touch-friendly (>= 44px) 1-Click Coupang/Reserve Exclusion Button */}
+                  <div className="mt-2.5 flex justify-end">
+                    <button
+                      type="button"
+                      disabled={isToggling || loading}
+                      onClick={() => void handleToggleReserveExclusion(row, !isExcluded)}
+                      className={`inline-flex min-h-11 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                        isExcluded
+                          ? 'border-slate-300 bg-white text-slate-800 active:bg-slate-100'
+                          : 'border-sky-200 bg-sky-50 text-sky-900 active:bg-sky-100'
+                      }`}
                     >
-                      {prescription.badgeLabel}
-                    </span>
+                      {isToggling ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : isExcluded ? (
+                        <RotateCcw className="size-3.5" />
+                      ) : (
+                        <ShieldCheck className="size-3.5" />
+                      )}
+                      <span>{isExcluded ? '제외 해제 (악성 복원)' : '쿠팡/비축 제외'}</span>
+                    </button>
                   </div>
-                </button>
+                </div>
               )
             })
           )}
@@ -981,6 +1255,8 @@ export function DeadStockWorkspace({
           row={selectedRow}
           detail={drawerDetail}
           loading={drawerLoading}
+          togglingReserve={togglingSku === selectedRow.sku}
+          onToggleReserve={(nextExcluded) => void handleToggleReserveExclusion(selectedRow, nextExcluded)}
           onClose={() => setSelectedRow(null)}
         />
       )}
@@ -992,11 +1268,15 @@ function DeadStockDetailSheet({
   row,
   detail,
   loading,
+  togglingReserve,
+  onToggleReserve,
   onClose,
 }: {
   row: DeadStockRow
   detail: SkuIntelligenceDetail | null
   loading: boolean
+  togglingReserve: boolean
+  onToggleReserve: (nextExcluded: boolean) => void
   onClose: () => void
 }) {
   const [channelPreset, setChannelPreset] = useState<ClearanceChannelPresetKey>('always')
@@ -1024,6 +1304,7 @@ function DeadStockDetailSheet({
   const lastSale = formatLastSaleDisplay(row)
   const clearance = formatClearanceDisplay(row)
   const prescription = formatDeadStockActionPrescription(row)
+  const isExcluded = Boolean(row.isReserveExcluded)
 
   const maxMonthSales = useMemo(
     () => Math.max(1, ...(detail?.monthlyTrend.map((m) => m.salesKrw) ?? [1])),
@@ -1042,7 +1323,7 @@ function DeadStockDetailSheet({
         className="flex h-dvh w-full flex-col bg-background shadow-2xl lg:max-w-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Sticky Top Bar with [← 목록으로] (Fullscreen on mobile, clean drawer header on desktop) */}
+        {/* Sticky Top Bar with [← 목록으로] */}
         <div className="flex items-center justify-between gap-2 border-b bg-background px-3 py-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-5">
           <button
             type="button"
@@ -1053,12 +1334,19 @@ function DeadStockDetailSheet({
             <span>목록으로</span>
           </button>
 
-          <span
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-bold ${gradeInfo.badgeClass}`}
-          >
-            <span className={`size-1.5 rounded-full ${gradeInfo.dotClass}`} />
-            {gradeInfo.shortLabel}
-          </span>
+          {isExcluded ? (
+            <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-900">
+              <ShieldCheck className="size-3" />
+              쿠팡·비축 제외됨
+            </span>
+          ) : (
+            <span
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-bold ${gradeInfo.badgeClass}`}
+            >
+              <span className={`size-1.5 rounded-full ${gradeInfo.dotClass}`} />
+              {gradeInfo.shortLabel}
+            </span>
+          )}
 
           <button
             type="button"
@@ -1072,15 +1360,37 @@ function DeadStockDetailSheet({
 
         {/* Scrollable Detail Content */}
         <div className="flex-1 space-y-5 overflow-y-auto overscroll-contain p-4 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:p-5">
-          {/* Product Heading */}
-          <div>
-            <div className="font-mono text-xs font-semibold text-indigo-600">{row.sku}</div>
-            <h2 className="mt-0.5 text-lg font-bold leading-snug text-foreground">
-              {row.productName}
-            </h2>
-            {row.optionName && (
-              <p className="mt-0.5 text-xs text-muted-foreground">{row.optionName}</p>
-            )}
+          {/* Product Heading + 1-Click Reserve Toggle */}
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="min-w-0">
+              <div className="font-mono text-xs font-semibold text-indigo-600">{row.sku}</div>
+              <h2 className="mt-0.5 text-lg font-bold leading-snug text-foreground">
+                {row.productName}
+              </h2>
+              {row.optionName && (
+                <p className="mt-0.5 text-xs text-muted-foreground">{row.optionName}</p>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={togglingReserve}
+              onClick={() => onToggleReserve(!isExcluded)}
+              className={`inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-3.5 text-xs font-bold transition-colors disabled:opacity-50 ${
+                isExcluded
+                  ? 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                  : 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
+              }`}
+            >
+              {togglingReserve ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : isExcluded ? (
+                <RotateCcw className="size-4" />
+              ) : (
+                <ShieldCheck className="size-4" />
+              )}
+              <span>{isExcluded ? '비축 제외 해제 (악성 복원)' : '쿠팡/비축 제외 (악성 아님)'}</span>
+            </button>
           </div>
 
           {/* Stock, Cost & Location Grid */}
@@ -1093,6 +1403,9 @@ function DeadStockDetailSheet({
               <div className="mt-1 font-mono text-sm font-bold text-foreground">{wh.primary}</div>
               <div className="text-[11px] text-muted-foreground">
                 {row.warehouseZones.join(', ') || '구역 미지정'}
+                {(row.coupangStockQty ?? 0) > 0
+                  ? ` · 쿠팡존 별도 ${wonFmt.format(row.coupangStockQty ?? 0)}개`
+                  : ''}
               </div>
             </div>
 

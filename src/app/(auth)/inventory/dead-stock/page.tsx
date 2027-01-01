@@ -43,6 +43,8 @@ export default async function DeadStockPage({
     period: 'latest_month',
     deadStockFilter: 'all_risk',
     excludeRecentArrivals: true,
+    warehouseScope: 'general_only',
+    includeReserveExcluded: false,
     deadStockLimit: 5000,
   })
 

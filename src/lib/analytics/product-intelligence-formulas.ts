@@ -7,6 +7,8 @@
 import { roundNum, safeDiv } from './sales-report-formulas'
 import type {
   DeadStockGrade,
+  DeadStockReserveExclusionSource,
+  DeadStockWarehouseScope,
   NewProductReactionStatus,
   SkuChannelBreakdownItem,
   UnitCostSource,
@@ -578,6 +580,79 @@ export function getCurrentKstDateString(now: Date = new Date()): string {
     month: '2-digit',
     day: '2-digit',
   }).format(now)
+}
+
+/**
+ * Pre-seeded Coupang Rocket / bulk-delivery reserve stock SKUs that are NOT dead/overstock.
+ * Persisted overrides in `products.metadata->'deadStockReserve'` take precedence so users
+ * can restore any default SKU or add any additional SKU from PC, Mobile PWA, or Bot API.
+ */
+export const DEFAULT_DEAD_STOCK_RESERVE_EXCLUSIONS: Readonly<
+  Record<string, { reason: string }>
+> = {
+  '103341-0001': { reason: '쿠팡 납품 비축용 (디터드 3단 칼갈이)' },
+  '102436-0001': { reason: '쿠팡 납품 비축용 (UD 속옷세제 500ml)' },
+  '102436-0002': { reason: '쿠팡 납품 비축용 (UD 속옷세제 1L)' },
+}
+
+export function resolveDeadStockReserveExclusion(input: {
+  sku: string
+  dbExcludedRaw?: string | boolean | null
+  dbReason?: string | null
+}): {
+  isReserveExcluded: boolean
+  reserveExclusionReason: string | null
+  reserveExclusionSource: DeadStockReserveExclusionSource
+} {
+  const normalizedSku = input.sku.trim()
+  const raw =
+    typeof input.dbExcludedRaw === 'boolean'
+      ? input.dbExcludedRaw
+        ? 'true'
+        : 'false'
+      : typeof input.dbExcludedRaw === 'string'
+        ? input.dbExcludedRaw.trim().toLowerCase()
+        : null
+
+  if (raw === 'true') {
+    return {
+      isReserveExcluded: true,
+      reserveExclusionReason: input.dbReason?.trim() || '쿠팡·전용 비축재고',
+      reserveExclusionSource: 'manual',
+    }
+  }
+  if (raw === 'false') {
+    return {
+      isReserveExcluded: false,
+      reserveExclusionReason: null,
+      reserveExclusionSource: 'none',
+    }
+  }
+
+  const preset = DEFAULT_DEAD_STOCK_RESERVE_EXCLUSIONS[normalizedSku]
+  if (preset) {
+    return {
+      isReserveExcluded: true,
+      reserveExclusionReason: preset.reason,
+      reserveExclusionSource: 'default_coupang',
+    }
+  }
+
+  return {
+    isReserveExcluded: false,
+    reserveExclusionReason: null,
+    reserveExclusionSource: 'none',
+  }
+}
+
+export function parseDeadStockWarehouseScope(
+  value: string | null | undefined,
+  fallback: DeadStockWarehouseScope = 'general_only',
+): DeadStockWarehouseScope {
+  const v = (value ?? '').trim().toLowerCase()
+  if (v === 'all' || v === 'all_warehouses' || v === 'include_coupang') return 'all'
+  if (v === 'general_only' || v === 'warehouse_1' || v === 'exclude_coupang') return 'general_only'
+  return fallback
 }
 
 export type DeadStockSortKey = 'capital' | 'stock' | 'unsold_days' | 'clearance_days'

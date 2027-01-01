@@ -20,6 +20,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { authenticateBotOrderBulkIdentity } from '@/lib/bot-ingest/auth'
 import { assertMenuAccess } from '@/lib/auth/menu-access'
 import { getWorkspaceUserId } from '@/lib/admin-accounts/queries'
+import { parseDeadStockWarehouseScope } from '@/lib/analytics/product-intelligence-formulas'
 import {
   getProductIntelligenceData,
   getSkuIntelligenceDetail,
@@ -155,6 +156,9 @@ export async function GET(req: NextRequest) {
       deadStockDays: parseDeadStockDays(sp.get('deadStockDays')),
       excludeRecentArrivals:
         sp.get('excludeRecentArrivals') !== '0' && sp.get('excludeRecentArrivals') !== 'false',
+      warehouseScope: parseDeadStockWarehouseScope(sp.get('warehouseScope'), 'general_only'),
+      includeReserveExcluded:
+        sp.get('includeReserveExcluded') === '1' || sp.get('includeReserveExcluded') === 'true',
       deadStockFilter: parseDeadStockFilter(sp.get('deadStockFilter')),
       bestLimit: limit,
       newLimit: limit,
@@ -219,6 +223,7 @@ export async function GET(req: NextRequest) {
           period: full.period,
           summary: full.deadStockSummary,
           items: full.deadStock,
+          reserveExcludedItems: full.reserveExcludedDeadStock ?? [],
         },
         { status: 200, headers: NO_STORE },
       )

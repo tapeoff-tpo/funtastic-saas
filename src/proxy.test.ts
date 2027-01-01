@@ -390,6 +390,17 @@ describe('request menu authorization', () => {
     expect((await proxy(request(exportPath, 'GET'))).status).toBe(403)
     mocks.access.mockResolvedValueOnce({ superAdmin: false, allowedMenus: ['/inventory/dead-stock'] })
     expect((await proxy(request(exportPath, 'GET'))).headers.get('x-middleware-next')).toBe('1')
+
+    // Reserve-exclusion toggle route respects read-only & session permissions
+    const reservePath = '/api/analytics/dead-stock/reserve-exclusions'
+    mocks.access.mockResolvedValueOnce({ superAdmin: false, allowedMenus: ['/inventory/dead-stock'] })
+    expect((await proxy(request(reservePath, 'POST'))).headers.get('x-middleware-next')).toBe('1')
+    mocks.access.mockResolvedValueOnce({
+      superAdmin: false,
+      allowedMenus: ['/inventory/dead-stock'],
+      readOnlyMenus: ['/inventory/dead-stock'],
+    })
+    expect((await proxy(request(reservePath, 'POST'))).status).toBe(403)
   })
   it('clears any residual proxy snapshot cookie when visiting /login', async () => {
     const req = new NextRequest('https://app.example/login', {

@@ -54,6 +54,10 @@ export type DeadStockFilter =
   | 'overstock_180d'
   | 'high_volume'
 
+export type DeadStockWarehouseScope = 'general_only' | 'all'
+
+export type DeadStockReserveExclusionSource = 'default_coupang' | 'manual' | 'none'
+
 export interface SkuChannelBreakdownItem {
   channelName: string
   channelGroup: 'B2B' | 'SPECIAL' | 'B2C'
@@ -223,12 +227,26 @@ export interface DeadStockRow {
   firstImportDate: string | null
   prescriptionCode: 'b2b_bulk' | 'b2c_bundle' | 'gift_conversion' | 'monitor'
   prescriptionLabel: string
+  // Coupang / dedicated reserve stock separation
+  isReserveExcluded?: boolean
+  reserveExclusionReason?: string | null
+  reserveExclusionSource?: DeadStockReserveExclusionSource
+  coupangStockQty?: number
+  generalStockQty?: number
 }
 
 export interface DeadStockSummary {
   deadStockDaysThreshold: 60 | 90
   excludeRecentArrivals: boolean
   protectedRecentArrivalCount: number
+  warehouseScope?: DeadStockWarehouseScope
+  includeReserveExcluded?: boolean
+  reserveExcludedSkuCount?: number
+  reserveExcludedQty?: number
+  reserveExcludedValueKrw?: number
+  coupangZoneOnlySkuCount?: number
+  coupangZoneStockQty?: number
+  coupangZoneValueKrw?: number
   inStockSkuCount: number
   totalInventoryValueKrw: number
   costMissingSkuCount: number
@@ -343,5 +361,6 @@ export interface ProductIntelligenceResponse {
   newProducts: NewProductRow[]
   deadStockSummary: DeadStockSummary
   deadStock: DeadStockRow[]
+  reserveExcludedDeadStock?: DeadStockRow[]
   marketingHighlights: MarketingGrowthHighlights
 }

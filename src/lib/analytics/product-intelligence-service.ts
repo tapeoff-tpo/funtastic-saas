@@ -48,6 +48,8 @@ import {
   evaluateStockoutAlert,
   getCurrentKstDateString,
   normalizeChannelLabel,
+  parseDeadStockWarehouseScope,
+  resolveDeadStockReserveExclusion,
   resolveSmartDefaultPeriod,
   resolveUnitCostWithFallback,
 } from './product-intelligence-formulas'
@@ -56,6 +58,7 @@ import type {
   BestProductSort,
   DeadStockFilter,
   DeadStockRow,
+  DeadStockWarehouseScope,
   MarketingGrowthHighlights,
   NewProductRow,
   ProductIntelligencePeriodKey,
@@ -148,10 +151,16 @@ type InventoryMasterRow = {
   productCreatedAt: string | null
   totalStock: number
   availableStock: number
+  generalTotalStock: number
+  generalAvailableStock: number
+  coupangStock: number
   warehouseZones: string | null
+  generalWarehouseZones: string | null
   warehouseLocation: string | null
   masterCostPrice: number | null
   worksCost: number | null
+  reserveExcludedRaw: string | null
+  reserveReason: string | null
   importCost: number | null
   latestImportBatchCode: string | null
   latestImportDate: string | null
@@ -228,6 +237,8 @@ export interface ProductIntelligenceQueryOptions {
   skuPrefixMode?: 'window' | 'prefix_112'
   deadStockDays?: 60 | 90
   excludeRecentArrivals?: boolean
+  warehouseScope?: DeadStockWarehouseScope
+  includeReserveExcluded?: boolean
   deadStockFilter?: DeadStockFilter
   bestLimit?: number
   newLimit?: number
@@ -261,6 +272,11 @@ export async function getProductIntelligenceData(
     options.skuPrefixMode === 'prefix_112' ? 'prefix_112' : 'window'
   const deadStockDays = parseDeadStockDays(options.deadStockDays)
   const excludeRecentArrivals = options.excludeRecentArrivals !== false
+  const warehouseScope: DeadStockWarehouseScope = parseDeadStockWarehouseScope(
+    options.warehouseScope,
+    'general_only',
+  )
+  const includeReserveExcluded = options.includeReserveExcluded === true
   const bestSort: BestProductSort = options.bestSort ?? 'sales'
   const bestLimit = Math.max(1, Math.min(500, options.bestLimit ?? 100))
   const newLimit = Math.max(1, Math.min(500, options.newLimit ?? 150))
@@ -431,8 +447,13 @@ export async function getProductIntelligenceData(
           MAX(NULLIF(BTRIM(i.option_name), '')) AS inv_option_name,
           COALESCE(SUM(GREATEST(i.total_stock, 0)), 0)::int AS total_stock,
           COALESCE(SUM(GREATEST(i.available_stock, 0)), 0)::int AS available_stock,
+          COALESCE(SUM(GREATEST(i.total_stock, 0)) FILTER (WHERE COALESCE(BTRIM(i.warehouse_zone), '') <> '쿠팡'), 0)::int AS general_total_stock,
+          COALESCE(SUM(GREATEST(i.available_stock, 0)) FILTER (WHERE COALESCE(BTRIM(i.warehouse_zone), '') <> '쿠팡'), 0)::int AS general_available_stock,
+          COALESCE(SUM(GREATEST(i.total_stock, 0)) FILTER (WHERE BTRIM(i.warehouse_zone) = '쿠팡'), 0)::int AS coupang_stock,
           STRING_AGG(DISTINCT NULLIF(BTRIM(i.warehouse_zone), ''), ', ')
             FILTER (WHERE i.total_stock > 0 OR i.available_stock > 0) AS warehouse_zones,
+          STRING_AGG(DISTINCT NULLIF(BTRIM(i.warehouse_zone), ''), ', ')
+            FILTER (WHERE (i.total_stock > 0 OR i.available_stock > 0) AND COALESCE(BTRIM(i.warehouse_zone), '') <> '쿠팡') AS general_warehouse_zones,
           MAX(NULLIF(NULLIF(BTRIM(i.sector_code), ''), '0')) AS sector_code
         FROM inventory i
         WHERE i.user_id = ${wsId}
@@ -458,6 +479,8 @@ export async function getProductIntelligenceData(
             ),
             ''
           )::numeric AS works_cost,
+          p.metadata->'deadStockReserve'->>'excluded' AS reserve_excluded_raw,
+          NULLIF(BTRIM(p.metadata->'deadStockReserve'->>'reason'), '') AS reserve_reason,
           NULLIF(NULLIF(BTRIM(p.metadata->'esa009m'->>'한국창고기준 위치'), ''), '0') AS esa_location,
           NULLIF(NULLIF(BTRIM(p.warehouse_location), ''), '0') AS prod_warehouse_location
         FROM products p
@@ -518,10 +541,16 @@ export async function getProductIntelligenceData(
         to_char(p.product_created_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD') AS "productCreatedAt",
         COALESCE(inv.total_stock, 0)::int AS "totalStock",
         COALESCE(inv.available_stock, 0)::int AS "availableStock",
+        COALESCE(inv.general_total_stock, 0)::int AS "generalTotalStock",
+        COALESCE(inv.general_available_stock, 0)::int AS "generalAvailableStock",
+        COALESCE(inv.coupang_stock, 0)::int AS "coupangStock",
         inv.warehouse_zones AS "warehouseZones",
+        inv.general_warehouse_zones AS "generalWarehouseZones",
         COALESCE(inv.sector_code, p.esa_location, il.import_location, p.prod_warehouse_location, inv.warehouse_zones, '미지정') AS "warehouseLocation",
         p.master_cost_price::numeric(14,2) AS "masterCostPrice",
         p.works_cost::numeric(14,2) AS "worksCost",
+        p.reserve_excluded_raw AS "reserveExcludedRaw",
+        p.reserve_reason AS "reserveReason",
         il.import_cost::numeric(14,2) AS "importCost",
         il.latest_batch_code AS "latestImportBatchCode",
         to_char(il.latest_import_date, 'YYYY-MM-DD') AS "latestImportDate",
@@ -720,6 +749,9 @@ export async function getProductIntelligenceData(
       ...r,
       totalStock: toNum(r.totalStock),
       availableStock: toNum(r.availableStock),
+      generalTotalStock: toNum(r.generalTotalStock),
+      generalAvailableStock: toNum(r.generalAvailableStock),
+      coupangStock: toNum(r.coupangStock),
       masterCostPrice: toOptNum(r.masterCostPrice),
       worksCost: toOptNum(r.worksCost),
       importCost: toOptNum(r.importCost),
@@ -1147,23 +1179,45 @@ export async function getProductIntelligenceData(
   let costResolvedSkuCount = 0
   let costMissingSkuCount = 0
   let protectedRecentArrivalCount = 0
+  let coupangZoneOnlySkuCount = 0
+  let coupangZoneStockQty = 0
+  let coupangZoneValueKrw = 0
 
   const allDeadStockCandidates: DeadStockRow[] = []
 
   for (const m of masterBySku.values()) {
     if (m.totalStock <= 0 && m.availableStock <= 0) continue
-    const stockQty = Math.max(m.totalStock, m.availableStock)
+    const allZonesStockQty = Math.max(m.totalStock, m.availableStock)
+    const generalStockQty = Math.max(m.generalTotalStock, m.generalAvailableStock)
+    const coupangStockQty = Math.max(0, m.coupangStock)
+
     inStockSkuCount++
-    totalStockQty += stockQty
+    totalStockQty += allZonesStockQty
     totalAvailableStockQty += Math.max(0, m.availableStock)
 
     const costInfo = resolveCostForSku(m.sku)
     if (costInfo.unitCostKrw !== null) {
       costResolvedSkuCount++
-      totalInventoryValueKrw += stockQty * costInfo.unitCostKrw
+      totalInventoryValueKrw += allZonesStockQty * costInfo.unitCostKrw
+      if (coupangStockQty > 0) {
+        coupangZoneValueKrw += coupangStockQty * costInfo.unitCostKrw
+      }
     } else {
       costMissingSkuCount++
     }
+
+    if (coupangStockQty > 0) {
+      coupangZoneStockQty += coupangStockQty
+      if (generalStockQty <= 0) {
+        coupangZoneOnlySkuCount++
+      }
+    }
+
+    // Apply warehouse scope: in 'general_only' mode, evaluate only non-Coupang general warehouse stock
+    const stockQty = warehouseScope === 'general_only' ? generalStockQty : allZonesStockQty
+    const effectiveAvailableQty =
+      warehouseScope === 'general_only' ? m.generalAvailableStock : m.availableStock
+    if (stockQty <= 0) continue
 
     const firstImportDate = toDateStr(m.firstImportDate)
     const createdDate = toDateStr(m.productCreatedAt)
@@ -1173,7 +1227,15 @@ export async function getProductIntelligenceData(
       (m.hasNewImportFlag && daysSinceImport !== null && daysSinceImport <= 30) ||
       (m.productStatus !== 'deleted' && daysSinceCreated !== null && daysSinceCreated <= 30)
 
-    if (isRecentArrival30d) protectedRecentArrivalCount++
+    const reserveState = resolveDeadStockReserveExclusion({
+      sku: m.sku,
+      dbExcludedRaw: m.reserveExcludedRaw,
+      dbReason: m.reserveReason,
+    })
+
+    if (isRecentArrival30d && !reserveState.isReserveExcluded) {
+      protectedRecentArrivalCount++
+    }
 
     const trailing = getTrailingMetrics(m.sku)
     const evalDead = classifyDeadStock({
@@ -1186,8 +1248,10 @@ export async function getProductIntelligenceData(
       deadStockDaysThreshold: deadStockDays,
     })
 
-    const zones = m.warehouseZones
-      ? m.warehouseZones.split(',').map((z) => z.trim()).filter(Boolean)
+    const rawZonesStr =
+      warehouseScope === 'general_only' ? m.generalWarehouseZones : m.warehouseZones
+    const zones = rawZonesStr
+      ? rawZonesStr.split(',').map((z) => z.trim()).filter(Boolean)
       : []
 
     allDeadStockCandidates.push({
@@ -1199,7 +1263,7 @@ export async function getProductIntelligenceData(
       warehouseZones: zones,
       warehouseLocation: m.warehouseLocation ?? '미지정',
       currentStockQty: stockQty,
-      availableStockQty: m.availableStock,
+      availableStockQty: effectiveAvailableQty,
       unitCostKrw: costInfo.unitCostKrw,
       costSource: costInfo.costSource,
       tiedUpCapitalKrw: evalDead.tiedUpCapitalKrw,
@@ -1216,12 +1280,23 @@ export async function getProductIntelligenceData(
       firstImportDate,
       prescriptionCode: evalDead.prescriptionCode,
       prescriptionLabel: evalDead.prescriptionLabel,
+      isReserveExcluded: reserveState.isReserveExcluded,
+      reserveExclusionReason: reserveState.reserveExclusionReason,
+      reserveExclusionSource: reserveState.reserveExclusionSource,
+      coupangStockQty,
+      generalStockQty,
     })
   }
 
-  const evaluatedPool = excludeRecentArrivals
-    ? allDeadStockCandidates.filter((r) => !r.isRecentArrival30d)
-    : allDeadStockCandidates
+  const reserveExcludedRows = allDeadStockCandidates
+    .filter((r) => r.isReserveExcluded)
+    .sort((a, b) => b.tiedUpCapitalKrw - a.tiedUpCapitalKrw || b.currentStockQty - a.currentStockQty)
+
+  const evaluatedPool = allDeadStockCandidates.filter((r) => {
+    if (excludeRecentArrivals && r.isRecentArrival30d) return false
+    if (!includeReserveExcluded && r.isReserveExcluded) return false
+    return true
+  })
 
   const critical90Rows = evaluatedPool.filter((r) => r.grade === 'critical_90d')
   const warning60Rows = evaluatedPool.filter((r) => r.grade === 'warning_60d')
@@ -1261,6 +1336,14 @@ export async function getProductIntelligenceData(
     deadStockDaysThreshold: deadStockDays,
     excludeRecentArrivals,
     protectedRecentArrivalCount,
+    warehouseScope,
+    includeReserveExcluded,
+    reserveExcludedSkuCount: reserveExcludedRows.length,
+    reserveExcludedQty: sumQty(reserveExcludedRows),
+    reserveExcludedValueKrw: sumVal(reserveExcludedRows),
+    coupangZoneOnlySkuCount,
+    coupangZoneStockQty,
+    coupangZoneValueKrw: roundNum(coupangZoneValueKrw, 0),
     inStockSkuCount,
     totalInventoryValueKrw: roundNum(totalInventoryValueKrw, 0),
     costMissingSkuCount,
@@ -1392,6 +1475,7 @@ export async function getProductIntelligenceData(
     newProducts: newProductRowsAll.slice(0, newLimit),
     deadStockSummary,
     deadStock: filteredDeadRows.slice(0, deadStockLimit),
+    reserveExcludedDeadStock: reserveExcludedRows,
     marketingHighlights,
   }
 }

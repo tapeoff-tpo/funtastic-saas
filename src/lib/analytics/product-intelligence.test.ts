@@ -6,10 +6,13 @@ import {
   calculateClearanceBundleSimulation,
   classifyDeadStock,
   classifyNewProductReaction,
+  DEFAULT_DEAD_STOCK_RESERVE_EXCLUSIONS,
   evaluateChannelExpansion,
   evaluateStockoutAlert,
   formatDeadStockActionPrescription,
   normalizeChannelLabel,
+  parseDeadStockWarehouseScope,
+  resolveDeadStockReserveExclusion,
   resolveSmartDefaultPeriod,
   resolveUnitCostWithFallback,
   sortDeadStockRows,
@@ -371,6 +374,49 @@ describe('product-intelligence formulas', () => {
     )
     expect(sortedByUnsold.map((r) => r.sku)).toEqual(['B', 'C', 'A'])
   })
+
+  it('auto-excludes default 3 Coupang reserve SKUs, supports explicit DB restore/override, and parses warehouseScope', () => {
+    expect(Object.keys(DEFAULT_DEAD_STOCK_RESERVE_EXCLUSIONS)).toEqual([
+      '103341-0001',
+      '102436-0001',
+      '102436-0002',
+    ])
+
+    // Default pre-seeded 3 SKUs are automatically excluded when DB has no override
+    for (const sku of ['103341-0001', '102436-0001', '102436-0002']) {
+      const state = resolveDeadStockReserveExclusion({ sku, dbExcludedRaw: null })
+      expect(state.isReserveExcluded).toBe(true)
+      expect(state.reserveExclusionSource).toBe('default_coupang')
+      expect(state.reserveExclusionReason).toContain('쿠팡')
+    }
+
+    // Explicit DB restore (excluded=false) overrides pre-seeded default
+    const restored = resolveDeadStockReserveExclusion({
+      sku: '103341-0001',
+      dbExcludedRaw: 'false',
+    })
+    expect(restored.isReserveExcluded).toBe(false)
+    expect(restored.reserveExclusionSource).toBe('none')
+
+    // Manual exclusion on any arbitrary SKU persists as manual
+    const manual = resolveDeadStockReserveExclusion({
+      sku: '999999-0001',
+      dbExcludedRaw: 'true',
+      dbReason: '대량 특판 비축',
+    })
+    expect(manual.isReserveExcluded).toBe(true)
+    expect(manual.reserveExclusionSource).toBe('manual')
+    expect(manual.reserveExclusionReason).toBe('대량 특판 비축')
+
+    // Ordinary SKU defaults to not excluded
+    expect(resolveDeadStockReserveExclusion({ sku: '101070-0005', dbExcludedRaw: null }).isReserveExcluded).toBe(false)
+
+    // Warehouse scope parser defaults to general_only (1창고 순수 재고 기준)
+    expect(parseDeadStockWarehouseScope(null)).toBe('general_only')
+    expect(parseDeadStockWarehouseScope('general_only')).toBe('general_only')
+    expect(parseDeadStockWarehouseScope('all')).toBe('all')
+    expect(parseDeadStockWarehouseScope('include_coupang')).toBe('all')
+  })
 })
 
 describe('GET /api/bot/analytics/product-intelligence', () => {
@@ -529,7 +575,7 @@ describe('GET /api/bot/analytics/product-intelligence', () => {
     expect(detailJson.found).toBe(true)
     expect(detailJson.detail.sku).toBe('101542-0001')
 
-    // section=dead_stock supports limit=2000 without truncating to 500
+    // section=dead_stock supports limit=2000, default general_only & includeReserveExcluded=false
     const deadStockRes = await botGet(
       new NextRequest('https://app.example/api/bot/analytics/product-intelligence?section=dead_stock&limit=2000', {
         headers: { authorization: 'Bearer bot-token' },
@@ -540,6 +586,23 @@ describe('GET /api/bot/analytics/product-intelligence', () => {
       expect.objectContaining({
         section: 'dead_stock',
         deadStockLimit: 2000,
+        warehouseScope: 'general_only',
+        includeReserveExcluded: false,
+      }),
+    )
+
+    // Opt-in includeReserveExcluded=1 & warehouseScope=all forwarded cleanly
+    const allRes = await botGet(
+      new NextRequest(
+        'https://app.example/api/bot/analytics/product-intelligence?section=dead_stock&warehouseScope=all&includeReserveExcluded=1',
+        { headers: { authorization: 'Bearer bot-token' } },
+      ),
+    )
+    expect(allRes.status).toBe(200)
+    expect(mocks.getData).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        warehouseScope: 'all',
+        includeReserveExcluded: true,
       }),
     )
   })

@@ -183,6 +183,7 @@ const API_MENU_RULES: Array<[string, string[]]> = [
   ['/api/marketing/calendar', ['/marketing/calendar']],
   ['/api/analytics/sales-report', ['/analytics', '/analytics/sales-report']],
   ['/api/analytics/product-intelligence', ['/analytics', '/analytics/sales-report', '/inventory/dead-stock']],
+  ['/api/analytics/dead-stock', ['/inventory/dead-stock', '/analytics', '/analytics/sales-report']],
   ['/api/costs/batches', ['/costs']],
   ['/api/shipping/reprint-queue', ['/shipping/scan', '/orders', '/shipping/held', '/purchasing/import-documents']],
   ['/api/cs/inquiries', ['/cs/inquiries']], ['/api/cs/claims', ['/orders/claims']],
